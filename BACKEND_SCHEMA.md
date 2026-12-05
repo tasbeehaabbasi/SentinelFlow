@@ -1,0 +1,387 @@
+# SentinelFlow — Backend Schema and API Contract
+
+**Version:** 1.0 — consolidated implementation baseline  
+**Purpose:** Define shared data conventions, database tables, REST endpoints, response envelopes, real-time events, validation, and lifecycle contracts.  
+**Related documents:** `PRD.md`, `TRD.md`, `APP_FLOW.md`
+
+## 1. Contract Rules
+
+- REST base path: `/api/v1`.
+- API JSON uses camelCase; PostgreSQL columns use snake_case.
+- All timestamps are ISO 8601 UTC; database columns use `timestamptz`.
+- Durable entity IDs are UUIDs, represented as strings in JSON. `metric_samples.id` is a generated `bigint` because samples are high-volume append-oriented records; all other primary IDs described below are UUIDs.
+- Use the canonical enums and units in this file. Do not create near-duplicate display strings in storage.
+- Missing metric values are `null`, never silently zero-filled. Include stale/quality metadata.
+- Do not store request bodies, credentials, authorization headers, or other secrets.
+- The in-memory gateway policy is authoritative for request enforcement. Database rows are history/configuration and must not be synchronously queried for each request.
+
+## 2. Shared Enums and Units
+
+### 2.1 Enums
+- `priority`: `critical`, `normal`, `background`. UI may display High, Normal, Low.
+- `healthStatus`: `healthy`, `degraded`, `unavailable`, `unknown`.
+- `policyMode`: `fixed`, `adaptive`.
+- `experimentStatus`: `queued`, `starting`, `running`, `stopping`, `completed`, `failed`, `cancelled`, `incomplete`.
+- `requestOutcome`: `queued`, `forwarded`, `throttled`, `rejected`, `failed`. `queued` is intermediate; final disposition is one of the other values.
+- `predictionStatus`: `available`, `unavailable`, `failed`.
+- `policyActionStatus`: `proposed`, `applied`, `rejected`, `failed`.
+- `eventSeverity`: `info`, `warning`, `error`, `critical`.
+- `metricSource`: `gateway`, `service`.
+
+### 2.2 Metrics
+API fields: `cpu` (0–100 percent), `latencyMs` (p95 over trailing 10 seconds, ms), `rps` (completed requests/s over trailing 10 seconds), `errorRate` (ratio 0–1 over trailing 10 seconds), `queueDepth` (current non-negative integer). Sample once per second during active experiments. Values older than 3 seconds are stale. Memory is optional and not part of the required feature contract.
+
+## 3. Database Schema
+
+Use migrations and explicit constraints. Enable foreign keys. Do not cascade-delete experiment evidence when a service is edited or disabled. For the academic prototype, do not expose hard-delete operations for experiments; preserve history.
+
+### 3.1 `services`
+One row per configured service.
+
+| Column | Type | Rules |
+|---|---|---|
+| `id` | uuid PK | Generated UUID |
+| `key` | text UNIQUE NOT NULL | One of `identity`, `core_api`, `query`, `worker`, `heavy_compute` for seeded services |
+| `name` | text NOT NULL | Display name |
+| `base_url` | text NOT NULL | Internal destination URL; configurable |
+| `health_endpoint` | text NOT NULL DEFAULT `/health` | Relative path |
+| `metrics_endpoint` | text NOT NULL DEFAULT `/metrics` | Relative path |
+| `priority` | text NOT NULL | Check constraint for canonical enum |
+| `configured_rps_limit` | numeric NOT NULL | > 0; baseline configuration |
+| `enabled` | boolean NOT NULL DEFAULT true | Routing enablement |
+| `profile_description` | text | Human-readable profile |
+| `created_at` | timestamptz NOT NULL | UTC |
+| `updated_at` | timestamptz NOT NULL | UTC |
+
+Seed profiles: `identity` critical 80 RPS; `core_api` critical 60; `query` normal 100; `worker` background 30; `heavy_compute` background 20. These are configurable prototype defaults, not measured capacities.
+
+### 3.2 `experiments`
+| Column | Type | Rules |
+|---|---|---|
+| `id` | uuid PK | Generated UUID |
+| `name` | text NOT NULL | Operator-provided label |
+| `scenario_key` | text NOT NULL | `normal`, `ramp_up`, `burst`, `sustained_load`, `degraded_service`, `recovery` |
+| `policy_mode` | text NOT NULL | `fixed` or `adaptive` |
+| `status` | text NOT NULL | Canonical experiment status |
+| `configuration` | jsonb NOT NULL DEFAULT `{}` | Validated non-secret run configuration |
+| `traffic_config` | jsonb NOT NULL | Validated Locust settings: users, spawnRate, durationSeconds and scenario options |
+| `runner_id` | text NULL | Local child-process/run identifier, if available |
+| `started_at` | timestamptz NULL | Set when start is confirmed |
+| `ended_at` | timestamptz NULL | Set on terminal status |
+| `created_at` | timestamptz NOT NULL | Creation time |
+| `summary` | jsonb NULL | Computed summary and completeness metadata |
+| `failure_reason` | text NULL | Sanitized explanation |
+
+Only one experiment may be active at a time. Valid transitions: `queued→starting`, `starting→running|failed|cancelled|incomplete`, `running→stopping|completed|failed|cancelled|incomplete`, `stopping→completed|failed|cancelled|incomplete`. Terminal states cannot transition back to active. Stop is idempotent.
+
+### 3.3 `metric_samples`
+| Column | Type | Rules |
+|---|---|---|
+| `id` | bigint generated PK | Append-oriented sample key |
+| `experiment_id` | uuid FK NULL | References experiments; retain evidence |
+| `service_id` | uuid FK NULL | References services; nullable for gateway aggregate |
+| `source` | text NOT NULL | `gateway` or `service` |
+| `observed_at` | timestamptz NOT NULL | Sample timestamp |
+| `window_start` | timestamptz NULL | Window start for windowed metrics |
+| `window_end` | timestamptz NULL | Window end |
+| `cpu` | numeric NULL | 0–100 |
+| `latency_ms` | numeric NULL | p95 ms, non-negative |
+| `rps` | numeric NULL | Non-negative |
+| `error_rate` | numeric NULL | 0–1 |
+| `queue_depth` | integer NULL | Non-negative |
+| `sample_count` | integer NULL | Contributing request count, if known |
+| `is_stale` | boolean NOT NULL DEFAULT false | Data-quality marker |
+| `metadata` | jsonb NOT NULL DEFAULT `{}` | Non-sensitive context only |
+
+At least one of `service_id` or a documented gateway-level source must identify the subject. Missing fields remain null. Index `(experiment_id, observed_at)` and `(service_id, observed_at)`. Do not store one row per request by default.
+
+### 3.4 `predictions`
+| Column | Type | Rules |
+|---|---|---|
+| `id` | uuid PK | Generated UUID |
+| `experiment_id` | uuid FK NULL | Related run |
+| `service_id` | uuid FK NOT NULL | Service assessed |
+| `created_at` | timestamptz NOT NULL | Inference time |
+| `observation_window_start` | timestamptz NOT NULL | Input window start |
+| `observation_window_end` | timestamptz NOT NULL | Input window end |
+| `model_version` | text NULL | Artifact/version identifier |
+| `status` | text NOT NULL | `available`, `unavailable`, `failed` |
+| `risk_score` | numeric NULL | Probability 0–1 only when available |
+| `risk_label` | text NULL | Optional UI category; not used instead of numeric score |
+| `input_features` | jsonb NOT NULL DEFAULT `{}` | Validated feature snapshot; no secrets |
+| `reason` | text NULL | Missing/stale feature or inference failure |
+
+Do not create a score when inference is unavailable or failed. Only `available` rows may contain a risk score; constrain it to 0–1.
+
+### 3.5 `policy_states`
+| Column | Type | Rules |
+|---|---|---|
+| `id` | uuid PK | Snapshot ID |
+| `service_id` | uuid FK NOT NULL | Target service |
+| `experiment_id` | uuid FK NULL | Associated experiment |
+| `policy_type` | text NOT NULL | `baseline` or `runtime` |
+| `version` | integer NOT NULL | Monotonic per service/experiment scope |
+| `rate_limit_rps` | numeric NOT NULL | > 0 and between 25% and 100% of baseline during adaptive runs |
+| `queue_capacity` | integer NOT NULL | Default shared capacity is 200; not dynamically changed in v1 |
+| `priority` | text NOT NULL | Canonical priority enum |
+| `configuration` | jsonb NOT NULL DEFAULT `{}` | Other validated settings |
+| `created_at` | timestamptz NOT NULL | Snapshot time |
+| `created_by` | text NOT NULL | `controller`, `system`, or approved operator identity |
+| `is_active` | boolean NOT NULL DEFAULT false | Persisted snapshot flag; gateway acknowledgement is separate |
+
+Persisted `is_active` is not proof of in-memory application. The API must distinguish proposed/applied/rejected updates and report reconciliation problems.
+
+### 3.6 `control_events`
+| Column | Type | Rules |
+|---|---|---|
+| `id` | uuid PK | Event ID |
+| `experiment_id` | uuid FK NULL | Related run |
+| `service_id` | uuid FK NULL | Target service |
+| `prediction_id` | uuid FK NULL | Related prediction |
+| `created_at` | timestamptz NOT NULL | Event time |
+| `event_type` | text NOT NULL | e.g. `risk_evaluated`, `policy_proposed`, `policy_applied`, `policy_rejected`, `recovery_step`, `input_unavailable` |
+| `severity` | text NOT NULL | Canonical severity |
+| `status` | text NOT NULL | Canonical policy action status where applicable |
+| `reason` | text NOT NULL | Evidence-based explanation |
+| `previous_policy` | jsonb NULL | Prior snapshot |
+| `proposed_policy` | jsonb NULL | Proposed snapshot |
+| `applied_policy` | jsonb NULL | Actual applied snapshot |
+| `correlation_id` | uuid NULL | Links one control cycle |
+| `details` | jsonb NOT NULL DEFAULT `{}` | Non-sensitive structured context |
+
+Append-only in normal operation. Correct mistakes with a new corrective event rather than rewriting history.
+
+### 3.7 `experiment_comparisons`
+| Column | Type | Rules |
+|---|---|---|
+| `id` | uuid PK | Comparison ID |
+| `name` | text NOT NULL | Display label |
+| `scenario_key` | text NOT NULL | Shared scenario |
+| `fixed_experiment_id` | uuid FK NOT NULL UNIQUE | Must reference a fixed-mode run |
+| `adaptive_experiment_id` | uuid FK NOT NULL UNIQUE | Must reference an adaptive-mode run |
+| `created_at` | timestamptz NOT NULL | Creation time |
+| `compatibility_status` | text NOT NULL | `compatible`, `mismatched`, or `incomplete` |
+| `differences` | jsonb NOT NULL DEFAULT `[]` | Differences and caveats |
+| `summary` | jsonb NULL | Computed comparison |
+| `notes` | text NULL | Operator notes |
+
+Validate mode, scenario, traffic settings, service profiles, duration, and evidence completeness. Similar names do not establish a pair.
+
+## 4. REST API
+
+All responses use JSON. Successful resource responses return their documented fields. Errors use the envelope in Section 5. IDs are UUID strings. Query endpoints enforce bounded limits and valid time ranges.
+
+### 4.1 Health, overview, and services
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/health` | Backend liveness/readiness and dependency status |
+| `GET` | `/api/v1/overview` | Current services, latest metrics, active policies, current experiment, recent events |
+| `GET` | `/api/v1/services` | List service profiles and current status |
+| `GET` | `/api/v1/services/{serviceId}` | One service and latest data |
+| `PATCH` | `/api/v1/services/{serviceId}` | Update explicitly editable configuration with validation and audit event |
+
+PATCH may update `enabled`, `priority`, and `configuredRpsLimit` only in v1. `baseUrl`/endpoint edits are not exposed in the dashboard unless a separate validation and security review is completed.
+
+### 4.2 Metrics
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/metrics/latest` | Latest service/gateway samples |
+| `GET` | `/api/v1/services/{serviceId}/metrics` | Time series for a service |
+| `GET` | `/api/v1/experiments/{experimentId}/metrics` | Time series for an experiment |
+
+Time-series query parameters: `from`, `to` (UTC ISO 8601), and `limit` (default 500, maximum 5000). Reject invalid ranges and `from > to`. Return timestamps, window bounds, units/metric fields, stale flag, and completeness metadata.
+
+### 4.3 Experiment lifecycle
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/experiments` | List/filter experiments |
+| `POST` | `/api/v1/experiments` | Validate and create an experiment |
+| `GET` | `/api/v1/experiments/{experimentId}` | Read configuration and status |
+| `POST` | `/api/v1/experiments/{experimentId}/start` | Start runner |
+| `POST` | `/api/v1/experiments/{experimentId}/stop` | Request controlled stop |
+| `GET` | `/api/v1/experiments/{experimentId}/results` | Summary and completeness metadata |
+
+Creation payload:
+
+```json
+{
+  "name": "Burst test - adaptive",
+  "scenarioKey": "burst",
+  "policyMode": "adaptive",
+  "trafficConfig": {
+    "users": 50,
+    "spawnRate": 5,
+    "durationSeconds": 120
+  },
+  "configuration": {
+    "notes": "Optional operator note"
+  }
+}
+```
+
+The example values are illustrative; the implementation must validate hard bounds and supported scenario fields. The API rejects a start request with HTTP 409 if another experiment is active. A status becomes `running` only after runner startup is confirmed. Start/stop requests are idempotent or return a documented current-state response.
+
+### 4.4 Predictions, policies, and events
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/predictions/latest` | Latest predictions/statuses by service |
+| `GET` | `/api/v1/experiments/{experimentId}/predictions` | Prediction history |
+| `GET` | `/api/v1/control-events` | Recent events, filterable by experiment/service/severity |
+| `GET` | `/api/v1/experiments/{experimentId}/control-events` | Event timeline for one run |
+| `GET` | `/api/v1/policies/active` | Current gateway-acknowledged policy snapshots |
+| `POST` | `/api/v1/policies/validate` | Validate a proposed policy without applying it |
+
+No manual policy-apply endpoint is required in v1. If later added, it requires explicit authorization and an audit trail.
+
+### 4.5 Comparisons
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/comparisons` | List comparisons |
+| `POST` | `/api/v1/comparisons` | Pair a fixed and adaptive run and compute compatibility |
+| `GET` | `/api/v1/comparisons/{comparisonId}` | Read pair, differences, and summary |
+
+Comparison creation payload: `name`, `fixedExperimentId`, `adaptiveExperimentId`, optional `notes`. Backend verifies policy modes and scenario settings. If incompatible, retain the comparison as `mismatched` with differences rather than silently treating it as valid.
+
+## 5. JSON Shapes and Error Contract
+
+### 5.1 Service status
+
+```json
+{
+  "id": "uuid",
+  "key": "identity",
+  "name": "Identity Service",
+  "baseUrl": "http://localhost:8001",
+  "healthEndpoint": "/health",
+  "metricsEndpoint": "/metrics",
+  "priority": "critical",
+  "enabled": true,
+  "configuredRpsLimit": 80,
+  "activeRpsLimit": 80,
+  "healthStatus": "healthy",
+  "lastObservedAt": "2026-10-14T04:00:00Z",
+  "metricsStale": false
+}
+```
+
+### 5.2 Metric sample
+
+```json
+{
+  "experimentId": "uuid",
+  "serviceId": "uuid",
+  "source": "service",
+  "observedAt": "2026-10-14T04:00:00Z",
+  "windowStart": "2026-10-14T03:59:50Z",
+  "windowEnd": "2026-10-14T04:00:00Z",
+  "cpu": 62.5,
+  "latencyMs": 180.0,
+  "rps": 42.3,
+  "errorRate": 0.01,
+  "queueDepth": 4,
+  "isStale": false
+}
+```
+
+Values are illustrative shape examples, not observed project results.
+
+### 5.3 Prediction
+
+```json
+{
+  "id": "uuid",
+  "experimentId": "uuid",
+  "serviceId": "uuid",
+  "createdAt": "2026-10-14T04:00:01Z",
+  "observationWindowStart": "2026-10-14T03:59:51Z",
+  "observationWindowEnd": "2026-10-14T04:00:01Z",
+  "modelVersion": "logreg-v1",
+  "status": "available",
+  "riskScore": 0.64,
+  "riskLabel": "elevated",
+  "reason": null
+}
+```
+
+The numeric value above is an example only. If status is `unavailable` or `failed`, `riskScore` must be null and `reason` must explain why.
+
+### 5.4 Control event
+
+```json
+{
+  "id": "uuid",
+  "eventType": "policy_applied",
+  "severity": "info",
+  "status": "applied",
+  "createdAt": "2026-10-14T04:00:02Z",
+  "experimentId": "uuid",
+  "serviceId": "uuid",
+  "correlationId": "uuid",
+  "reason": "Risk crossed the configured protective threshold",
+  "previousPolicy": {"rateLimitRps": 80, "version": 1},
+  "proposedPolicy": {"rateLimitRps": 64, "version": 2},
+  "appliedPolicy": {"rateLimitRps": 64, "version": 2}
+}
+```
+
+### 5.5 Error envelope
+
+```json
+{
+  "error": {
+    "code": "EXPERIMENT_ALREADY_RUNNING",
+    "message": "Another experiment is active.",
+    "requestId": "uuid",
+    "details": {}
+  }
+}
+```
+
+Do not expose stack traces, secrets, or raw internal exception details to clients. Log sanitized diagnostic context on the server.
+
+## 6. WebSocket Contract
+
+Endpoint: `/api/v1/events` (WebSocket). REST remains the source of truth; events are notifications. Event envelope:
+
+```json
+{
+  "schemaVersion": 1,
+  "eventId": "uuid",
+  "type": "metric.updated",
+  "occurredAt": "2026-10-14T04:00:00Z",
+  "experimentId": "uuid",
+  "serviceId": "uuid",
+  "correlationId": "uuid",
+  "payload": {}
+}
+```
+
+Initial event types: `system.status`, `service.updated`, `metric.updated`, `experiment.updated`, `prediction.updated`, `policy.updated`, `control_event.created`, `request.outcome`, `persistence.warning`. Payloads follow the corresponding REST shape. Client reconnect uses bounded exponential backoff, then refetches `/api/v1/overview`; missed events must not leave the UI permanently inconsistent. Do not send secrets or request bodies. Local v1 has no end-user accounts; if the server is exposed beyond localhost, authentication/authorization must be added before exposure.
+
+## 7. Validation, Status, and Data Integrity
+
+- Validate numeric metric ranges and reject malformed values; keep unavailable metrics null.
+- Validate experiment traffic settings and maximum supported users/duration in configuration.
+- Validate state transitions and prevent multiple active experiments.
+- Validate policy updates against the baseline-relative bounds and monotonic version.
+- Store model version and observation window with predictions.
+- Use UTC timestamps and stable IDs; associate metrics/events with experiment and service when applicable.
+- Use bounded query limits and pagination for history endpoints.
+- Preserve historical evidence; no routine cascade deletion of experiment-linked rows.
+- If persistence is down, report degraded readiness, buffer writes up to a bounded capacity, and mark evidence incomplete if records are dropped. The request path continues with last valid in-memory policy where safe.
+
+## 8. Decisions Locked for v1
+
+- Metrics sample: 1 second; windowed fields use trailing 10 seconds; stale after 3 seconds.
+- `errorRate`: ratio 0–1; API camelCase and DB snake_case.
+- Metric sample key: bigint; other durable entity keys: UUID.
+- One experiment active at a time; second start returns HTTP 409.
+- Experiment runner manages Locust as a subprocess and cleans it up on stop/failure.
+- WebSocket event envelope version 1; REST resynchronizes after reconnect.
+- Only rate limits change adaptively; queue bounds/priority remain fixed in v1.
+- Degradation label: next 5 seconds, error ratio ≥0.05 for 3 consecutive samples or p95 latency ≥1000 ms for 3 consecutive samples.
+- Controller defaults and bounds are specified in `PRD.md` and `TRD.md`; update all documents together if calibrated.
+
+## 9. Document Governance
+
+The PRD defines product behavior; TRD defines algorithms; APP_FLOW defines journeys; this document is authoritative for API/database/event field names; IMPLEMENTATION_PLAN defines milestones. Keep backend schemas, frontend TypeScript types, migrations, and tests synchronized. The canonical agent instruction filename is `AGENTS.md`.
