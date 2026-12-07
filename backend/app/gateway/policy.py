@@ -22,7 +22,7 @@ TRAFFIC_MIN_RATE_RPS = 1.0
 class PolicyTrafficTarget(Protocol):
     """Subset of TrafficManager v3.0 used by policy application."""
 
-    def update_service_policy(self, service_key: str, rate_limit_rps: float) -> object: ...
+    def update_service_policy(self, service_key: str, rps_limit: float) -> object: ...
 
 
 @dataclass(frozen=True)

@@ -110,7 +110,7 @@ class QueueStats:
 
 ```python
 class QueueFullError(Exception):
-    scope: str                  # "global" or "service"; constructed via QueueFullError(message="", *, scope=...)
+    scope: str                  # "global" or "service"; constructed via QueueFullError(message="", *, scope="global")
 class QueueTimeoutError(Exception): ...
 class UnknownServiceError(KeyError): ...
 class TrafficManagerClosedError(RuntimeError): ...   # acquire after / during close()
@@ -271,7 +271,7 @@ Use an injectable fake clock and `asyncio.Event` gates, never arbitrary `sleep()
 | 12 | Import root | `app.gateway.traffic` from `backend/` |
 | 13 | Dependencies | Isolated uncommitted `.venv`; `pytest` only |
 | 14 | `queue_depth` validation | `TrafficManager.queue_depth` raises `UnknownServiceError` for unregistered keys; standalone `BoundedPriorityQueue.queue_depth` returns `0` when no waiters exist |
-| 15 | `QueueFullError` `scope` | `QueueFullError(message="", *, scope=...)` with `scope in {"global", "service"}` |
+| 15 | `QueueFullError` `scope` | `QueueFullError(message="", *, scope="global")` with `scope in {"global", "service"}` |
 
 ## 11. Approval checklist
 

@@ -1,14 +1,14 @@
-"""Test double for Member 2's TrafficManager (backend/tests only).
-
-Used only because backend/app/gateway/traffic/ has not been pushed yet.
-"""
+"""Test double for Member 2's TrafficManager matching Contract v3.0 (backend/tests only)."""
 from __future__ import annotations
 
 import math
-from typing import Any, Callable, Dict, Optional
+from typing import Awaitable, Callable, Dict, Mapping, Optional
 
-from app.gateway.traffic_port import (
+from app.gateway.traffic import (
+    AdmissionResult,
+    BucketSnapshot,
     QueueFullError,
+    QueueStats,
     QueueTimeoutError,
     ServicePriority,
     TrafficManagerClosedError,
@@ -17,20 +17,24 @@ from app.gateway.traffic_port import (
 
 
 class FakeTrafficManager:
-    """Minimal configurable test double implementing TrafficManager v3.0 hooks."""
+    """Configurable test double implementing the exact TrafficManager v3.0 interface."""
 
     def __init__(
         self,
+        service_limits: Optional[Mapping[str, float]] = None,
         *,
-        global_queue_capacity: int = 200,
-        per_service_queue_cap: int = 50,
-        queue_max_wait_seconds: float = 2.0,
+        max_queue_size: int = 200,
+        max_per_service_queue: int = 50,
+        max_queue_wait_seconds: float = 2.0,
     ) -> None:
-        self.global_queue_capacity = global_queue_capacity
-        self.per_service_queue_cap = per_service_queue_cap
-        self.queue_max_wait_seconds = queue_max_wait_seconds
-        self.registered_services: Dict[str, Dict[str, Any]] = {}
-        self.next_acquire_action: Optional[str] = None  # "queue_then_admit", "queue_full", "queue_timeout", "closed", "unknown"
+        self.max_queue_size = max_queue_size
+        self.max_per_service_queue = max_per_service_queue
+        self.max_queue_wait_seconds = max_queue_wait_seconds
+        self.registered_services: Dict[str, float] = {}
+        if service_limits is not None:
+            for key, rps in service_limits.items():
+                self.register_service(key, rps)
+        self.next_acquire_action: Optional[str] = None
         self.acquire_calls: list[tuple[str, ServicePriority]] = []
         self.policy_updates: list[tuple[str, float]] = []
         self.closed = False
@@ -38,58 +42,98 @@ class FakeTrafficManager:
     @classmethod
     def from_config(
         cls,
-        *,
-        global_queue_capacity: int = 200,
-        per_service_queue_cap: int = 50,
-        queue_max_wait_seconds: float = 2.0,
+        service_limits: Mapping[str, float],
+        max_queue_size: int = 200,
+        max_per_service_queue: int = 50,
+        max_queue_wait_seconds: float = 2.0,
     ) -> "FakeTrafficManager":
         return cls(
-            global_queue_capacity=global_queue_capacity,
-            per_service_queue_cap=per_service_queue_cap,
-            queue_max_wait_seconds=queue_max_wait_seconds,
+            service_limits=service_limits,
+            max_queue_size=max_queue_size,
+            max_per_service_queue=max_per_service_queue,
+            max_queue_wait_seconds=max_queue_wait_seconds,
         )
 
-    def register_service(
-        self,
-        service_key: str,
-        rate_limit_rps: float,
-        priority: Optional[ServicePriority] = None,
-    ) -> None:
-        self.registered_services[service_key] = {
-            "rate_limit_rps": float(rate_limit_rps),
-            "priority": priority,
-        }
+    def register_service(self, service_key: str, rps_limit: float) -> BucketSnapshot:
+        if service_key in self.registered_services:
+            raise ValueError(f"Service {service_key!r} is already registered")
+        self.registered_services[service_key] = float(rps_limit)
+        return self.snapshot(service_key)
 
     async def acquire(
         self,
         service_key: str,
-        priority: ServicePriority,
-        on_queued: Optional[Callable[[], None]] = None,
-    ) -> None:
-        self.acquire_calls.append((service_key, priority))
+        priority: ServicePriority | str,
+        timeout: Optional[float] = None,
+        on_queued: Optional[Callable[[], Awaitable[None] | None]] = None,
+    ) -> AdmissionResult:
+        coerced = ServicePriority.coerce(priority)
+        self.acquire_calls.append((service_key, coerced))
         if self.closed or self.next_acquire_action == "closed":
             raise TrafficManagerClosedError("closed")
         if service_key not in self.registered_services or self.next_acquire_action == "unknown":
             raise UnknownServiceError(service_key)
         if self.next_acquire_action == "queue_full":
-            raise QueueFullError("queue full")
+            raise QueueFullError("queue full", scope="service")
         if self.next_acquire_action == "queue_timeout":
             if on_queued is not None:
-                on_queued()
+                res = on_queued()
+                if res is not None:
+                    await res
             raise QueueTimeoutError("queue timeout")
         if self.next_acquire_action == "queue_then_admit":
             if on_queued is not None:
-                on_queued()
+                res = on_queued()
+                if res is not None:
+                    await res
+            return AdmissionResult(
+                service_key=service_key,
+                was_queued=True,
+                wait_seconds=0.05,
+                remaining_tokens=self.registered_services[service_key],
+            )
+        return AdmissionResult(
+            service_key=service_key,
+            was_queued=False,
+            wait_seconds=0.0,
+            remaining_tokens=max(0.0, self.registered_services[service_key] - 1.0),
+        )
 
-    def update_service_policy(self, service_key: str, rate_limit_rps: float) -> None:
+    def update_service_policy(self, service_key: str, rps_limit: float) -> BucketSnapshot:
         if self.closed:
             raise TrafficManagerClosedError("closed")
         if service_key not in self.registered_services:
             raise UnknownServiceError(service_key)
-        if not math.isfinite(rate_limit_rps) or rate_limit_rps < 1.0:
-            raise ValueError("rate_limit_rps must be finite and >= 1.0")
-        self.registered_services[service_key]["rate_limit_rps"] = float(rate_limit_rps)
-        self.policy_updates.append((service_key, float(rate_limit_rps)))
+        if not math.isfinite(rps_limit) or rps_limit < 1.0:
+            raise ValueError("rps_limit must be finite and >= 1.0")
+        self.registered_services[service_key] = float(rps_limit)
+        self.policy_updates.append((service_key, float(rps_limit)))
+        return self.snapshot(service_key)
+
+    def snapshot(self, service_key: str) -> BucketSnapshot:
+        if service_key not in self.registered_services:
+            raise UnknownServiceError(service_key)
+        rate = self.registered_services[service_key]
+        return BucketSnapshot(
+            service_key=service_key,
+            capacity=rate,
+            refill_rate=rate,
+            tokens=rate,
+            last_refill_at=0.0,
+        )
+
+    def queue_depth(self, service_key: str) -> int:
+        if service_key not in self.registered_services:
+            raise UnknownServiceError(service_key)
+        return 0
+
+    def queue_stats(self) -> QueueStats:
+        return QueueStats(
+            global_depth=0,
+            max_size=self.max_queue_size,
+            per_service_depth={},
+            max_per_service=self.max_per_service_queue,
+        )
 
     async def close(self) -> None:
         self.closed = True

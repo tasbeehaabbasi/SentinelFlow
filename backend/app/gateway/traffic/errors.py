@@ -6,7 +6,7 @@ from __future__ import annotations
 class QueueFullError(Exception):
     """Raised immediately when global or per-service queue waiting capacity is exhausted."""
 
-    def __init__(self, message: str = "", *, scope: str) -> None:
+    def __init__(self, message: str = "", *, scope: str = "global") -> None:
         if scope not in ("global", "service"):
             raise ValueError(f"Invalid queue-full scope: {scope!r}")
         self.scope: str = scope

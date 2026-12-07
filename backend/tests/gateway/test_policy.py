@@ -6,17 +6,15 @@ from app.gateway.policy import (
     apply_policy_proposal,
 )
 from app.gateway.registry import ServiceRecord, ServiceRegistry
-from app.gateway.traffic_port import ServicePriority
+from app.gateway.traffic import TrafficManager
 from tests.gateway.fake_traffic import FakeTrafficManager
 
 
 def _setup():
     reg = ServiceRegistry.from_defaults()
-    tm = FakeTrafficManager.from_config()
-    for rec in reg.list():
-        tm.register_service(
-            rec.key, rec.configured_rps_limit, ServicePriority.coerce(rec.priority)
-        )
+    tm = FakeTrafficManager.from_config(
+        {rec.key: rec.configured_rps_limit for rec in reg.list()}
+    )
     return reg, tm, PolicyVersionTracker()
 
 
@@ -81,8 +79,7 @@ def test_policy_rejects_below_one_even_when_baseline_allows_smaller_25_percent()
     reg = ServiceRegistry(
         [ServiceRecord("tiny", "Tiny", "http://localhost:8009", "background", 2.0)]
     )
-    tm = FakeTrafficManager.from_config()
-    tm.register_service("tiny", 2.0, ServicePriority.BACKGROUND)
+    tm = FakeTrafficManager.from_config({"tiny": 2.0})
     tracker = PolicyVersionTracker()
 
     # 25% of 2.0 is 0.5, but traffic contract requires >= 1.0.
@@ -137,3 +134,35 @@ def test_policy_rejects_unknown_service_and_traffic_manager_errors():
     )
     assert res.status == "rejected"
     assert tracker.last_version("identity") == 0
+
+
+def test_policy_updates_real_traffic_manager_and_clamps_tokens():
+    reg = ServiceRegistry.from_defaults()
+    tm = TrafficManager.from_config(
+        {rec.key: rec.configured_rps_limit for rec in reg.list()}
+    )
+    tracker = PolicyVersionTracker()
+
+    # identity starts full at 80 tokens; reducing to 20.0 clamps tokens to 20.0.
+    r1 = apply_policy_proposal(
+        PolicyProposal("identity", 20.0, version=1, reason="protective step"),
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+    )
+    assert r1.status == "applied"
+    snap = tm.snapshot("identity")
+    assert snap.capacity == pytest.approx(20.0)
+    assert snap.refill_rate == pytest.approx(20.0)
+    assert snap.tokens == pytest.approx(20.0)
+
+    # Out-of-bounds update (< 25% of 80) is rejected without mutating TrafficManager.
+    r2 = apply_policy_proposal(
+        PolicyProposal("identity", 10.0, version=2),
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+    )
+    assert r2.status == "rejected"
+    assert tm.snapshot("identity").capacity == pytest.approx(20.0)
+    assert tracker.last_version("identity") == 1

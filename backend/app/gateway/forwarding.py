@@ -47,7 +47,11 @@ def create_async_client(
     }
     if transport is not None:
         kwargs["transport"] = transport
-    return httpx.AsyncClient(**kwargs)  # type: ignore[arg-type]
+    client = httpx.AsyncClient(**kwargs)  # type: ignore[arg-type]
+    # Remove httpx's default hop-by-hop Connection header so the gateway does not
+    # emit client/default hop-by-hop Connection headers downstream.
+    client.headers.pop("connection", None)
+    return client
 
 
 def _connection_nominated_headers(headers: Iterable[Tuple[str, str]]) -> frozenset[str]:
