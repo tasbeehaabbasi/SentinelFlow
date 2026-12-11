@@ -15,12 +15,19 @@ def test_seeded_profiles():
     }
     assert all(s.enabled and s.health_endpoint == "/health" and s.metrics_endpoint == "/metrics"
                for s in reg.list())
+    assert {s.key: s.base_url for s in reg.list()} == {
+        "identity": "http://127.0.0.1:8001",
+        "core_api": "http://127.0.0.1:8002",
+        "query": "http://127.0.0.1:8003",
+        "worker": "http://127.0.0.1:8004",
+        "heavy_compute": "http://127.0.0.1:8005",
+    }
 
 
 def test_env_override_url():
     reg = ServiceRegistry.from_defaults({"SENTINELFLOW_QUERY_URL": "http://10.0.0.5:9000/"})
     assert reg.get("query").base_url == "http://10.0.0.5:9000"
-    assert reg.get("identity").base_url == "http://localhost:8001"
+    assert reg.get("identity").base_url == "http://127.0.0.1:8001"
 
 
 def test_lookup_exact_case_sensitive():

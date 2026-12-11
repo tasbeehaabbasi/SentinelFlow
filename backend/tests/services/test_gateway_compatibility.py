@@ -34,7 +34,7 @@ def test_registry_records_match_gateway_service_record_fields():
 def test_default_ports_and_urls_match_gateway_defaults():
     records = {r.key: r for r in export_registry_records(env={})}
     for offset, key in enumerate(CANONICAL_SERVICE_KEYS):
-        assert records[key].base_url == f"http://localhost:{8001 + offset}"
+        assert records[key].base_url == f"http://127.0.0.1:{8001 + offset}"
 
 
 @pytest.mark.parametrize("key", CANONICAL_SERVICE_KEYS)

@@ -150,7 +150,7 @@ class ServiceProfile:
         resolved_url = (
             self.base_url.rstrip("/")
             if self.base_url is not None
-            else f"http://localhost:{self.port}"
+            else f"http://127.0.0.1:{self.port}"
         )
         if not resolved_url.startswith(("http://", "https://")):
             raise ValueError(f"base_url must start with http:// or https://, got {resolved_url!r}")
@@ -461,7 +461,7 @@ def load_service_profile(
     elif host_raw and host_raw.strip() and host != DEFAULT_HOST:
         base_url = f"http://{host}:{port}"
     else:
-        base_url = f"http://localhost:{port}"
+        base_url = f"http://127.0.0.1:{port}"
 
     global_seed = _parse_int(source_env, "SENTINELFLOW_SEED", base.random_seed)
     service_seed = _parse_int(source_env, f"{prefix}SEED", global_seed)

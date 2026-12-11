@@ -67,7 +67,7 @@ class ServiceRegistry:
         """Build the registry from a validated GatewayConfig."""
         records: List[ServiceRecord] = []
         for key, (name, priority, default_rps, default_port) in DEFAULT_SERVICE_PROFILES.items():
-            url = config.service_urls.get(key, "http://localhost:%d" % default_port).rstrip("/")
+            url = config.service_urls.get(key, "http://127.0.0.1:%d" % default_port).rstrip("/")
             rps = config.service_rps_limits.get(key, default_rps)
             records.append(ServiceRecord(key, name, url, priority, rps))
         return cls(records)

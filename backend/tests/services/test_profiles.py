@@ -35,7 +35,7 @@ def test_canonical_five_profiles_defaults():
         assert prof.priority in VALID_PRIORITIES
         assert prof.configured_rps_limit == rps
         assert prof.port == port
-        assert prof.base_url == f"http://localhost:{port}"
+        assert prof.base_url == f"http://127.0.0.1:{port}"
         assert prof.health_endpoint == "/health"
         assert prof.metrics_endpoint == "/metrics"
         assert prof.workload_routes == routes
@@ -86,7 +86,7 @@ def test_env_overrides_for_profile_and_degradation():
     }
     prof = load_service_profile("heavy_compute", env=env)
     assert prof.port == 9005
-    assert prof.base_url == "http://localhost:9005"
+    assert prof.base_url == "http://127.0.0.1:9005"
     assert prof.configured_rps_limit == 45.0
     assert prof.priority == "normal"
     assert prof.ready is False
@@ -150,12 +150,19 @@ def test_registry_record_export_compatibility():
     first = records[0]
     assert first.key == "identity"
     assert first.name == "Identity Service"
-    assert first.base_url == "http://localhost:8001"
+    assert first.base_url == "http://127.0.0.1:8001"
     assert first.priority == "critical"
     assert first.configured_rps_limit == 80.0
     assert first.enabled is True
     assert first.health_endpoint == "/health"
     assert first.metrics_endpoint == "/metrics"
+    assert [r.base_url for r in records] == [
+        "http://127.0.0.1:8001",
+        "http://127.0.0.1:8002",
+        "http://127.0.0.1:8003",
+        "http://127.0.0.1:8004",
+        "http://127.0.0.1:8005",
+    ]
 
 
 @pytest.mark.parametrize(

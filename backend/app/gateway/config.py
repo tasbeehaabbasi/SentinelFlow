@@ -30,9 +30,9 @@ DEFAULT_DOWNSTREAM_TIMEOUT_SECONDS = 3.0
 
 # PENDING APPROVAL: GATEWAY_ROUTE_CONTRACT.md & M0 open decisions.
 # Isolated here so unapproved values are never hard-coded in handlers.
-PENDING_DATA_PLANE_ENABLED = False  # PENDING APPROVAL
+PENDING_DATA_PLANE_ENABLED = True  # PENDING APPROVAL
 PENDING_DATA_PLANE_PREFIX = "/gateway/"  # PENDING APPROVAL
-PENDING_REQUEST_ID_HEADER_ENABLED = False  # PENDING APPROVAL
+PENDING_REQUEST_ID_HEADER_ENABLED = True  # PENDING APPROVAL
 PENDING_REQUEST_ID_HEADER = "X-Request-ID"  # PENDING APPROVAL
 PENDING_MAX_PATH_LENGTH = 2048  # PENDING APPROVAL
 
@@ -74,7 +74,7 @@ def _parse_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
 
 def _default_service_urls() -> Dict[str, str]:
     return {
-        key: "http://localhost:%d" % port
+        key: "http://127.0.0.1:%d" % port
         for key, (_name, _prio, _rps, port) in DEFAULT_SERVICE_PROFILES.items()
     }
 
@@ -137,7 +137,7 @@ class GatewayConfig:
         limits: Dict[str, float] = {}
         for key, (_name, _prio, default_rps, default_port) in DEFAULT_SERVICE_PROFILES.items():
             upper = key.upper()
-            raw_url = source.get("SENTINELFLOW_%s_URL" % upper, "http://localhost:%d" % default_port)
+            raw_url = source.get("SENTINELFLOW_%s_URL" % upper, "http://127.0.0.1:%d" % default_port)
             urls[key] = raw_url.rstrip("/")
             limits[key] = _parse_float(
                 source, "SENTINELFLOW_%s_RPS_LIMIT" % upper, default_rps

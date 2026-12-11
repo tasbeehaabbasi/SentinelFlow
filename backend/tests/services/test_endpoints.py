@@ -80,9 +80,9 @@ async def test_common_endpoints_on_every_service(key):
         assert status.json()["serviceKey"] == key
 
         got = await c.get("/work")
-        assert got.status_code == 200 and got.json()["route"] == "GET /work"
+        assert got.status_code == 200 and got.json()["route"] == "/work"
         posted = await c.post("/work", json={"anything": 1})
-        assert posted.status_code == 200 and posted.json()["route"] == "POST /work"
+        assert posted.status_code == 200 and posted.json()["route"] == "/work"
 
 
 @pytest.mark.asyncio
@@ -92,7 +92,28 @@ async def test_service_specific_routes_work(key, method, path):
     async with _client(app) as c:
         resp = await c.request(method, path)
     assert resp.status_code == 200
-    assert resp.json()["route"] == f"{method} {path}"
+    body = resp.json()
+    assert body["serviceKey"] == key
+    assert body["route"] == path
+    assert body["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_all_six_approved_workload_operations_return_path_only_route():
+    expected_ops = [
+        ("identity", "POST", "/verify"),
+        ("core_api", "POST", "/process"),
+        ("core_api", "GET", "/items"),
+        ("query", "GET", "/search"),
+        ("worker", "POST", "/jobs"),
+        ("heavy_compute", "POST", "/compute"),
+    ]
+    for key, method, path in expected_ops:
+        app, _ = _build(key)
+        async with _client(app) as c:
+            resp = await c.request(method, path)
+        assert resp.status_code == 200
+        assert resp.json()["route"] == path
 
 
 @pytest.mark.asyncio

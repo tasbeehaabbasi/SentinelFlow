@@ -69,7 +69,7 @@ def create_service_app(
     for method, path in (*COMMON_WORKLOAD_ROUTES, *profile.workload_routes):
         app.add_api_route(
             path,
-            make_workload_handler(f"{method} {path}"),
+            make_workload_handler(path),
             methods=[method],
             name=f"workload_{method.lower()}_{path.strip('/')}",
         )
