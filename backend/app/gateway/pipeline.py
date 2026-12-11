@@ -63,7 +63,7 @@ async def execute_gateway_request(
         recorder.record_outcome(
             LifecycleRecord(
                 request_id=request_id,
-                service_key=None,
+                service_key=exc.service_key,
                 experiment_id=experiment_id,
                 admission_outcome="rejected",
                 final_outcome=exc.outcome,

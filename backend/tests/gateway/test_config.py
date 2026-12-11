@@ -9,10 +9,10 @@ from app.gateway.config import (
     PENDING_DATA_PLANE_PREFIX,
     PENDING_MAX_PATH_LENGTH,
     PENDING_REQUEST_ID_HEADER,
+    PENDING_REQUEST_ID_HEADER_ENABLED,
     GatewayConfig,
 )
 from app.gateway.registry import ServiceRecord, ServiceRegistry
-
 
 def test_config_defaults_and_pending_flags():
     cfg = GatewayConfig.from_env({})
@@ -22,8 +22,9 @@ def test_config_defaults_and_pending_flags():
     assert cfg.queue_per_service_cap == DEFAULT_QUEUE_PER_SERVICE_CAP == 50
     assert cfg.queue_max_wait_seconds == DEFAULT_QUEUE_MAX_WAIT_SECONDS == 2.0
     assert cfg.downstream_timeout_seconds == DEFAULT_DOWNSTREAM_TIMEOUT_SECONDS == 3.0
-    assert cfg.data_plane_enabled is PENDING_DATA_PLANE_ENABLED is False
+    assert cfg.data_plane_enabled is PENDING_DATA_PLANE_ENABLED is True
     assert cfg.data_plane_prefix == PENDING_DATA_PLANE_PREFIX == "/gateway/"
+    assert cfg.request_id_header_enabled is PENDING_REQUEST_ID_HEADER_ENABLED is True
     assert cfg.request_id_header == PENDING_REQUEST_ID_HEADER == "X-Request-ID"
     assert cfg.max_path_length == PENDING_MAX_PATH_LENGTH == 2048
 
@@ -51,6 +52,16 @@ def test_config_env_overrides():
     assert cfg.service_rps_limits["identity"] == 120.0
     assert cfg.max_path_length == 1024
 
+def test_config_boolean_env_overrides():
+    cfg = GatewayConfig.from_env(
+        {
+            "SENTINELFLOW_DATA_PLANE_ENABLED": "false",
+            "SENTINELFLOW_REQUEST_ID_HEADER_ENABLED": "false",
+        }
+    )
+
+    assert cfg.data_plane_enabled is False
+    assert cfg.request_id_header_enabled is False
 
 @pytest.mark.parametrize(
     "env",

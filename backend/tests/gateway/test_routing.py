@@ -25,12 +25,12 @@ def fail(reg, path, method="GET", **kw):
 def test_r1_each_service_resolves(reg, key, port):
     r = resolve_route("/gateway/%s/items" % key, "GET", reg)
     assert r.service.key == key
-    assert build_target_url(r) == "http://localhost:%d/items" % port
+    assert build_target_url(r) == "http://127.0.0.1:%d/items" % port
 
 
 def test_r2_query_string_preserved(reg):
     r = resolve_route("/gateway/core_api/x", "POST", reg)
-    assert build_target_url(r, "a=1&b=%2F") == "http://localhost:8002/x?a=1&b=%2F"
+    assert build_target_url(r, "a=1&b=%2F") == "http://127.0.0.1:8002/x?a=1&b=%2F"
 
 
 @pytest.mark.parametrize("p", ["/gateway/identity", "/gateway/identity/"])
@@ -55,9 +55,18 @@ def test_r6_disabled_service_503(reg):
     assert (e.status_code, e.code, e.outcome) == (503, "SERVICE_UNAVAILABLE", "rejected")
 
 
-@pytest.mark.parametrize("m", ["TRACE", "HEAD", "OPTIONS", "CONNECT", "get"])
-def test_r7_unsupported_method_404(reg, m):
-    assert fail(reg, "/gateway/identity/x", m).status_code == 404
+@pytest.mark.parametrize(
+    "m",
+    ["TRACE", "HEAD", "OPTIONS", "CONNECT", "PURGE", "CUSTOM", "get", "post"],
+)
+def test_r7_unsupported_method_405(reg, m):
+    e = fail(reg, "/gateway/identity/x", m)
+    assert (e.status_code, e.code, e.outcome, e.service_key) == (
+        405,
+        "METHOD_NOT_ALLOWED",
+        "rejected",
+        "identity",
+    )
 
 
 @pytest.mark.parametrize("m", ["GET", "POST", "PUT", "PATCH", "DELETE"])
@@ -102,11 +111,38 @@ def test_max_length(reg):
 
 def test_r9_host_always_from_registry(reg):
     r = resolve_route("/gateway/identity/http://evil.example/x", "GET", reg)
-    assert build_target_url(r).startswith("http://localhost:8001/")
+    assert build_target_url(r).startswith("http://127.0.0.1:8001/")
     r = resolve_route("/gateway/identity//evil.example/x", "GET", reg)
-    assert build_target_url(r).startswith("http://localhost:8001/")
+    assert build_target_url(r).startswith("http://127.0.0.1:8001/")
 
 
 def test_disabled_checked_before_method_and_path(reg):
     reg.set_enabled("query", False)
-    assert fail(reg, "/gateway/query/../x", "TRACE").status_code == 503
+    e = fail(reg, "/gateway/query/../x", "TRACE")
+    assert (e.status_code, e.code, e.outcome, e.service_key) == (
+        503,
+        "SERVICE_UNAVAILABLE",
+        "rejected",
+        "query",
+    )
+
+
+@pytest.mark.parametrize("m", ["TRACE", "CONNECT", "CUSTOM"])
+def test_unknown_service_precedes_unsupported_method(reg, m):
+    e = fail(reg, "/gateway/unknown/verify", m)
+    assert (e.status_code, e.code, e.outcome, e.service_key) == (
+        404,
+        "ROUTE_NOT_FOUND",
+        "rejected",
+        None,
+    )
+
+
+def test_unsupported_method_precedes_invalid_path(reg):
+    e = fail(reg, "/gateway/identity/../secret", "CONNECT")
+    assert (e.status_code, e.code, e.outcome, e.service_key) == (
+        405,
+        "METHOD_NOT_ALLOWED",
+        "rejected",
+        "identity",
+    )

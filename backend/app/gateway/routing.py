@@ -13,7 +13,7 @@ from typing import Optional
 from urllib.parse import unquote
 
 from .config import PENDING_DATA_PLANE_PREFIX, PENDING_MAX_PATH_LENGTH
-from .errors import GatewayError, ROUTE_NOT_FOUND, SERVICE_UNAVAILABLE
+from .errors import GatewayError, METHOD_NOT_ALLOWED, ROUTE_NOT_FOUND, SERVICE_UNAVAILABLE
 from .registry import ServiceRecord, ServiceRegistry
 
 GATEWAY_PREFIX = PENDING_DATA_PLANE_PREFIX  # PENDING APPROVAL
@@ -67,13 +67,13 @@ def resolve_route(
         raise GatewayError(ROUTE_NOT_FOUND)
     # 4. Disabled service.
     if not service.enabled:
-        raise GatewayError(SERVICE_UNAVAILABLE)
+        raise GatewayError(SERVICE_UNAVAILABLE, service_key=service.key)
     # 5. Method.
     if method not in SUPPORTED_METHODS:
-        raise GatewayError(ROUTE_NOT_FOUND)
+        raise GatewayError(METHOD_NOT_ALLOWED, service_key=service.key)
     # 6. Downstream path.
     if not _path_is_valid(downstream, max_path_length):
-        raise GatewayError(ROUTE_NOT_FOUND)
+        raise GatewayError(ROUTE_NOT_FOUND, service_key=service.key)
     return ResolvedRoute(service=service, downstream_path=downstream)
 
 

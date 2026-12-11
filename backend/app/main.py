@@ -9,9 +9,11 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Route, request_response
 
 from .gateway.config import GatewayConfig
 from .gateway.errors import (
+    METHOD_NOT_ALLOWED,
     ROUTE_NOT_FOUND,
     GatewayError,
     error_envelope,
@@ -56,6 +58,16 @@ def _extract_request_id(request: Request, config: GatewayConfig) -> str:
     if config.request_id_header_enabled:
         return resolve_request_id(request.headers.get(config.request_id_header))
     return resolve_request_id(None)
+
+
+class _MethodAgnosticRouteEndpoint:
+    """ASGI endpoint wrapper so Starlette Route keeps methods=None for all HTTP verbs."""
+
+    def __init__(self, handler: Any) -> None:
+        self._app = request_response(handler)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self._app(scope, receive, send)
 
 
 def create_app(
@@ -125,8 +137,15 @@ def create_app(
         request: Request, exc: StarletteHTTPException
     ) -> JSONResponse:
         request_id = _extract_request_id(request, cfg)
-        code = ROUTE_NOT_FOUND if exc.status_code == 404 else "HTTP_ERROR"
-        message = "Route not found." if exc.status_code == 404 else "Request failed."
+        if exc.status_code == 404:
+            code = ROUTE_NOT_FOUND
+            message = "Route not found."
+        elif exc.status_code == 405:
+            code = METHOD_NOT_ALLOWED
+            message = GatewayError(METHOD_NOT_ALLOWED).message
+        else:
+            code = "HTTP_ERROR"
+            message = "Request failed."
         headers = (
             {cfg.request_id_header: request_id} if cfg.request_id_header_enabled else None
         )
@@ -168,16 +187,6 @@ def create_app(
 
     if cfg.data_plane_enabled:
         prefix_base = cfg.data_plane_prefix.rstrip("/")
-        data_plane_methods = [
-            "GET",
-            "POST",
-            "PUT",
-            "PATCH",
-            "DELETE",
-            "HEAD",
-            "OPTIONS",
-            "TRACE",
-        ]
 
         async def _handle_data_plane(request: Request) -> Response:
             raw_bytes = request.scope.get("raw_path")
@@ -230,11 +239,17 @@ def create_app(
                 response.headers.append(name, value)
             return response
 
-        app.add_api_route(prefix_base, _handle_data_plane, methods=data_plane_methods)
-        app.add_api_route(
-            f"{prefix_base}/{{downstream_path:path}}",
-            _handle_data_plane,
-            methods=data_plane_methods,
+        endpoint = _MethodAgnosticRouteEndpoint(_handle_data_plane)
+        app.router.routes.append(
+            Route(prefix_base, endpoint=endpoint, methods=None, include_in_schema=False)
+        )
+        app.router.routes.append(
+            Route(
+                f"{prefix_base}/{{downstream_path:path}}",
+                endpoint=endpoint,
+                methods=None,
+                include_in_schema=False,
+            )
         )
 
     return app

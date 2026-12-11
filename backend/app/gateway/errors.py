@@ -25,6 +25,7 @@ RATE_LIMITED = "RATE_LIMITED"  # PENDING APPROVAL
 QUEUE_FULL = "QUEUE_FULL"  # PENDING APPROVAL
 DOWNSTREAM_UNREACHABLE = "DOWNSTREAM_UNREACHABLE"  # PENDING APPROVAL
 DOWNSTREAM_TIMEOUT = "DOWNSTREAM_TIMEOUT"  # PENDING APPROVAL
+METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
 INTERNAL_ERROR = "INTERNAL_ERROR"  # PENDING APPROVAL
 
 # Request outcomes (BACKEND_SCHEMA.md section 2.1).
@@ -42,6 +43,7 @@ _CATALOGUE = {
     QUEUE_FULL: (503, OUTCOME_REJECTED, "Request queue is full."),
     DOWNSTREAM_UNREACHABLE: (502, OUTCOME_FAILED, "Downstream service is unreachable."),
     DOWNSTREAM_TIMEOUT: (504, OUTCOME_FAILED, "Downstream service timed out."),
+    METHOD_NOT_ALLOWED: (405, OUTCOME_REJECTED, "HTTP method is not allowed."),
     INTERNAL_ERROR: (500, OUTCOME_FAILED, "Internal gateway error."),
 }
 
@@ -49,7 +51,13 @@ _CATALOGUE = {
 class GatewayError(Exception):
     """A gateway-originated HTTP error. Carries status, code, and outcome."""
 
-    def __init__(self, code: str, details: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        details: Optional[Dict[str, Any]] = None,
+        *,
+        service_key: Optional[str] = None,
+    ) -> None:
         status, outcome, message = _CATALOGUE[code]  # KeyError = programming error
         super().__init__(message)
         self.code = code
@@ -57,6 +65,7 @@ class GatewayError(Exception):
         self.outcome = outcome
         self.message = message
         self.details = dict(details) if details else {}
+        self.service_key = service_key
 
     def to_envelope(self, request_id: str) -> Dict[str, Any]:
         return error_envelope(self.code, self.message, request_id, self.details)

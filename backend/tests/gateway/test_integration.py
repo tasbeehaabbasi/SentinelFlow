@@ -87,7 +87,7 @@ def test_fastapi_data_plane_routes_through_real_registry_and_traffic_manager():
             )
             assert resp.status_code == 200
             assert resp.headers["X-Request-ID"] == rid
-            assert seen[-1] == ("GET", f"http://localhost:{port}/stub?x=1", rid)
+            assert seen[-1] == ("GET", f"http://127.0.0.1:{port}/stub?x=1", rid)
             assert 0.0 <= app.state.traffic_manager.snapshot(key).tokens <= (
                 app.state.traffic_manager.snapshot(key).capacity
             )
@@ -101,9 +101,15 @@ def test_fastapi_data_plane_routes_through_real_registry_and_traffic_manager():
         assert bad_slash.status_code == 404
         assert bad_slash.json()["error"]["code"] == "ROUTE_NOT_FOUND"
 
-        # Unsupported methods including HEAD/OPTIONS return 404 ROUTE_NOT_FOUND.
-        assert client.head("/gateway/identity/stub").status_code == 404
-        assert client.options("/gateway/identity/stub").status_code == 404
+        # Unsupported methods including HEAD/OPTIONS return 405 METHOD_NOT_ALLOWED.
+        head_resp = client.head("/gateway/identity/stub")
+        assert head_resp.status_code == 405
+        assert head_resp.headers.get("X-Request-ID") is not None
+
+        opt_resp = client.options("/gateway/identity/stub")
+        assert opt_resp.status_code == 405
+        assert opt_resp.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
+        assert opt_resp.json()["error"]["requestId"] == opt_resp.headers["X-Request-ID"]
 
         # Disabled service returns 503 without forwarding or consuming tokens.
         tokens_before = app.state.traffic_manager.snapshot("worker").tokens
@@ -118,6 +124,14 @@ def test_fastapi_data_plane_routes_through_real_registry_and_traffic_manager():
     assert len(records) == 10
     assert sum(1 for r in records if r.final_outcome == "forwarded") == 5
     assert sum(1 for r in records if r.final_outcome == "rejected") == 5
+    rejected_405 = [r for r in records if r.status_code == 405]
+    assert len(rejected_405) == 2
+    assert all(
+        r.admission_outcome == "rejected"
+        and r.final_outcome == "rejected"
+        and r.service_key == "identity"
+        for r in rejected_405
+    )
 
 
 def test_fastapi_data_plane_deterministic_token_consumption_and_disabled_preserves_tokens():
@@ -298,6 +312,110 @@ def test_pipeline_queues_admits_rejects_full_and_times_out_with_real_components(
     asyncio.run(scenario())
 
 
+def test_unsupported_methods_reach_pipeline_record_lifecycle_and_skip_traffic_manager():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.method)
+        return httpx.Response(200, content=b"ok")
+
+    cfg = _enabled_config()
+    reg = ServiceRegistry.from_config(cfg)
+    recorder = InMemoryLifecycleRecorder()
+    app = create_app(
+        config=cfg,
+        registry=reg,
+        recorder=recorder,
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    with TestClient(app) as client:
+        tokens_before = app.state.traffic_manager.snapshot("identity").tokens
+        for method in ("HEAD", "OPTIONS", "TRACE", "CONNECT", "PURGE", "CUSTOM"):
+            rid = str(uuid.uuid4())
+            resp = client.request(
+                method,
+                "/gateway/identity/verify",
+                headers={"X-Request-ID": rid},
+            )
+            assert resp.status_code == 405
+            assert resp.headers.get("X-Request-ID") == rid
+            if method != "HEAD":
+                body = resp.json()
+                assert body["error"]["code"] == "METHOD_NOT_ALLOWED"
+                assert body["error"]["requestId"] == rid
+                assert body["error"]["message"]
+
+        assert app.state.traffic_manager.snapshot("identity").tokens == pytest.approx(
+            tokens_before
+        )
+        assert app.state.traffic_manager.queue_depth("identity") == 0
+
+        # Unknown service precedes method check -> 404 ROUTE_NOT_FOUND with service_key=None.
+        unknown_resp = client.request("CONNECT", "/gateway/unknown/verify")
+        assert unknown_resp.status_code == 404
+        assert unknown_resp.json()["error"]["code"] == "ROUTE_NOT_FOUND"
+        assert unknown_resp.json()["error"]["requestId"] == unknown_resp.headers["X-Request-ID"]
+
+        # Disabled service precedes method check -> 503 SERVICE_UNAVAILABLE with service_key="worker".
+        reg.set_enabled("worker", False)
+        disabled_resp = client.request("PURGE", "/gateway/worker/jobs")
+        assert disabled_resp.status_code == 503
+        assert disabled_resp.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+        assert disabled_resp.json()["error"]["requestId"] == disabled_resp.headers["X-Request-ID"]
+
+        # Lowercase method passed directly to pipeline (client libraries normalize 'get' to 'GET').
+        async def run_lowercase() -> None:
+            with pytest.raises(GatewayError) as ei:
+                await execute_gateway_request(
+                    method="get",
+                    raw_path="/gateway/identity/verify",
+                    query_string="",
+                    headers={},
+                    body=b"",
+                    request_id=str(uuid.uuid4()),
+                    config=cfg,
+                    registry=reg,
+                    traffic_manager=app.state.traffic_manager,
+                    http_client=app.state.http_client,
+                    recorder=recorder,
+                )
+            assert (ei.value.status_code, ei.value.code, ei.value.outcome) == (
+                405,
+                "METHOD_NOT_ALLOWED",
+                "rejected",
+            )
+
+        asyncio.run(run_lowercase())
+
+    assert seen == []
+    assert len(recorder.list_queued_events()) == 0
+    records = recorder.list_records()
+    assert len(records) == 9
+    for rec in records[:6]:
+        assert (rec.service_key, rec.admission_outcome, rec.final_outcome, rec.status_code) == (
+            "identity",
+            "rejected",
+            "rejected",
+            405,
+        )
+    assert (records[6].service_key, records[6].status_code, records[6].final_outcome) == (
+        None,
+        404,
+        "rejected",
+    )
+    assert (records[7].service_key, records[7].status_code, records[7].final_outcome) == (
+        "worker",
+        503,
+        "rejected",
+    )
+    assert (records[8].service_key, records[8].status_code, records[8].final_outcome) == (
+        "identity",
+        405,
+        "rejected",
+    )
+
+
 def test_policy_update_and_downstream_failures_in_integrated_pipeline():
     async def scenario() -> None:
         cfg = _enabled_config()
@@ -388,3 +506,107 @@ def test_policy_update_and_downstream_failures_in_integrated_pipeline():
         await tm.close()
 
     asyncio.run(scenario())
+
+
+def test_unsupported_methods_reach_pipeline_record_lifecycle_and_skip_traffic_manager():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.method)
+        return httpx.Response(200, content=b"ok")
+
+    cfg = _enabled_config()
+    reg = ServiceRegistry.from_config(cfg)
+    recorder = InMemoryLifecycleRecorder()
+    app = create_app(
+        config=cfg,
+        registry=reg,
+        recorder=recorder,
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    with TestClient(app) as client:
+        tokens_before = app.state.traffic_manager.snapshot("identity").tokens
+        for method in ("HEAD", "OPTIONS", "TRACE", "CONNECT", "PURGE", "CUSTOM"):
+            rid = str(uuid.uuid4())
+            resp = client.request(
+                method,
+                "/gateway/identity/verify",
+                headers={"X-Request-ID": rid},
+            )
+            assert resp.status_code == 405
+            assert resp.headers.get("X-Request-ID") == rid
+            if method != "HEAD":
+                body = resp.json()
+                assert body["error"]["code"] == "METHOD_NOT_ALLOWED"
+                assert body["error"]["requestId"] == rid
+                assert body["error"]["message"]
+
+        assert app.state.traffic_manager.snapshot("identity").tokens == pytest.approx(
+            tokens_before
+        )
+        assert app.state.traffic_manager.queue_depth("identity") == 0
+
+        # Unknown service precedes method check -> 404 ROUTE_NOT_FOUND with service_key=None.
+        unknown_resp = client.request("CONNECT", "/gateway/unknown/verify")
+        assert unknown_resp.status_code == 404
+        assert unknown_resp.json()["error"]["code"] == "ROUTE_NOT_FOUND"
+        assert unknown_resp.json()["error"]["requestId"] == unknown_resp.headers["X-Request-ID"]
+
+        # Disabled service precedes method check -> 503 SERVICE_UNAVAILABLE with service_key="worker".
+        reg.set_enabled("worker", False)
+        disabled_resp = client.request("PURGE", "/gateway/worker/jobs")
+        assert disabled_resp.status_code == 503
+        assert disabled_resp.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+        assert disabled_resp.json()["error"]["requestId"] == disabled_resp.headers["X-Request-ID"]
+
+        # Lowercase method passed directly to pipeline (client libraries normalize 'get' to 'GET').
+        async def run_lowercase() -> None:
+            with pytest.raises(GatewayError) as ei:
+                await execute_gateway_request(
+                    method="get",
+                    raw_path="/gateway/identity/verify",
+                    query_string="",
+                    headers={},
+                    body=b"",
+                    request_id=str(uuid.uuid4()),
+                    config=cfg,
+                    registry=reg,
+                    traffic_manager=app.state.traffic_manager,
+                    http_client=app.state.http_client,
+                    recorder=recorder,
+                )
+            assert (ei.value.status_code, ei.value.code, ei.value.outcome) == (
+                405,
+                "METHOD_NOT_ALLOWED",
+                "rejected",
+            )
+
+        asyncio.run(run_lowercase())
+
+    assert seen == []
+    assert len(recorder.list_queued_events()) == 0
+    records = recorder.list_records()
+    assert len(records) == 9
+    for rec in records[:6]:
+        assert (rec.service_key, rec.admission_outcome, rec.final_outcome, rec.status_code) == (
+            "identity",
+            "rejected",
+            "rejected",
+            405,
+        )
+    assert (records[6].service_key, records[6].status_code, records[6].final_outcome) == (
+        None,
+        404,
+        "rejected",
+    )
+    assert (records[7].service_key, records[7].status_code, records[7].final_outcome) == (
+        "worker",
+        503,
+        "rejected",
+    )
+    assert (records[8].service_key, records[8].status_code, records[8].final_outcome) == (
+        "identity",
+        405,
+        "rejected",
+    )

@@ -27,12 +27,15 @@ from app.gateway.traffic_port import (
         (errors.QUEUE_FULL, 503, "rejected"),
         (errors.DOWNSTREAM_UNREACHABLE, 502, "failed"),
         (errors.DOWNSTREAM_TIMEOUT, 504, "failed"),
+        (errors.METHOD_NOT_ALLOWED, 405, "rejected"),
         (errors.INTERNAL_ERROR, 500, "failed"),
     ],
 )
 def test_catalogue(code, status, outcome):
     e = GatewayError(code)
     assert (e.status_code, e.outcome, e.code) == (status, outcome, code)
+    attributed = GatewayError(code, service_key="identity")
+    assert attributed.service_key == "identity"
 
 
 def test_envelope_shape_matches_schema_5_5():
