@@ -18,6 +18,7 @@ def test_forward_preserves_method_query_body_and_strips_hop_by_hop():
         captured["count"] = captured.get("count", 0) + 1
         captured["method"] = request.method
         captured["url"] = str(request.url)
+        captured["raw_path"] = request.url.raw_path
         captured["body"] = request.content
         captured["headers"] = dict(request.headers)
         return httpx.Response(
@@ -57,6 +58,7 @@ def test_forward_preserves_method_query_body_and_strips_hop_by_hop():
     assert captured["count"] == 1
     assert captured["method"] == "POST"
     assert captured["url"] == "http://localhost:8002/stub?a=1&b=%2F"
+    assert captured["raw_path"] == b"/stub?a=1&b=%2F"
     assert captured["body"] == b'{"x":42}'
     assert captured["headers"]["host"] == "localhost:8002"
     assert captured["headers"]["authorization"] == "Bearer tok"
@@ -157,3 +159,68 @@ def test_forward_maps_timeout_to_504_single_attempt():
         DOWNSTREAM_TIMEOUT,
         "failed",
     )
+
+
+@pytest.mark.parametrize(
+    "downstream_path,query,expected_raw_path,expected_query",
+    [
+        ("/items/./details", "", b"/items/./details", b""),
+        (
+            "/items/./details",
+            "a=1&b=%2F&next=/x/./y",
+            b"/items/./details?a=1&b=%2F&next=/x/./y",
+            b"a=1&b=%2F&next=/x/./y",
+        ),
+        ("/items//details", "", b"/items//details", b""),
+        ("/items//details", "q=1", b"/items//details?q=1", b"q=1"),
+        ("/%252e%252e/private", "", b"/%252e%252e/private", b""),
+        (
+            "/%252e%252e/private",
+            "k=%252f",
+            b"/%252e%252e/private?k=%252f",
+            b"k=%252f",
+        ),
+    ],
+)
+def test_forward_preserves_approved_raw_paths_and_separates_query(
+    downstream_path: str,
+    query: str,
+    expected_raw_path: bytes,
+    expected_query: bytes,
+):
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["raw_path"] = request.url.raw_path
+        captured["query"] = request.url.query
+        captured["body"] = request.content
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(200, content=b"ok")
+
+    target_url = f"http://127.0.0.1:8001{downstream_path}"
+    if query:
+        target_url += f"?{query}"
+
+    async def run():
+        async with create_async_client(
+            timeout_seconds=3.0, transport=httpx.MockTransport(handler)
+        ) as client:
+            return await forward_request(
+                client,
+                method="POST",
+                target_url=target_url,
+                headers={"X-Custom": "val"},
+                body=b'{"check":true}',
+                request_id="22222222-2222-4222-8222-222222222222",
+                include_request_id=True,
+            )
+
+    resp = asyncio.run(run())
+    assert resp.status_code == 200
+    assert captured["method"] == "POST"
+    assert captured["raw_path"] == expected_raw_path
+    assert captured["query"] == expected_query
+    assert captured["body"] == b'{"check":true}'
+    assert captured["headers"]["x-custom"] == "val"
+    assert captured["headers"]["x-request-id"] == "22222222-2222-4222-8222-222222222222"

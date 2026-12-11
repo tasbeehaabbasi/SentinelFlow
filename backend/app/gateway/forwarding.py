@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -115,6 +116,22 @@ def filter_response_headers(
     return filtered
 
 
+def _preserve_raw_path(request: httpx.Request, target_url: str) -> None:
+    """Restore unnormalized path segments (e.g. '/./') stripped by httpx.URL.
+
+    In httpx 0.29.0, URL parsing unconditionally applies RFC 3986 dot-segment
+    normalization when a scheme or authority is present, and copy_with(raw_path=...)
+    re-runs the same parser. Updating ParseResult.path directly on the built
+    request preserves the validated raw path without decoding, re-encoding, or
+    altering the separated query string.
+    """
+    original_path = urlsplit(target_url).path
+    if original_path and request.url._uri_reference.path != original_path:
+        request.url._uri_reference = request.url._uri_reference._replace(
+            path=original_path
+        )
+
+
 async def forward_request(
     client: httpx.AsyncClient,
     *,
@@ -134,12 +151,14 @@ async def forward_request(
         include_request_id=include_request_id,
     )
     try:
-        response = await client.request(
+        request = client.build_request(
             method=method,
             url=target_url,
             headers=outbound_headers,
             content=body,
         )
+        _preserve_raw_path(request, target_url)
+        response = await client.send(request)
     except httpx.HTTPError as exc:
         raise map_exception_to_gateway_error(exc) from exc
 
