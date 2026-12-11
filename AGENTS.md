@@ -40,11 +40,14 @@ Before any task, read this file and the relevant project documents. The supplied
 5. `BACKEND_SCHEMA.md` — authoritative database schema, API paths/payloads, field names, enums, response/error shapes, and WebSocket contract.
 6. `IMPLEMENTATION_PLAN.md` — milestone order, dependencies, definitions of done, integration strategy, and suggested work allocation.
 7. `UI_UX_BRIEF.md` — visual direction only, if it is later created and approved. It has not been supplied in the current project document set; do not invent it or treat speculative styling as approved.
-8. `GATEWAY_ROUTE_CONTRACT.md` — proposed data-plane route addendum only; it is not approved until the team records approval and must not override `BACKEND_SCHEMA.md`.
+8. `GATEWAY_ROUTE_CONTRACT.md` — **approved** canonical Gateway data-plane route, validation, forwarding, `X-Request-ID`, error, admission, and downstream outcome contract.
+9. `docs/SERVICES_WORKLOAD_CONTRACT.md` — **approved** canonical five-service profiles, workload operations, diagnostic endpoints, response payloads, and degradation/saturation contract.
 
 Use the documents according to their responsibility:
 
 - Product behavior and scope: `PRD.md`.
+- Gateway data-plane routing, validation, forwarding, admission, and error behavior: `GATEWAY_ROUTE_CONTRACT.md`.
+- Five-service workloads, diagnostic endpoints, responses, and degradation/saturation: `docs/SERVICES_WORKLOAD_CONTRACT.md`.
 - Technical design and algorithm behavior: `TRD.md`.
 - User/system sequences: `APP_FLOW.md`.
 - Exact API, database, event, and field contracts: `BACKEND_SCHEMA.md`.
@@ -119,17 +122,17 @@ Local defaults from the TRD:
 
 | Component | Default address |
 |---|---|
-| Gateway/API | `http://localhost:8000` |
-| Identity Service | `http://localhost:8001` |
-| Core API Service | `http://localhost:8002` |
-| Query Service | `http://localhost:8003` |
-| Worker Service | `http://localhost:8004` |
-| Heavy Compute Service | `http://localhost:8005` |
+| Gateway/API | `http://127.0.0.1:8000` |
+| Identity Service | `http://127.0.0.1:8001` |
+| Core API Service | `http://127.0.0.1:8002` |
+| Query Service | `http://127.0.0.1:8003` |
+| Worker Service | `http://127.0.0.1:8004` |
+| Heavy Compute Service | `http://127.0.0.1:8005` |
 | Frontend dev server | `http://localhost:5173` |
 
 Make addresses configurable through environment variables. Do not hard-code service addresses in frontend components or scattered service logic.
 
-Each simulated service exposes `/health` and `/metrics`. `/health` reports reachability/readiness, not performance quality. Controlled degradation must be triggered through documented experiment-controlled behavior, not an undocumented public route.
+Each simulated service exposes diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) plus its approved workload operations (`docs/SERVICES_WORKLOAD_CONTRACT.md`). `/health` reports reachability/readiness only, never performance quality; diagnostic endpoints are not workload traffic. Generic `/work` routes must not be used for v1 Locust workload scenarios. Controlled degradation uses environment configuration, optional scheduled degradation/recovery, a test-only runtime hook, and concurrency-based saturation—with no public HTTP degradation-control route.
 
 ## 5. Technology Stack
 
@@ -235,26 +238,26 @@ API JSON uses camelCase; PostgreSQL columns use snake_case. Timestamps are ISO 8
 
 ### Request lifecycle
 
-1. Receive request and generate/propagate a request/correlation ID.
-2. Validate method/path and resolve target through the registry.
-3. Unknown route/target → HTTP 404.
-4. Disabled or unavailable target → HTTP 503.
+1. Receive request and resolve or generate canonical `X-Request-ID` (preserve valid client UUID, else generate UUID v4).
+2. Validate HTTP method/path and resolve target through the registry (`GATEWAY_ROUTE_CONTRACT.md`).
+3. Unknown service or invalid path → HTTP `404` (`ROUTE_NOT_FOUND`); unsupported HTTP method → HTTP `405` (`METHOD_NOT_ALLOWED`).
+4. Disabled or unavailable target → HTTP `503` (`SERVICE_UNAVAILABLE`).
 5. Read a consistent snapshot of the active in-memory policy.
 6. Attempt admission through that service's Token Bucket.
-7. If no token is available, attempt admission to the bounded global priority queue when both global and per-service capacity limits permit it. If full, return HTTP 503; if the maximum queue wait expires, return HTTP 429. The shared contract does not define a queue-enabled flag; do not invent or implement a queue toggle.
+7. If no token is available, attempt admission to the bounded global priority queue when both global (200) and per-service (50) capacity limits permit it. If full, return HTTP `503` (`QUEUE_FULL`); if the 2-second maximum queue wait expires, return HTTP `429` (`RATE_LIMITED`). There is no queue-enabled flag and no dynamic queue-capacity change in v1.
 8. A queued request is recorded as `queued` only after it is actually retained. On dequeue, consume a token before forwarding.
-9. Forward once using `httpx`; default downstream timeout is 3 seconds. Do not automatically retry in v1.
-10. Downstream connection failure → HTTP 502; timeout → HTTP 504.
-11. Record admission/final outcome, status, timing, target, experiment, and correlation/request ID. Never store request bodies or secrets.
+9. Forward once using `httpx` with redirect following disabled (`follow_redirects=False`) and 3-second default downstream timeout. Do not automatically retry in v1.
+10. Downstream connection failure → HTTP `502` (`DOWNSTREAM_UNREACHABLE`); timeout → HTTP `504` (`DOWNSTREAM_TIMEOUT`); unexpected internal gateway error → HTTP `500` (`INTERNAL_ERROR`, using the standard envelope with `requestId` and never exposing stack traces or sensitive details).
+11. Record admission/final outcome, status, timing, target, experiment, and correlation/request ID. Never store request bodies, query strings, authorization headers, or secrets.
 
-A downstream HTTP 5xx response is still `forwarded` because a downstream response was received, but it contributes to error metrics. Connection/timeout failures are `failed`.
+Downstream HTTP responses are returned unchanged without wrapping in the Gateway error envelope. Downstream 4xx responses are `forwarded` and do **not** count toward `errorRate`; downstream 5xx responses are `forwarded` and **do** count toward `errorRate`. Connection/timeout failures are `failed`.
 
 Canonical request outcomes:
 
 - `queued`: intermediate state only; request is retained and waiting.
 - `forwarded`: downstream response received and returned.
-- `throttled`: permitted wait expired/no admission; HTTP 429.
-- `rejected`: route/service/queue/policy admission refusal; documented 404 or 503 as appropriate.
+- `throttled`: permitted wait expired/no admission; HTTP 429 (`RATE_LIMITED`).
+- `rejected`: route/method/path/service/queue/policy admission refusal; documented 404 (`ROUTE_NOT_FOUND`), 405 (`METHOD_NOT_ALLOWED`), or 503 (`SERVICE_UNAVAILABLE` / `QUEUE_FULL`).
 - `failed`: gateway internal or downstream transport failure before a normal downstream response.
 
 Keep admission outcome, final outcome, HTTP status, and timing distinct. Never count a queued request as forwarded before it is actually forwarded.
@@ -280,29 +283,26 @@ Keep admission outcome, final outcome, HTTP status, and timing distinct. Never c
 - Queue timeout → HTTP 429; queue full → HTTP 503.
 - Remove disconnected/cancelled requests where supported; clean up on timeout/shutdown.
 - Track queue depth by service.
-- Do not implement priority aging in v1: PRD mentions promotion after 5 seconds, but TRD explicitly excludes it because the maximum wait is 2 seconds. The consolidated TRD baseline is to be followed unless the team approves and documents a change.
+- No priority aging, no dynamic queue-capacity changes, and no queue enable/disable configuration toggle in v1.
 
 Required tests include within/over-limit traffic, refill, capacity clamp, concurrency/races, queue ordering/FIFO, total/per-service caps, timeout, cancellation, and no-token outcomes.
 
-### 8.1 Client-to-service data-plane route (approval gate)
+### 8.1 Client-to-service data-plane route and service workloads (Approved)
 
-The previous documents require the gateway to validate a method/path and resolve a service through the registry, but they do not define the client URL used to select that service. This is a real integration gap.
-
-The current proposal in `GATEWAY_ROUTE_CONTRACT.md` is:
+The Gateway data-plane route (`GATEWAY_ROUTE_CONTRACT.md`) and five-service workload contract (`docs/SERVICES_WORKLOAD_CONTRACT.md`) are **approved**:
 
 ```text
-{METHOD} http://localhost:8000/gateway/{serviceKey}/{downstreamPath}[?query]
+{METHOD} http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}[?query]
 ```
 
-**Status: proposed only; team approval is required.** Do not implement this prefix, invent an alternative, or configure Locust against it until the team records approval and the affected contracts are synchronized. If approved, `serviceKey` must exactly match one of the five registry keys; the registry's `baseUrl` is the only source of the downstream host. The dashboard control plane remains under `/api/v1`; data-plane traffic must not be confused with management endpoints.
-
-When the route is approved, implement its complete agreed validation and forwarding behavior, including raw-path/encoded traversal handling, numeric maximum path length, supported methods, no-path/trailing-slash behavior, query/body preservation, hop-by-hop header filtering, request-ID handling, error envelope/codes, and downstream status handling. Never accept a client-controlled destination host. Never add route-level priority or client-supplied priority overrides.
-
-Only `/health` and `/metrics` are currently defined as service paths. Do not invent business/workload paths or public failure-injection routes. The service owner must document the Locust workload operations and controlled-degradation behavior before those tests are implemented. Monitoring probes may call health/metrics endpoints directly; experiment traffic must pass through the gateway once the data-plane contract is approved.
-
-**Queue configuration note:** the supplied `BACKEND_SCHEMA.md` defines a fixed shared queue capacity and states that queue capacity is not dynamically changed in v1; it does not define a queue-enabled/disabled field. Follow the bounded queue behavior in the approved PRD/TRD. Do not invent a queue toggle or configuration field. If the team wants queue enable/disable behavior, treat it as a contract change and update the PRD, TRD, backend schema, API types, tests, and agent instructions together.
-
-**Backend schema alignment check (corrected):** the current supplied `BACKEND_SCHEMA.md` agrees with the newer documents on the WebSocket endpoint `/api/v1/events`, API JSON camelCase versus PostgreSQL snake_case, and the error envelope's `requestId` field in Section 5.5. These are not conflicts and must not be listed as blockers. The route addendum's proposed `X-Request-ID` HTTP header is a separate proposal: the backend schema's error body field does not by itself approve that header. The addendum's route prefix, header name, and proposed error-code catalogue remain subject to team approval.
+- `serviceKey` must exactly match one of the five case-sensitive registry keys (`identity`, `core_api`, `query`, `worker`, `heavy_compute`); the registry's `baseUrl` (`http://127.0.0.1:8001`–`8005`) is the only source of the downstream host (service ports remain internal). Missing downstream path (`/gateway/{key}` or `/gateway/{key}/`) resolves to `/` without substituting a workload path.
+- Supported methods are `GET`, `POST`, `PUT`, `PATCH`, and `DELETE`; unsupported methods (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, etc.) return `405 METHOD_NOT_ALLOWED`.
+- Downstream path length is capped at 2,048 characters (downstream path only, excluding `/gateway/`, `serviceKey`, and query string). Reject `..`, `%2f`, `%5c`, `%00`, literal backslashes, and malformed percent escapes with `404 ROUTE_NOT_FOUND` before forwarding. Preserve `/items/./details`, `/items//details`, and `/items/%252e%252e/private` verbatim in v1 without normalization or additional rejection (double-encoded traversal is a documented known limitation).
+- Preserve method, query string, and body byte-for-byte; filter hop-by-hop headers (including `Connection`-nominated headers) and client `Host`; disable redirect following; never log or persist request bodies, query strings, authorization headers, or secrets; never add route-level priority or client-supplied priority overrides.
+- `X-Request-ID` preserves a valid client-supplied UUID or generates a UUID v4, is forwarded downstream, returned in the Gateway response header, and set as `error.requestId` in Gateway error envelopes (`BACKEND_SCHEMA.md` §5.5). Downstream services echo it back.
+- Services expose diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) for direct monitoring probes (excluded from workload traffic) and the six approved workload operations (`identity`: `POST /verify`; `core_api`: `POST /process`, `GET /items`; `query`: `GET /search`; `worker`: `POST /jobs`; `heavy_compute`: `POST /compute`). Generic `/work` routes must not be used for v1 Locust scenarios. Experiment traffic must pass through the Gateway.
+- Keep simulated service workload responses (`serviceKey`, `route` as path-only such as `"/verify"`, `status`, `durationMs`, `degraded`, `saturated`, optional `requestId`; HTTP `200`/`503`) distinct from the Gateway error envelope; never wrap downstream responses in the Gateway error envelope. Unexpected internal gateway errors return HTTP `500` (`INTERNAL_ERROR`, outcome `failed`) with the standard envelope and `requestId`.
+- Do not change the `/gateway/` prefix or invent business/workload paths or public failure-injection routes without formal approval.
 
 ## 9. Priority Assignment: Do Not Invent Missing Rules
 
@@ -459,7 +459,7 @@ Do not start 3D work until core flows are integrated and tested. The dashboard m
 - Commit only `.env.example` with placeholders.
 - Never print/log secrets, credentials, authorization headers, or sensitive request bodies.
 - Do not put Supabase service-role keys or privileged credentials in frontend bundles.
-- Bind local services to localhost by default.
+- Bind local services to `127.0.0.1` (loopback) by default.
 - Before LAN/public exposure, stop and require approved authentication/authorization, CORS, and network-binding review.
 - Validate management inputs, experiment settings, service identifiers, and policy values.
 - Do not use permissive CORS or public access as a quick local integration workaround.
@@ -475,7 +475,7 @@ Cover Token Bucket refill/capacity/concurrency; queue ordering/FIFO/caps/timeout
 
 ### Backend integration tests
 
-Cover gateway-to-service forwarding; 404/429/502/503/504 mapping; queued request completion/expiry; request outcome lifecycle; policy application acknowledgement; database batch persistence and outage behavior; predictor/controller boundary; REST schemas; WebSocket envelope and reconnect recovery; and Locust runner start/stop/cleanup.
+Cover real HTTP gateway-to-service forwarding across all five services (mocked transport tests alone are insufficient); 404/405/429/500/502/503/504 mapping; `X-Request-ID` propagation; queued request completion/expiry; request outcome lifecycle; policy application acknowledgement; database batch persistence and outage behavior; predictor/controller boundary; REST schemas; WebSocket envelope and reconnect recovery; and Locust runner start/stop/cleanup.
 
 ### Frontend tests
 
@@ -491,7 +491,7 @@ Run the relevant commands and report actual output. A passing build alone does n
 
 Follow `IMPLEMENTATION_PLAN.md` and do not ask one prompt to build the whole application.
 
-- M0 — Contract freeze. This includes explicit approval/deferment of the data-plane route and reconciliation of the backend REST/WebSocket/error naming contracts.
+- M0 — Contract freeze. The 24 Gateway and five-service integration decisions are formally approved, and documentation synchronization across all canonical documents is a prerequisite to code implementation.
 - M1 — Repository/development foundation.
 - M2 — Services and registry.
 - M3 — Gateway and DSA.

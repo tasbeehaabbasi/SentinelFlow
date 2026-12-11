@@ -1,7 +1,7 @@
 # SentinelFlow — Product Requirements Document (PRD)
 
-**Version:** Revised review draft 1.2
-**Status:** Ready for team review; numeric defaults must be validated in experiments  
+**Version:** 1.2 (Gateway and service contracts approved)
+**Status:** Contract baseline approved; numeric ML, controller, and simulation defaults remain subject to experimental validation  
 **Purpose:** Define what SentinelFlow must do and how the team will judge whether it works.
 
 ## 1. Product Overview
@@ -19,7 +19,7 @@ Bursts or sustained request load can increase latency, errors, and waiting queue
 ### 2.1 Goals
 1. Route client requests through one FastAPI gateway to registered simulated services.
 2. Implement and test a Token Bucket limiter, a bounded priority queue, and explicit request outcomes.
-3. Provide five configurable service profiles with health and metrics endpoints.
+3. Provide five configurable service profiles with diagnostic endpoints (`/health`, `/metrics`, `/status`) and approved simulated workload operations (`docs/SERVICES_WORKLOAD_CONTRACT.md`).
 4. Collect consistent time-series metrics and controlled Locust experiments.
 5. Build a reproducible dataset, use Logistic Regression as a baseline, compare Decision Tree, Random Forest, SVM, and Gradient Boosting, and select a model for near-term degradation-risk classification using run-aware evaluation.
 6. Keep monitoring, prediction, policy decision, and policy enforcement as separate responsibilities.
@@ -53,17 +53,17 @@ The interface must distinguish measured values, predictions, applied policies, s
 - **Frontend:** display real API/event data and send supported operator actions; never invent live measurements.
 
 ### 4.2 Simulated services
-These are starting configuration values, not measured capacities or performance guarantees.
+These are configurable prototype simulation defaults, not measured capacity, guaranteed throughput, or real-world performance benchmarks.
 
-| Stable key | Display name | Internal priority | UI label | Initial limit (requests/s) | Intended profile |
-|---|---|---|---|---:|---|
-| `identity` | Identity Service | `critical` | High | 80 | Steady, low-latency account/auth-like operations |
-| `core_api` | Core API Service | `critical` | High | 60 | Main operations, bursty writes, occasional errors |
-| `query` | Query Service | `normal` | Normal | 100 | Read-heavy, high-throughput workload |
-| `worker` | Worker Service | `background` | Low | 30 | Slower operations and queue buildup |
-| `heavy_compute` | Heavy Compute Service | `background` | Low | 20 | Resource-intensive work that may degrade under load |
+| Stable key | Display name | Port | Internal priority | UI label | Initial limit (requests/s) | Intended profile |
+|---|---|---:|---|---|---:|---|
+| `identity` | Identity Service | 8001 | `critical` | High | 80 | Steady, low-latency simulated identity/verification operations (`POST /verify`) |
+| `core_api` | Core API Service | 8002 | `critical` | High | 60 | Main simulated operations, bursty writes, occasional errors (`POST /process`, `GET /items`) |
+| `query` | Query Service | 8003 | `normal` | Normal | 100 | Read-heavy, high-throughput simulated query workload (`GET /search`) |
+| `worker` | Worker Service | 8004 | `background` | Low | 30 | Slower simulated operations and queue buildup (`POST /jobs`) |
+| `heavy_compute` | Heavy Compute Service | 8005 | `background` | Low | 20 | Resource-intensive simulated compute work that degrades under load (`POST /compute`) |
 
-Use the internal enum values in APIs, database records, and code. “High / Normal / Low” are display labels only. Priority must be read from configuration, never inferred from a service name.
+Use the internal enum values in APIs, database records, and code. “High / Normal / Low” are display labels only. Priority must be read from configuration, never inferred from a service name. See `docs/SERVICES_WORKLOAD_CONTRACT.md` for diagnostic endpoints (`/health`, `/metrics`, `/status`), workload contracts, and configurable degradation/saturation defaults.
 
 ### 4.3 Standard metrics contract
 The required metric names in API JSON are camelCase. Database column names use snake_case.
@@ -81,18 +81,18 @@ Emit one metric sample per service per second during an active experiment. `late
 ### 4.4 Request lifecycle outcomes
 Record a request lifecycle event for each meaningful transition. `queued` is an intermediate state, not a successful completion. A request leaves the queue as `forwarded`, `throttled`, `rejected`, or `failed`.
 
-- `forwarded`: downstream call completed and the gateway returned the downstream response. A downstream HTTP error response is still a completed forwarding event; record its status separately and count it as an error for `errorRate` when it is a 5xx response.
+- `forwarded`: downstream call completed and the gateway returned the downstream HTTP status and response body unchanged. Downstream 4xx responses count as completed forwarding events and do **not** count toward `errorRate`; downstream 5xx responses count as completed forwarding events and **do** count toward `errorRate`.
 - `queued`: request was actually retained in a bounded queue and is waiting.
-- `throttled`: request could not obtain a token before its allowed wait expired; return HTTP 429.
-- `rejected`: request was refused because the target is disabled/unknown, the queue is full, or policy disallows admission; use a documented 404/503 response as appropriate.
-- `failed`: a gateway internal error or downstream timeout/connection failure prevented a normal downstream response; use HTTP 502/504 as appropriate.
+- `throttled`: request could not obtain a token before its allowed wait expired; return HTTP 429 (`RATE_LIMITED`).
+- `rejected`: request was refused because the target is disabled/unknown, the path is invalid, the HTTP method is unsupported, the queue is full, or policy disallows admission; use the documented 404, 405, or 503 Gateway error envelope as appropriate.
+- `failed`: a gateway internal error or downstream timeout/connection failure prevented a normal downstream response; use HTTP 500 (`INTERNAL_ERROR`), 502 (`DOWNSTREAM_UNREACHABLE`), or 504 (`DOWNSTREAM_TIMEOUT`) as appropriate (without exposing stack traces or sensitive details).
 
 Do not count a queued request as forwarded before it is actually forwarded. Keep admission outcome, final outcome, HTTP status, and timing distinct in records.
 
 ### 4.5 Gateway and queue defaults
-- Token Bucket is scoped per service. Its refill rate equals that service’s active limit in tokens/second; bucket capacity equals one second of the active limit. Consume a token when a request is admitted for forwarding, including after dequeue.
-- When no token is available, a request may wait in the bounded global priority queue. Global queue capacity is 200 requests, with a maximum of 50 queued requests per service; maximum wait is 2 seconds. Queue ordering is `critical` before `normal` before `background`, FIFO within a priority. To reduce starvation, a waiting request is promoted one priority level after 5 seconds; because maximum wait is 2 seconds, this promotion is a defensive rule and is not expected to trigger under default settings. Queue timeout returns 429; full queue returns 503. Cancellation/disconnect removes a queued request where the framework permits it.
-- Invalid service/route returns 404. Disabled/unavailable service returns 503. Downstream connection failure returns 502; downstream timeout returns 504. Do not retry automatically in the first implementation.
+- Token Bucket is scoped per service. Its refill rate equals that service’s active limit in tokens/second; bucket capacity equals one second of the active limit. Refill calculations use monotonic time, rate/capacity updates are applied atomically with existing tokens clamped to the new capacity, and tokens must never be negative or exceed capacity. Consume a token when a request is admitted for forwarding, including after dequeue.
+- When no token is available, a request may wait in the bounded global priority queue. Global queue capacity is 200 requests, with a maximum of 50 queued requests per service; maximum wait is 2 seconds. Queue ordering is `critical` before `normal` before `background`, FIFO within a priority, using trusted service configuration rather than client input or route-level overrides. No priority aging, dynamic queue-capacity changes, or queue enable/disable toggle are implemented in v1. Queue timeout returns 429 (`RATE_LIMITED`); full queue returns 503 (`QUEUE_FULL`). Cancellation/disconnect removes a queued request where the framework permits it.
+- Unknown service or invalid path returns 404 (`ROUTE_NOT_FOUND`). Unsupported HTTP method returns 405 (`METHOD_NOT_ALLOWED`). Disabled/unavailable service returns 503 (`SERVICE_UNAVAILABLE`). Downstream connection failure returns 502 (`DOWNSTREAM_UNREACHABLE`); downstream timeout returns 504 (`DOWNSTREAM_TIMEOUT`); unexpected internal gateway error returns 500 (`INTERNAL_ERROR`, using the standard envelope with `requestId` and no stack traces or sensitive details). Do not retry automatically and do not follow downstream redirects in v1.
 - Request timeout is 3 seconds by default. This is a prototype default and may be changed only in the shared contracts and tests.
 
 ### 4.6 Experiment lifecycle and comparison
@@ -100,30 +100,26 @@ Only one traffic experiment may be active at a time in the initial prototype. Ea
 
 Fixed mode uses the initial configured rate limits and the same queue rules. Adaptive mode uses the same traffic and queue rules but allows the controller to change active rate limits within the bounds below. Comparisons must link an explicit fixed run to an adaptive run and validate matching scenario, user count, spawn rate, duration, service profiles, and relevant environment settings. Report any mismatch; do not imply a controlled comparison when settings differ.
 
-### Data-plane route contract — proposed, approval required
+### 4.7 Data-plane route and service workload contracts (Approved)
 
-The gateway's request-routing responsibility is established, but the client URL used to reach a registered service was not defined in the previous document set. The following is the current proposal from `GATEWAY_ROUTE_CONTRACT.md`; it is **not an approved implementation contract until the team explicitly approves it**.
-
-**Proposed form**
+The Gateway data-plane route and five simulated service workload contracts are formally approved in `GATEWAY_ROUTE_CONTRACT.md` and `docs/SERVICES_WORKLOAD_CONTRACT.md`:
 
 ```text
-{METHOD} http://localhost:8000/gateway/{serviceKey}/{downstreamPath}[?query]
+{METHOD} http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}[?query]
 ```
 
-`serviceKey` is the exact, case-sensitive registry key: `identity`, `core_api`, `query`, `worker`, or `heavy_compute`. The gateway obtains the destination host/base URL only from the registry. The remaining path, query, method, and request body are forwarded to that registered service, subject to the approved validation and header rules.
-
-The proposal separates:
-- **Control plane:** `/api/v1/*` REST and the WebSocket endpoint ultimately approved in `BACKEND_SCHEMA.md`.
-- **Data plane:** proposed `/gateway/{serviceKey}/{downstreamPath}` traffic used by Locust, test clients, and demo clients.
-
-Until approval, do not implement or assume this prefix. Do not use direct service ports for experiment traffic because that bypasses gateway admission and rate limiting. Monitoring health/metrics probes may continue to call each service directly through its registry endpoints.
-
-**Decisions required before implementation:** approve/reject the `/gateway/` prefix; define downstream workload paths and controlled-degradation behavior for all five services; set the maximum path length; approve the request-ID header; settle error-code names and the error-envelope field casing; define downstream 4xx treatment; and align the route contract with the exact backend REST/WebSocket contract. The route addendum is a proposal and does not override `BACKEND_SCHEMA.md`.
+- **Planes separated:** Control plane lives under `/api/v1/*` (REST) and `/api/v1/events` (WebSocket, `BACKEND_SCHEMA.md`); data plane lives under `/gateway/{serviceKey}/{downstreamPath}` on `http://127.0.0.1:8000`.
+- **Service resolution:** `serviceKey` is exact and case-sensitive (`identity`, `core_api`, `query`, `worker`, `heavy_compute`). The destination host/URL comes exclusively from the Service Registry using `http://127.0.0.1:8001` through `http://127.0.0.1:8005` (matching bind addresses); service ports remain internal and client-supplied hosts/ports/URLs are never accepted. Missing downstream path or trailing slash resolves to `/`.
+- **Methods and path validation:** Supported methods are `GET`, `POST`, `PUT`, `PATCH`, `DELETE`; unsupported methods (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, etc.) return `405 METHOD_NOT_ALLOWED`. Downstream path length is capped at 2,048 characters (excluding `/gateway/`, `serviceKey`, and query string), rejecting `..`, `%2f`, `%5c`, `%00`, literal backslashes, and malformed percent escapes with `404 ROUTE_NOT_FOUND` before forwarding. In v1, `/items/./details`, `/items//details`, and `/items/%252e%252e/private` are preserved verbatim without normalization or additional rejection (double-encoded traversal is a documented known limitation).
+- **Correlation and forwarding:** `X-Request-ID` preserves a valid client-supplied UUID or generates a UUID v4, is forwarded downstream, echoed in the Gateway response header, and populated as `error.requestId` in Gateway error envelopes. Query string and body are preserved byte-for-byte; hop-by-hop headers (including `Connection`-nominated headers) and client `Host` are filtered; redirects are not followed; request bodies are not logged or persisted.
+- **Error envelope vs. service responses:** All Gateway-generated errors use the `BACKEND_SCHEMA.md` §5.5 envelope (`ROUTE_NOT_FOUND`, `METHOD_NOT_ALLOWED`, `SERVICE_UNAVAILABLE`, `QUEUE_FULL`, `RATE_LIMITED`, `DOWNSTREAM_UNREACHABLE`, `DOWNSTREAM_TIMEOUT`, `INTERNAL_ERROR` HTTP 500 without stack traces or sensitive details). Downstream HTTP responses (including HTTP 200 `"ok"` and HTTP 503 `"error"` simulated workload payloads, where `route` is path-only such as `"/verify"`) are returned unchanged and are never wrapped in the Gateway error envelope.
+- **Diagnostic vs. workload endpoints:** All five services expose diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) for direct monitoring probes (excluded from workload traffic) and the six approved simulated workload operations (`POST /verify`, `POST /process`, `GET /items`, `GET /search`, `POST /jobs`, `POST /compute`). Generic `/work` routes must not be used for v1 Locust workload scenarios. Experiment traffic must pass through the Gateway.
+- **Controlled degradation:** Services support environment-driven degradation, optional scheduled degradation/recovery, a test-only runtime hook, and concurrency-based saturation—with **no public HTTP degradation-control endpoint**. Experiment-specific degradation orchestration remains deferred to the Experiment Runner contract.
 
 ## 5. Functional Requirements
 
-- **FR-01 Gateway:** route requests to enabled registered services and return consistent errors for unknown routes, unavailable services, and downstream failures. The exact client-facing data-plane URL remains a team approval item; the current `/gateway/{serviceKey}/{downstreamPath}` form is a proposal only.
-- **FR-02 Registry:** expose each service’s key, name, base URL, health path, metrics path, priority, enabled state, and baseline limit. Configuration changes are limited to validated operator actions.
+- **FR-01 Gateway:** route requests via the approved `/gateway/{serviceKey}/{downstreamPath}` data-plane contract (`GATEWAY_ROUTE_CONTRACT.md`) to enabled registered services and return consistent Gateway error envelopes for unknown routes, invalid paths, unsupported methods (`405 METHOD_NOT_ALLOWED`), unavailable services, queue saturation/timeouts, and downstream failures.
+- **FR-02 Registry & Services:** expose each service’s key, name, base URL, health path, metrics path, priority, enabled state, and baseline limit, alongside the five services' diagnostic endpoints (`/health`, `/metrics`, `/status`) and approved simulated workload operations (`docs/SERVICES_WORKLOAD_CONTRACT.md`). Configuration changes are limited to validated operator actions.
 - **FR-03 Token Bucket:** enforce per-service rate limits with safe concurrent access and runtime policy updates.
 - **FR-04 Queue:** enforce global/per-service bounds, priority ordering, FIFO within priority, a 2-second maximum wait, and explicit overflow/timeout behavior.
 - **FR-05 Traffic:** run reproducible normal, ramp-up, burst, sustained-load, degradation, and recovery scenarios using Locust.
@@ -199,4 +195,4 @@ This is a four-person academic project. Prioritize the correct end-to-end feedba
 
 ## 10. Document Governance
 
-`PRD.md` defines product requirements. `TRD.md` defines architecture and algorithms. `APP_FLOW.md` defines journeys and sequence behavior. `BACKEND_SCHEMA.md` defines API/database/event contracts. `IMPLEMENTATION_PLAN.md` defines work order and completion criteria. `AGENTS.md` (canonical filename) will provide coding-agent rules; do not use `AGENT.md` as an alternative filename. Material changes must be applied consistently across the relevant documents and tests.
+`PRD.md` defines product requirements. `GATEWAY_ROUTE_CONTRACT.md` defines canonical Gateway data-plane routing, validation, forwarding, admission, and error behavior. `docs/SERVICES_WORKLOAD_CONTRACT.md` defines canonical five-service profiles, workload operations, diagnostic endpoints, responses, and degradation/saturation behavior. `TRD.md` defines architecture and algorithms. `APP_FLOW.md` defines journeys and sequence behavior. `BACKEND_SCHEMA.md` defines API/database/event contracts. `IMPLEMENTATION_PLAN.md` defines work order and completion criteria. `AGENTS.md` (canonical filename) will provide coding-agent rules; do not use `AGENT.md` as an alternative filename. Material changes must be applied consistently across the relevant documents and tests.

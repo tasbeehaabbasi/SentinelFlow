@@ -2,7 +2,7 @@
 
 **Version:** 1.0 — consolidated implementation baseline  
 **Purpose:** Define shared data conventions, database tables, REST endpoints, response envelopes, real-time events, validation, and lifecycle contracts.  
-**Related documents:** `PRD.md`, `TRD.md`, `APP_FLOW.md`
+**Related documents:** `PRD.md`, `TRD.md`, `APP_FLOW.md`, `GATEWAY_ROUTE_CONTRACT.md`, `docs/SERVICES_WORKLOAD_CONTRACT.md`
 
 ## 1. Contract Rules
 
@@ -19,7 +19,7 @@
 
 ### 2.1 Enums
 - `priority`: `critical`, `normal`, `background`. UI may display High, Normal, Low.
-- `healthStatus`: `healthy`, `degraded`, `unavailable`, `unknown`.
+- `healthStatus`: `healthy`, `degraded`, `unavailable`, `unknown`. (`degraded` and `unknown` may be used by monitoring/aggregation and API status views; an individual service `GET /health` response reports only its own readiness state: `healthy` or `unavailable`.)
 - `policyMode`: `fixed`, `adaptive`.
 - `experimentStatus`: `queued`, `starting`, `running`, `stopping`, `completed`, `failed`, `cancelled`, `incomplete`.
 - `requestOutcome`: `queued`, `forwarded`, `throttled`, `rejected`, `failed`. `queued` is intermediate; final disposition is one of the other values.
@@ -242,6 +242,15 @@ No manual policy-apply endpoint is required in v1. If later added, it requires e
 
 Comparison creation payload: `name`, `fixedExperimentId`, `adaptiveExperimentId`, optional `notes`. Backend verifies policy modes and scenario settings. If incompatible, retain the comparison as `mismatched` with differences rather than silently treating it as valid.
 
+### 4.6 Data-plane route and simulated service endpoints (Reference Summary)
+
+Control-plane REST endpoints live under `/api/v1/*` (Sections 4.1–4.5). Proxied data-plane traffic and simulated service endpoints are defined in `GATEWAY_ROUTE_CONTRACT.md` and `docs/SERVICES_WORKLOAD_CONTRACT.md`:
+
+- **Gateway data-plane route:** `{METHOD} http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}[?query]`, supporting `GET`, `POST`, `PUT`, `PATCH`, and `DELETE` (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, and other methods return `405 METHOD_NOT_ALLOWED`). Missing downstream path or trailing slash resolves to `/`. Downstream path max length is 2,048 characters; traversal (`..`), `%2f`, `%5c`, `%00`, `\`, and malformed percent escapes return `404 ROUTE_NOT_FOUND`. Paths `/items/./details`, `/items//details`, and `/items/%252e%252e/private` are preserved verbatim in v1 without normalization or additional rejection (double-encoded traversal is a known limitation). Internal service destinations use `http://127.0.0.1:8001` through `http://127.0.0.1:8005`.
+- **`X-Request-ID` HTTP header:** If the client supplies a valid UUID in `X-Request-ID`, the Gateway preserves it; if missing or invalid, the Gateway generates a UUID v4. The Gateway forwards the canonical `X-Request-ID` to the downstream service, returns it in the Gateway response header, and sets `error.requestId` in Gateway-generated error envelopes. Downstream services echo the Gateway-provided ID.
+- **Simulated service diagnostic endpoints (all five services):** `GET /health` (readiness), `GET /metrics` (trailing 10s performance observations), and `GET /status` (operational diagnostics). These are probed directly and excluded from workload traffic.
+- **Approved simulated workload operations:** `identity` (`POST /verify`), `core_api` (`POST /process`, `GET /items`), `query` (`GET /search`), `worker` (`POST /jobs`), and `heavy_compute` (`POST /compute`). `GET` operations require no body; `POST` operations accept an optional JSON body. Generic `/work` routes must not be used for v1 Locust scenarios.
+
 ## 5. JSON Shapes and Error Contract
 
 ### 5.1 Service status
@@ -251,7 +260,7 @@ Comparison creation payload: `name`, `fixedExperimentId`, `adaptiveExperimentId`
   "id": "uuid",
   "key": "identity",
   "name": "Identity Service",
-  "baseUrl": "http://localhost:8001",
+  "baseUrl": "http://127.0.0.1:8001",
   "healthEndpoint": "/health",
   "metricsEndpoint": "/metrics",
   "priority": "critical",
@@ -339,6 +348,42 @@ The numeric value above is an example only. If status is `unavailable` or `faile
 
 Do not expose stack traces, secrets, or raw internal exception details to clients. Log sanitized diagnostic context on the server.
 
+Approved Gateway data-plane error mappings (`GATEWAY_ROUTE_CONTRACT.md` §8.2; all use the exact envelope above with `requestId` matching the canonical `X-Request-ID` header):
+
+| Situation | HTTP | `error.code` | Outcome |
+|---|---:|---|---|
+| Unknown service | 404 | `ROUTE_NOT_FOUND` | `rejected` |
+| Invalid path | 404 | `ROUTE_NOT_FOUND` | `rejected` |
+| Unsupported method | 405 | `METHOD_NOT_ALLOWED` | `rejected` |
+| Disabled/unavailable service | 503 | `SERVICE_UNAVAILABLE` | `rejected` |
+| Queue full | 503 | `QUEUE_FULL` | `rejected` |
+| Queue wait expired | 429 | `RATE_LIMITED` | `throttled` |
+| Downstream connection failure | 502 | `DOWNSTREAM_UNREACHABLE` | `failed` |
+| Downstream timeout | 504 | `DOWNSTREAM_TIMEOUT` | `failed` |
+| Unexpected internal gateway error | 500 | `INTERNAL_ERROR` | `failed` |
+
+The Gateway must **not** wrap downstream HTTP responses in this error envelope; downstream statuses and bodies are forwarded unchanged.
+
+### 5.6 Simulated service workload response (separate contract)
+
+Downstream simulated workload responses (`docs/SERVICES_WORKLOAD_CONTRACT.md` §3) use a separate JSON structure from the Section 5.5 Gateway error envelope:
+
+```json
+{
+  "serviceKey": "identity",
+  "route": "/verify",
+  "status": "ok",
+  "durationMs": 120,
+  "degraded": false,
+  "saturated": false,
+  "requestId": "uuid"
+}
+```
+
+- Preserved across all five services (`serviceKey`, `route`, `status`, `durationMs`, `degraded`, `saturated`, plus `requestId` when supplied by the Gateway). `route` is path-only (e.g., `"/verify"`, not `"POST /verify"`).
+- Simulated workload failures return HTTP `503` with `"status": "error"` and the same response-field structure.
+- Gateway forwards these downstream responses unchanged (`forwarded`); downstream 4xx does not count toward `errorRate`, whereas downstream 5xx does.
+
 ## 6. WebSocket Contract
 
 Endpoint: `/api/v1/events` (WebSocket). REST remains the source of truth; events are notifications. Event envelope:
@@ -381,7 +426,10 @@ Initial event types: `system.status`, `service.updated`, `metric.updated`, `expe
 - Only rate limits change adaptively; queue bounds/priority remain fixed in v1.
 - Degradation label: next 5 seconds, error ratio ≥0.05 for 3 consecutive samples or p95 latency ≥1000 ms for 3 consecutive samples.
 - Controller defaults and bounds are specified in `PRD.md` and `TRD.md`; update all documents together if calibrated.
+- Gateway data-plane route `/gateway/{serviceKey}/{downstreamPath}` on `http://127.0.0.1:8000` with internal service URLs `http://127.0.0.1:8001`–`8005`, `X-Request-ID` header propagation/UUID v4 generation, 2,048-char downstream path validation (preserving `/items/./details`, `/items//details`, and `/items/%252e%252e/private` verbatim in v1, with double-encoded traversal as a known limitation), `405 METHOD_NOT_ALLOWED` and approved Gateway error codes (including `INTERNAL_ERROR` HTTP 500), downstream 4xx (excluded from `errorRate`) vs 5xx (included in `errorRate`) semantics, and no automatic retries or redirect following (`GATEWAY_ROUTE_CONTRACT.md`).
+- Bounded global priority queue (200 global, 50 per-service, 2s max wait) has no priority aging, no dynamic queue-capacity changes, and no queue enable/disable toggle in v1.
+- Five services expose diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) and the six approved workload operations (`POST /verify`, `POST /process`, `GET /items`, `GET /search`, `POST /jobs`, `POST /compute`) with path-only `route` values; generic `/work` is not used for v1 Locust scenarios (`docs/SERVICES_WORKLOAD_CONTRACT.md`).
 
 ## 9. Document Governance
 
-The PRD defines product behavior; TRD defines algorithms; APP_FLOW defines journeys; this document is authoritative for API/database/event field names; IMPLEMENTATION_PLAN defines milestones. Keep backend schemas, frontend TypeScript types, migrations, and tests synchronized. The canonical agent instruction filename is `AGENTS.md`.
+The PRD defines product behavior; `GATEWAY_ROUTE_CONTRACT.md` defines Gateway routing, validation, forwarding, admission, and error behavior; `docs/SERVICES_WORKLOAD_CONTRACT.md` defines five-service workloads, diagnostics, responses, and degradation/saturation behavior; TRD defines algorithms; APP_FLOW defines journeys; this document is authoritative for API/database/event field names; IMPLEMENTATION_PLAN defines milestones. Keep backend schemas, frontend TypeScript types, migrations, and tests synchronized. The canonical agent instruction filename is `AGENTS.md`.

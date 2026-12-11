@@ -1,11 +1,12 @@
 # SentinelFlow — Implementation Plan
 
-**Version:** Revised review draft 1.1
+**Version:** 1.1 (M0 contract baseline approved)
+**Status:** Contract baseline approved; implementation milestones M1–M10 remain tracked by their definitions of done
 **Purpose:** Deliver SentinelFlow in small, verifiable milestones. This is a dependency order, not a calendar deadline. No fixed completion date is assumed.
 
 ## 1. Working Rules
 
-1. Treat `PRD.md`, `TRD.md`, `APP_FLOW.md`, and `BACKEND_SCHEMA.md` as the shared implementation baseline.
+1. Treat `PRD.md`, `TRD.md`, `APP_FLOW.md`, `BACKEND_SCHEMA.md`, `GATEWAY_ROUTE_CONTRACT.md`, and `docs/SERVICES_WORKLOAD_CONTRACT.md` as the shared implementation baseline.
 2. Inspect the repository before changing files. Do not overwrite existing work without understanding it.
 3. Implement one milestone at a time and integrate continuously.
 4. Do not silently invent a new enum, endpoint, metric, threshold, database field, or architecture decision. If a real conflict is found, propose a specific change and update all affected documents/tests together.
@@ -34,10 +35,10 @@ A locally runnable academic prototype with:
 
 | Milestone | Outcome | Depends on |
 |---|---|---|
-| M0 — Contract freeze | All five docs aligned; environment and acceptance checks agreed | None |
+| M0 — Contract freeze | Approved 24 Gateway/services decisions; all canonical docs synchronized prior to code implementation | None |
 | M1 — Repo foundation | Backend/frontend structure, config, startup instructions, test commands | M0 |
-| M2 — Services and registry | Five services with health/metrics contracts and seeded profiles | M1 |
-| M3 — Gateway and DSA | Routing, Token Bucket, bounded queue, error mapping, request lifecycle | M2 |
+| M2 — Services and registry | Five services with `/health`, `/metrics`, `/status`, six approved workload operations, and seeded profiles | M1 and doc sync |
+| M3 — Gateway and DSA | `/gateway/` routing per `GATEWAY_ROUTE_CONTRACT.md`, Token Bucket, bounded queue, error mapping, real HTTP integration tests | M2 and doc sync |
 | M4 — Metrics and persistence | Sampling, validation, experiments table/state, batched writes | M3 |
 | M5 — Traffic and baseline | Locust scenarios, fixed-policy runs, reliable start/stop/cleanup | M4 |
 | M6 — Dataset and ML | Versioned labels/dataset, held-out evaluation, inference status | M5 |
@@ -51,17 +52,15 @@ Do not delay all frontend work until M7. Establish the frontend shell and typed 
 ## 4. Milestone Details and Definition of Done
 
 ### M0 — Contract freeze
-- Review all five documents as one set.
-- Resolve and record the client-to-service data-plane route decision. `/gateway/{serviceKey}/{downstreamPath}` is only a proposal until explicitly approved.
-- Verify implementation types and tests against the supplied `BACKEND_SCHEMA.md`: WebSocket `/api/v1/events`, API camelCase fields, PostgreSQL snake_case columns, and the Section 5.5 error envelope containing `requestId`. These schema details already align with the current documents; do not create a false reconciliation task. Separately review the route addendum's proposed `X-Request-ID` header and error-code names, which still require team approval.
-- Define the workload paths and experiment-controlled degradation behavior exposed by each simulated service; `/health` and `/metrics` alone do not define the Locust workload.
-- Finalize route validation details, including maximum path length, encoded traversal handling, supported methods, downstream 4xx treatment, request-ID header, and error codes.
-- Follow the bounded global queue defined by the shared PRD/TRD. The current backend schema has no queue-enabled/disabled field; do not invent a toggle. If the team explicitly wants one, record it as a contract change before implementation.
+- Contract approval is **complete** for the 24 Gateway and five simulated microservices integration decisions (`GATEWAY_ROUTE_CONTRACT.md`, `docs/SERVICES_WORKLOAD_CONTRACT.md`).
+- **Documentation synchronization across all canonical documents (`GATEWAY_ROUTE_CONTRACT.md`, `docs/SERVICES_WORKLOAD_CONTRACT.md`, `PRD.md`, `TRD.md`, `APP_FLOW.md`, `BACKEND_SCHEMA.md`, `IMPLEMENTATION_PLAN.md`, `AGENTS.md`) is a prerequisite to code implementation.**
+- Verify implementation types and tests against `BACKEND_SCHEMA.md` (WebSocket `/api/v1/events`, API camelCase fields, PostgreSQL snake_case columns, Section 5.5 error envelope with `requestId`), `GATEWAY_ROUTE_CONTRACT.md` (`/gateway/{serviceKey}/{downstreamPath}`, `X-Request-ID`, `METHOD_NOT_ALLOWED`, `INTERNAL_ERROR`, 2,048-char path validation with verbatim edge-case pass-through, downstream 4xx/5xx semantics), and `docs/SERVICES_WORKLOAD_CONTRACT.md` (diagnostic endpoints `/health`, `/metrics`, `/status`, six approved workload operations with path-only `route` responses, `127.0.0.1:8001`–`8005` internal URLs, and configurable degradation/saturation).
+- Follow the bounded global queue defined by the shared contracts (no priority aging, no dynamic queue-capacity changes, and no queue enable/disable toggle in v1).
 - Confirm metric units/windows/null/stale rules, enums, request outcomes, queue behavior, ML label/horizon, controller thresholds/bounds, experiment states, API/event contracts, and comparison pairing.
 - Agree team member assignments and availability separately; do not insert a deadline without team confirmation.
-- Create or update `AGENTS.md` with source-of-truth rules and required test/reporting behavior.
+- Keep `AGENTS.md` updated with source-of-truth rules and required test/reporting behavior.
 
-**Done when:** no unresolved cross-document conflict remains in an implementation-critical contract; the data-plane prefix and downstream workload paths are explicitly approved or explicitly deferred with affected coding blocked; backend REST/WebSocket/error naming contracts agree; and all team members know where each canonical definition lives.
+**Done when:** all canonical contracts and consolidated documents are synchronized with no unresolved cross-document conflicts, and all team members know where each canonical definition lives. *(Contract approval and documentation synchronization alone do not mark implementation milestones M1–M10 complete.)*
 
 ### M1 — Repository and development foundation
 - Inspect current repository and preserve existing work.
@@ -73,26 +72,25 @@ Do not delay all frontend work until M7. Establish the frontend shell and typed 
 **Done when:** a new team member can follow the setup guide, backend health responds, frontend runs, and basic checks pass.
 
 ### M2 — Service simulations and registry
-- Implement the five service profiles with configurable ports/behavior.
-- Provide `/health` and `/metrics` for each service.
-- Define and document at least the approved downstream workload operations required by Locust for each service, including request methods, paths, expected response behavior, and experiment-controlled degradation/recovery. Do not treat health/metrics probes as load-test business traffic.
-- Seed registry profiles and initial limits from the PRD.
-- Keep priority/configuration data-driven.
-- Add a controlled experiment configuration for slowdown/error behavior; avoid undocumented public failure routes.
+- Implement the five service profiles with configurable ports/behavior per `docs/SERVICES_WORKLOAD_CONTRACT.md` (`identity` `127.0.0.1:8001`, `core_api` `127.0.0.1:8002`, `query` `127.0.0.1:8003`, `worker` `127.0.0.1:8004`, `heavy_compute` `127.0.0.1:8005`).
+- Provide diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) for each service; keep them excluded from workload counts.
+- Implement the six approved simulated workload operations (`POST /verify`, `POST /process`, `GET /items`, `GET /search`, `POST /jobs`, `POST /compute`), common JSON response contract (with path-only `route` such as `"/verify"` and `X-Request-ID` / `requestId` echo), and HTTP `200`/`503` semantics. Do not use generic `/work` routes for v1 Locust scenarios.
+- Seed registry profiles and initial limits from the PRD/workload contract; keep priority/configuration data-driven.
+- Support environment-driven degradation, optional scheduled degradation/recovery, test-only runtime hook, and concurrency-based saturation—with no public HTTP degradation-control route. Experiment-specific activation/reset/recovery orchestration remains deferred to the Experiment Runner milestone (M5).
 
-**Done when:** all five services can be reached directly, return the standard contracts, and the gateway can discover their registry entries.
+**Done when:** all five services can be reached directly, return the standard diagnostic and workload contracts, and the gateway can discover their registry entries.
 
 ### M3 — Gateway and DSA core
-- Implement route resolution and consistent errors.
-- After route-prefix approval, implement the exact data-plane route contract, registry-key resolution, no-path/trailing-slash behavior, raw-path validation, and registry-only destination selection.
-- Add the approved route contract tests (all five service keys, unknown key, wrong namespace, method validation, disabled service, path validation, query/body forwarding, control-plane isolation, request-ID behavior, and failure/status mapping).
-- Implement a per-service Token Bucket with monotonic refill and concurrency-safe updates.
-- Implement bounded global priority queue (capacity 200, max 50 per service), priority/FIFO ordering, 2-second wait, and queue-full/timeout/cancellation behavior.
-- Implement downstream timeout and error mapping (3-second default; 502 connection failure, 504 timeout).
-- Record request lifecycle with correlation ID and distinguish queued from final outcomes.
-- Keep database writes off the synchronous per-request path.
+- Prerequisite: M0 documentation synchronization and M2 service implementation complete. Gateway integration work must follow `GATEWAY_ROUTE_CONTRACT.md` and `docs/SERVICES_WORKLOAD_CONTRACT.md`.
+- Implement `/gateway/{serviceKey}/{downstreamPath}` on `http://127.0.0.1:8000` with exact case-sensitive registry-key resolution (`http://127.0.0.1:8001`–`8005` destinations), missing/trailing-slash resolution to `/`, registry-only destination selection, supported methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) with `405 METHOD_NOT_ALLOWED` for unsupported methods, and 2,048-character raw downstream path validation (`404 ROUTE_NOT_FOUND`) preserving `/items/./details`, `/items//details`, and `/items/%252e%252e/private` verbatim in v1.
+- Implement `X-Request-ID` propagation/UUID v4 generation, hop-by-hop and `Host` filtering, byte-for-byte query/body forwarding, redirect following disabled, and the standard `BACKEND_SCHEMA.md` §5.5 error envelope (including `500 INTERNAL_ERROR` without stack traces, and never wrapping downstream HTTP responses).
+- Implement per-service Token Bucket with monotonic refill and atomic policy clamping.
+- Implement bounded global priority queue (capacity 200, max 50 per service), priority/FIFO ordering, 2-second max wait, token consumption on dequeue, cancellation cleanup, and queue-full (`503 QUEUE_FULL`)/timeout (`429 RATE_LIMITED`) behavior—with no priority aging, no dynamic queue-capacity changes, and no queue toggle in v1.
+- Implement downstream timeout and error mapping (3-second default; `502 DOWNSTREAM_UNREACHABLE`, `504 DOWNSTREAM_TIMEOUT`, `500 INTERNAL_ERROR`, no automatic retries; downstream 4xx `forwarded` excluded from `errorRate`, downstream 5xx `forwarded` included in `errorRate`).
+- Record request lifecycle with `X-Request-ID` correlation and distinguish `queued` from final outcomes; keep database writes off the synchronous per-request path.
+- Scope boundary: M3 covers Gateway/services integration only and does **not** include Monitoring collector persistence (M4), Locust or Experiment Runner (M5), ML dataset/predictor (M6), Adaptive Controller (M7), Supabase persistence, React frontend (M8), or Packet Tracer (M9).
 
-**Done when:** unit and integration tests cover within/over-limit traffic, refill, concurrency, queue ordering/caps, route errors, timeouts, and all request outcomes.
+**Done when:** unit tests and **real HTTP Gateway-to-service integration tests** (mocked transport tests alone are insufficient) pass across all five running services, covering within/over-limit traffic, refill, concurrency, queue ordering/caps, route/method/path errors, `X-Request-ID` propagation, timeouts, and all request outcomes.
 
 ### M4 — Monitoring and persistence
 - Add one-second sampling during experiments and trailing 10-second windows for latency/RPS/error rate.
@@ -105,7 +103,7 @@ Do not delay all frontend work until M7. Establish the frontend shell and typed 
 
 ### M5 — Controlled traffic and fixed baseline
 - Implement Locust scenarios: normal, ramp-up, burst, sustained load, controlled degradation, recovery.
-- Configure Locust with one gateway base URL and the approved data-plane route pattern; each task must use the agreed workload path for its target service. Do not send experiment traffic directly to service ports.
+- Configure Locust with `http://127.0.0.1:8000` and `/gateway/{serviceKey}/...` using the six approved workload paths (`docs/SERVICES_WORKLOAD_CONTRACT.md`); do not use generic `/work` routes or send experiment traffic directly to service ports. Experiment-specific degradation activation/reset/recovery orchestration belongs to the Experiment Runner contract.
 - Validate user count, spawn rate, duration, and scenario-specific settings.
 - Run Locust as a managed subprocess; only one experiment may be active. Reject concurrent start with HTTP 409.
 - Ensure stop, cancellation, runner crash, and backend shutdown clean up child processes and finalize status.
@@ -187,7 +185,7 @@ Do not delay all frontend work until M7. Establish the frontend shell and typed 
 Token Bucket, priority/FIFO queue, bounds and timeout, metric validation/staleness, label generation, predictor input validation, controller thresholds/cooldown/recovery, experiment state transitions, comparison compatibility.
 
 ### Integration tests
-Gateway-to-service forwarding, 404/429/502/503/504 mapping, queued request completion/expiry, policy application acknowledgement, database batch persistence, prediction/controller interface, WebSocket envelope and reconnect recovery.
+Real HTTP gateway-to-service forwarding across all five services (mocked transport tests alone are insufficient), 404/405/429/500/502/503/504 mapping, `X-Request-ID` propagation, queued request completion/expiry, policy application acknowledgement, database batch persistence, prediction/controller interface, WebSocket envelope and reconnect recovery.
 
 ### End-to-end tests
 Run each supported Locust scenario; verify start/stop/cleanup, data persistence, result summary, and dashboard updates. Test database outage, model unavailable, stale metrics, runner crash, queue full, and user cancellation.
@@ -242,4 +240,4 @@ A feature is done only when it meets an approved requirement; uses the canonical
 
 ## 11. Document Governance
 
-The canonical set is `PRD.md`, `TRD.md`, `APP_FLOW.md`, `BACKEND_SCHEMA.md`, and this file. `UI_UX_BRIEF.md` may define visual direction but cannot redefine backend behavior. `AGENTS.md` is the canonical coding-agent instruction file. No fixed calendar deadline is specified here; the team should maintain a separate agreed schedule based on actual availability and course requirements.
+The canonical set is `PRD.md`, `TRD.md`, `APP_FLOW.md`, `BACKEND_SCHEMA.md`, `GATEWAY_ROUTE_CONTRACT.md`, `docs/SERVICES_WORKLOAD_CONTRACT.md`, and this file. `UI_UX_BRIEF.md` may define visual direction but cannot redefine backend behavior. `AGENTS.md` is the canonical coding-agent instruction file. No fixed calendar deadline is specified here; the team should maintain a separate agreed schedule based on actual availability and course requirements.

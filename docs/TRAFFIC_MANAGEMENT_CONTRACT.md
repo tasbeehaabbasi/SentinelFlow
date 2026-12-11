@@ -3,7 +3,7 @@
 **Contract version:** 3.0 (Approved)
 **Status:** APPROVED — Member 1 and Member 2 approvals recorded
 **Target branch:** `Api-Gateway` (shared branch for Members 1 and 2)
-**Scope note:** Based only on the consolidated Markdown baseline (`AGENTS.md`, `PRD.md`, `TRD.md`, `APP_FLOW.md`, `BACKEND_SCHEMA.md`, `IMPLEMENTATION_PLAN.md`). `SentinelFlow SRS-3.docx` is not in the repository and nothing is assumed from it. This file adds no endpoint, enum, database field, threshold or algorithm to the project baseline; it only defines the Python interface between two gateway workstreams.
+**Scope note:** Based on the consolidated Markdown baseline (`AGENTS.md`, `PRD.md`, `TRD.md`, `APP_FLOW.md`, `BACKEND_SCHEMA.md`, `IMPLEMENTATION_PLAN.md`) and the approved `GATEWAY_ROUTE_CONTRACT.md`. `SentinelFlow SRS-3.docx` is not in the repository and nothing is assumed from it. This file adds no endpoint, enum, database field, threshold or algorithm to the project baseline; it only defines the Python interface between two gateway workstreams.
 
 ---
 
@@ -11,7 +11,7 @@
 
 ### Member 1 — Gateway Core and Registry (`backend/app/gateway/`)
 - FastAPI lifecycle, dependency wiring, configuration injection (rate limits, queue bounds, timeouts).
-- Data-plane route handling (only after `GATEWAY_ROUTE_CONTRACT.md` is approved).
+- Data-plane route handling (`/gateway/{serviceKey}/{downstreamPath}`) per the approved `GATEWAY_ROUTE_CONTRACT.md`.
 - Service Registry lookup: `key`, `baseUrl`, `enabled`, `priority`, `configuredRpsLimit`.
 - Request/correlation ID generation and propagation.
 - Single-attempt downstream forwarding with `httpx` (3 s timeout, no retries in v1).
@@ -185,14 +185,14 @@ The defaults 200 / 50 / 2.0 equal the canonical PRD/TRD values; Member 1 should 
 
 ## 5. Request lifecycle
 
-1. Member 1 receives the request, sets the correlation ID, validates route and method, resolves `service_key` and `priority` from the registry, and returns 404/503 itself for unknown or disabled services. `acquire()` is never called for those.
+1. Member 1 receives the request, resolves or generates `X-Request-ID` (preserving a valid client UUID or generating UUID v4), validates the `/gateway/{serviceKey}/{downstreamPath}` route and HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), resolves `service_key` and `priority` from the registry, and returns `404 ROUTE_NOT_FOUND` (unknown service or invalid path), `405 METHOD_NOT_ALLOWED` (unsupported method), or `503 SERVICE_UNAVAILABLE` (disabled service) itself. `acquire()` is never called for those.
 2. Member 1 calls `await traffic_manager.acquire(service_key, priority, on_queued=...)`.
 3. **Immediate path.** If the service has **no waiting requests** *and* its bucket has a token, one token is consumed and `AdmissionResult(was_queued=False, wait_seconds=0.0)` is returned. The waiter-count check and token consumption happen with no `await` between them, so no other coroutine can interleave.
 4. **Queue path.** Otherwise, no token is consumed. The queue checks capacity:
    - global waiting count `>= max_size` or service waiting count `>= max_per_service` → `QueueFullError` immediately (`scope="global"` or `"service"`). The request is never recorded as queued and no state changes.
    - otherwise the request is retained, its service depth is incremented, and `on_queued()` is invoked (Member 1 records `queued` only now).
 5. **Dispatch.** The dispatcher admits waiters in `(priority, seq)` order. For each candidate service it calls `try_admit`; a service without a token is skipped for that cycle so it cannot block others. The token is consumed at this moment, and `acquire()` returns `AdmissionResult(was_queued=True, wait_seconds=...)`.
-6. Member 1 forwards once with `httpx`. The traffic manager holds no resource after `acquire()` returns, so there is nothing to release.
+6. Member 1 forwards once with `httpx` (3 s timeout, no automatic retries, redirects disabled) and returns downstream HTTP 4xx/5xx responses unchanged without wrapping in the error envelope (downstream 4xx counts as `forwarded` and does not count toward `errorRate`; 5xx counts as `forwarded` and counts toward `errorRate`). The traffic manager holds no resource after `acquire()` returns, so there is nothing to release.
 7. Policy change: Member 1 validates the controller proposal (bounds, version) and calls `update_service_policy`, then reports applied or rejected. The call wakes the dispatcher.
 
 **Token policy.** A token is consumed only when a request is admitted to forwarding. A request that fails with `QueueFullError`, `QueueTimeoutError`, cancellation, or manager closure never keeps a token.
@@ -219,7 +219,7 @@ The defaults 200 / 50 / 2.0 equal the canonical PRD/TRD values; Member 1 should 
 ## 7. Queue and dispatcher semantics
 
 - **Bounds:** global waiting `max_size` (200), per-service `max_per_service` (50), default wait 2.0 s. Counts include active waiters only; cancelled or timed-out entries are removed from counts immediately, so dead entries never consume capacity. Per-call `timeout` must be a finite number `> 0`; `None` uses the default.
-- **Ordering:** key `(priority_value, seq)`, `seq` a monotonic counter assigned at enqueue. Critical before normal before background; strict FIFO within a priority. No priority aging in v1 (the 2 s maximum wait is below the 5 s aging interval; `AGENTS.md` §8). No `max_concurrent` slot limit, and priority never preempts forwarding already in progress.
+- **Ordering:** key `(priority_value, seq)`, `seq` a monotonic counter assigned at enqueue. Critical before normal before background; strict FIFO within a priority (trusted service configuration only). No priority aging in v1, no dynamic queue-capacity changes in v1, and no queue enable/disable configuration toggle. No `max_concurrent` slot limit, and priority never preempts forwarding already in progress.
 - **No head-of-line blocking.** Each cycle the dispatcher walks waiters in `(priority, seq)` order. A service whose `try_admit` returns False is skipped for the rest of the cycle, and the walk continues to other services. Within one service, entries are admitted strictly in `(priority, seq)` order, so a newer same-priority request never overtakes an older one.
 - **No queue jumping.** Because the immediate path requires zero waiters for that service (§5.3), a new request cannot take a token ahead of an older waiter of the same service.
 - **Event-driven, no busy polling.** The dispatcher task starts lazily on the first enqueue. When nothing is eligible it sleeps until the earliest of: a new enqueue, `notify_capacity_change`, the minimum `next_ready_delay` among waiting services, or the earliest waiter deadline.
@@ -234,16 +234,17 @@ The defaults 200 / 50 / 2.0 equal the canonical PRD/TRD values; Member 1 should 
 
 ## 8. Error mapping (Member 1)
 
-| Signal | HTTP | Outcome | Notes |
-|---|---:|---|---|
-| `QueueFullError` | 503 | `rejected` | global 200 or per-service 50 reached |
-| `QueueTimeoutError` | 429 | `throttled` | queue wait expired; never 504 |
-| `TrafficManagerClosedError` | 503 | `rejected` | gateway shutting down |
-| `UnknownServiceError` | 500 | `failed` | programming error; Member 1 resolves the registry first |
-| downstream timeout (3 s) | 504 | `failed` | Member 1 / `httpx` only |
-| downstream connection error | 502 | `failed` | Member 1 / `httpx` only |
+| Signal | HTTP | Error code | Outcome | Notes |
+|---|---:|---|---|---|
+| `QueueFullError` | 503 | `QUEUE_FULL` | `rejected` | global 200 or per-service 50 reached |
+| `QueueTimeoutError` | 429 | `RATE_LIMITED` | `throttled` | queue wait expired; never 504 |
+| `TrafficManagerClosedError` | 503 | `SERVICE_UNAVAILABLE` | `rejected` | gateway shutting down |
+| `UnknownServiceError` | 500 | `INTERNAL_ERROR` | `failed` | defensive fallback; Member 1 resolves registry first |
+| unexpected internal error | 500 | `INTERNAL_ERROR` | `failed` | standard envelope with `requestId`; no stack traces or secrets |
+| downstream timeout (3 s) | 504 | `DOWNSTREAM_TIMEOUT` | `failed` | Member 1 / `httpx` only |
+| downstream connection error | 502 | `DOWNSTREAM_UNREACHABLE` | `failed` | Member 1 / `httpx` only |
 
-Responses use the §5.5 envelope. `error.code` names (`RATE_LIMITED`, `QUEUE_FULL`, ...) stay pending approval in `GATEWAY_ROUTE_CONTRACT.md` §6. No `Retry-After` header is defined by the baseline; Member 1 adds none unless the team approves it.
+Pre-admission route/method/service errors handled by Member 1 before `acquire()` map to `404 ROUTE_NOT_FOUND` (unknown service or invalid path), `405 METHOD_NOT_ALLOWED` (unsupported HTTP method), and `503 SERVICE_UNAVAILABLE` (disabled service). Responses use the `BACKEND_SCHEMA.md` §5.5 envelope with `requestId` matching `X-Request-ID`, and `error.code` names align with `GATEWAY_ROUTE_CONTRACT.md` §8.2. No `Retry-After` header is defined by the baseline; Member 1 adds none unless the team approves it.
 
 ---
 
@@ -278,4 +279,4 @@ Use an injectable fake clock and `asyncio.Event` gates, never arbitrary `sleep()
 - [x] Member 1 approves the signatures, §5 lifecycle, §8 mapping, and `queue_depth` / `QueueFullError` notes.
 - [x] Member 2 approves the boundaries and test plan.
 - [x] Python minimum version (`>=3.10`) and import root (`app.gateway.traffic` from `backend/`) recorded in `backend/pyproject.toml`.
-- [ ] Team reviews `GATEWAY_ROUTE_CONTRACT.md` separately; this contract does not depend on its route prefix.
+- [x] `GATEWAY_ROUTE_CONTRACT.md` is approved separately by the team; this contract aligns with its approved route, method (`405 METHOD_NOT_ALLOWED`), `X-Request-ID`, and error mappings (`BACKEND_SCHEMA.md` §5.5 / `GATEWAY_ROUTE_CONTRACT.md` §8.2).

@@ -1,8 +1,9 @@
 # SentinelFlow — Application Flow
 
-**Version:** Revised review draft 1.1
+**Version:** 1.1 (Gateway and service contracts approved)
+**Status:** Contract baseline approved; implementation and end-to-end verification pending per `IMPLEMENTATION_PLAN.md`
 **Purpose:** Describe operator journeys and the system’s end-to-end behavior.  
-**Related documents:** `PRD.md`, `TRD.md`, `BACKEND_SCHEMA.md`, `IMPLEMENTATION_PLAN.md`
+**Related documents:** `PRD.md`, `TRD.md`, `BACKEND_SCHEMA.md`, `IMPLEMENTATION_PLAN.md`, `GATEWAY_ROUTE_CONTRACT.md`, `docs/SERVICES_WORKLOAD_CONTRACT.md`
 
 ## 1. Scope and Core Flow
 
@@ -46,7 +47,7 @@ These are configurable prototype defaults, not measured capacities.
 `cpu` = percent 0–100; `latencyMs` = p95 over trailing 10 seconds; `rps` = completed requests/s over trailing 10 seconds; `errorRate` = error ratio 0–1 over trailing 10 seconds; `queueDepth` = current non-negative waiting count. Sample each second during experiments. Missing values are null. More than 3 seconds old is stale. Memory is optional, not required.
 
 ### Traffic policy
-Token Bucket is per service; refill rate and capacity equal the active requests/second limit. Global queue capacity is 200 with a 50-request cap per service; order is critical, normal, background, FIFO within priority; maximum wait 2 seconds. Queue timeout returns 429, full queue returns 503, unknown route returns 404, unavailable target returns 503, downstream connection failure returns 502, and downstream timeout returns 504. No automatic retries in v1. Default downstream timeout is 3 seconds.
+Token Bucket is per service; refill rate and capacity equal the active requests/second limit, using monotonic time and atomic policy clamping. Global queue capacity is 200 with a 50-request cap per service; order is `critical`, `normal`, `background`, FIFO within priority (from trusted service configuration); maximum wait is 2 seconds. No priority aging, dynamic queue-capacity changes, or queue enable/disable toggle are implemented in v1. Queue timeout returns 429 (`RATE_LIMITED`), full queue returns 503 (`QUEUE_FULL`), unknown service or invalid path returns 404 (`ROUTE_NOT_FOUND`), unsupported HTTP method returns 405 (`METHOD_NOT_ALLOWED`), disabled/unavailable target returns 503 (`SERVICE_UNAVAILABLE`), downstream connection failure returns 502 (`DOWNSTREAM_UNREACHABLE`), downstream timeout returns 504 (`DOWNSTREAM_TIMEOUT`), and unexpected internal gateway error returns 500 (`INTERNAL_ERROR`). No automatic retries and no redirect following in v1. Default downstream timeout is 3 seconds. Downstream 4xx and 5xx responses are both `forwarded`; 4xx does not count toward `errorRate`, whereas 5xx does.
 
 ### Adaptive policy
 Risk `>=0.70`: reduce current limit by 20%; risk `0.45–<0.70`: reduce by 10%; risk `0.30–<0.45`: hold; risk `<0.30` for 10 consecutive valid samples: recover by adding 10% of baseline every 10 seconds. Clamp between 25% and 100% of baseline. Apply a 5-second cooldown between changes. Only rate limit changes in v1. Missing/stale metrics or invalid/unavailable prediction means hold and log; never increase from invalid inputs.
@@ -81,31 +82,26 @@ Only one experiment may be active at a time in v1. A second start request while 
 
 ## 4. Request Lifecycle
 
-The gateway is the single entry point for experiment/client traffic. The earlier flow described resolving a service through the registry but did not specify the client URL used to select that service.
-
-The current proposed form is:
+The Gateway (`http://127.0.0.1:8000`) is the single entry point for experiment/client traffic under the approved data-plane contract (`GATEWAY_ROUTE_CONTRACT.md`):
 
 ```text
-{METHOD} http://localhost:8000/gateway/{serviceKey}/{downstreamPath}[?query]
+{METHOD} http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}[?query]
 ```
 
-This `/gateway/` prefix is **proposed and pending team approval**. It is not an approved route until the team records the decision and the related documents/contracts are synchronized. If approved, `serviceKey` is the exact registry key (`identity`, `core_api`, `query`, `worker`, `heavy_compute`); the registry's `baseUrl` supplies the downstream host. Locust and test clients must send experiment traffic through the gateway, not directly to service ports.
+`serviceKey` is the exact, case-sensitive registry key (`identity`, `core_api`, `query`, `worker`, or `heavy_compute`); the registry's `baseUrl` (`http://127.0.0.1:8001`–`8005`, matching bind addresses) supplies the downstream host exclusively (service ports remain internal). Missing downstream path (`/gateway/{serviceKey}` or `/gateway/{serviceKey}/`) resolves to `/`. Locust and test clients must send experiment traffic through the Gateway data plane, not directly to service ports.
 
-The `/api/v1/*` control-plane API and WebSocket endpoint `/api/v1/events` remain separate from data-plane traffic. The current backend schema uses camelCase API fields and defines `requestId` in the Section 5.5 error envelope. These details are aligned; the proposed `/gateway/` data-plane prefix and `X-Request-ID` header remain separate team-approval items.
+The `/api/v1/*` control-plane REST API and `/api/v1/events` WebSocket endpoint (`BACKEND_SCHEMA.md`) remain separate from `/gateway/...` data-plane traffic. All five simulated services expose diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) for direct monitoring probes (excluded from workload traffic) and the six approved workload operations (`POST /verify`, `POST /process`, `GET /items`, `GET /search`, `POST /jobs`, `POST /compute`; returning path-only `route` values such as `"/verify"`; see `docs/SERVICES_WORKLOAD_CONTRACT.md`). Generic `/work` routes must not be used for v1 Locust scenarios.
 
-The five services currently have only `/health` and `/metrics` paths explicitly defined. Those paths support direct monitoring probes and are not a substitute for agreed workload endpoints. Member 3 must define the downstream workload operations and controlled-degradation mechanism before realistic Locust scenarios are implemented.
+1. Gateway receives the request and handles `X-Request-ID`: preserves a valid client-supplied UUID or generates a UUID v4, forwards it downstream, includes it in the Gateway response header, and sets `error.requestId` in any Gateway error envelope. Downstream services echo it back.
+2. It validates the route and resolves the configured service: unknown key → `404 ROUTE_NOT_FOUND`; disabled/unavailable service → `503 SERVICE_UNAVAILABLE`; unsupported HTTP method (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, etc.; only `GET`, `POST`, `PUT`, `PATCH`, `DELETE` are supported) → `405 METHOD_NOT_ALLOWED`; invalid downstream path (> 2,048 chars or containing `..`, `%2f`, `%5c`, `%00`, `\`, or malformed percent encoding) → `404 ROUTE_NOT_FOUND`. Paths `/items/./details`, `/items//details`, and `/items/%252e%252e/private` are preserved verbatim in v1 without normalization or additional rejection (double-encoded traversal is a documented known limitation).
+3. It reads a consistent active-policy snapshot and checks the service Token Bucket (monotonic refill, atomic clamping).
+4. Token available → consume token and forward immediately.
+5. No token → attempt admission to the bounded global priority queue (200 global, 50 per-service; no queue toggle or dynamic capacity change in v1). If full, return `503 QUEUE_FULL` (`rejected`).
+6. A queued request is recorded as `queued` only once it is retained. If dequeued before its 2-second deadline, consume a token and forward. If the deadline expires, return `429 RATE_LIMITED` (`throttled`). If the client disconnects, remove it where supported.
+7. Forward once with `httpx` (preserving method, query string, and body byte-for-byte; filtering hop-by-hop headers and client `Host`; redirect following disabled; 3-second default timeout; no automatic retries). Return downstream HTTP status and body unchanged without wrapping in the Gateway error envelope. Connection failure → `502 DOWNSTREAM_UNREACHABLE` (`failed`); timeout → `504 DOWNSTREAM_TIMEOUT` (`failed`); unexpected internal gateway error → `500 INTERNAL_ERROR` (`failed`, without exposing stack traces or sensitive details).
+8. Record final disposition, HTTP status, latency, target service, experiment ID, and timestamps. Do not log or persist request bodies, query strings, authorization headers, or secrets.
 
-
-1. Gateway receives the request and generates/propagates a request/correlation ID.
-2. It validates the route and resolves the configured service.
-3. Unknown target → 404; disabled/unavailable service → 503.
-4. It reads a consistent active-policy snapshot and checks the service Token Bucket.
-5. Token available → consume token and forward. No token → queue only if configured and both queue bounds allow it; otherwise return 429. Queue full → 503.
-6. A queued request is recorded as `queued` only once it is retained. If dequeued before its deadline, consume a token and forward. If the deadline expires, return 429. If the client disconnects, remove it where supported.
-7. Downstream response is returned without automatic retry. Connection failure → 502; timeout after 3 seconds → 504.
-8. Record final disposition, HTTP status, latency, target service, experiment ID, and timestamps. Do not persist request bodies or secrets.
-
-Outcome interpretation: `queued` is an intermediate lifecycle state. `forwarded` means a downstream response was received; downstream 5xx still counts as a request error. `throttled` means rate/wait limit returned 429. `rejected` means admission was refused by route/service/queue policy. `failed` means the gateway or downstream transport failed before a normal downstream response.
+Outcome interpretation: `queued` is an intermediate lifecycle state (never counted as `forwarded` until actually forwarded). `forwarded` means a downstream response was received and returned unchanged; downstream 4xx does **not** count toward `errorRate`, whereas downstream 5xx **does** count toward `errorRate`. `throttled` means queue wait limit expired (`429 RATE_LIMITED`). `rejected` means admission was refused by route/method/path/service/queue policy (`404`, `405`, or `503`). `failed` means the gateway or downstream transport failed before a normal downstream response (`502` or `504`).
 
 ## 5. Model Training, Comparison, and Selection Flow
 
@@ -157,7 +153,7 @@ Run two separate experiments with matching scenario, users, spawn rate, duration
 ## 8. Frontend Screens and Navigation
 
 1. **Overview:** health, active experiment, service cards, latest metrics, active limits, recent events.
-2. **Services:** profile, priority, health/metrics endpoints, baseline/active limit, current metrics, enablement state.
+2. **Services:** profile, priority, diagnostic endpoints (`/health`, `/metrics`, `/status`), baseline/active limit, current metrics, enablement state.
 3. **Experiments / Traffic:** create, start, stop, inspect lifecycle and Locust settings.
 4. **Predictions & Control Events:** risk score/status, selected model version, observation window, decisions, and applied/rejected outcomes.
 5. **Model Evaluation:** candidate comparison table for the five approved models, with accuracy, precision, recall, F1, confusion matrix, false negatives, calibration, inference latency, fold variability, selected model, and final held-out results. Show dataset/label version and clearly label unavailable or insufficient evidence.
@@ -169,12 +165,12 @@ UI/UX styling and optional 3D details belong in `UI_UX_BRIEF.md`. Core metrics a
 
 ## 9. Failure Paths
 
-- Unknown route: return 404 with the standard error envelope.
-- Disabled/unavailable service: 503 and registry/health explanation.
-- Token unavailable: queue if allowed; otherwise 429.
-- Queue full: 503; do not claim it was queued.
-- Queue deadline expires: 429.
-- Downstream connection failure: 502; timeout: 504.
+- Unknown service or invalid path: return `404 ROUTE_NOT_FOUND` with the standard error envelope.
+- Unsupported HTTP method: return `405 METHOD_NOT_ALLOWED` with the standard error envelope without forwarding.
+- Disabled/unavailable service: return `503 SERVICE_UNAVAILABLE` and registry/health explanation.
+- Token unavailable: enter the bounded global priority queue if global/per-service capacity allows; if full, return `503 QUEUE_FULL` without marking `queued`.
+- Queue deadline expires: return `429 RATE_LIMITED` (`throttled`).
+- Downstream connection failure: `502 DOWNSTREAM_UNREACHABLE`; timeout: `504 DOWNSTREAM_TIMEOUT`; unexpected internal gateway error: `500 INTERNAL_ERROR` (with `requestId`, no stack traces or sensitive details).
 - Predictor/model unavailable: record unavailable status, hold policy.
 - Stale/missing metrics: flag them, do not zero-fill for control.
 - Controller proposes out-of-bounds policy: reject, retain current policy, record reason.
@@ -188,4 +184,4 @@ Every event has a type, UTC timestamp, event ID, optional experiment/service IDs
 
 ## 11. Document Governance
 
-`PRD.md` defines requirements; `TRD.md` defines algorithms/architecture; `BACKEND_SCHEMA.md` defines exact REST/database/WebSocket contracts; this file defines user/system flow; `IMPLEMENTATION_PLAN.md` defines delivery order. The canonical coding-agent file is `AGENTS.md`. Update related documents and tests together when a contract changes.
+`PRD.md` defines requirements; `GATEWAY_ROUTE_CONTRACT.md` defines canonical Gateway routing, validation, forwarding, and error behavior; `docs/SERVICES_WORKLOAD_CONTRACT.md` defines canonical five-service workloads, diagnostic endpoints, responses, and degradation/saturation behavior; `TRD.md` defines algorithms/architecture; `BACKEND_SCHEMA.md` defines exact REST/database/WebSocket contracts; this file defines user/system flow; `IMPLEMENTATION_PLAN.md` defines delivery order. The canonical coding-agent file is `AGENTS.md`. Update related documents and tests together when a contract changes.
