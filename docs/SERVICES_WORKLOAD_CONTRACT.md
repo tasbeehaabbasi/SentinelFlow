@@ -87,7 +87,7 @@ Successful workload response (HTTP `200`):
 - **Separate contracts:** The simulated service response and the Gateway-generated error envelope (`BACKEND_SCHEMA.md` §5.5, `GATEWAY_ROUTE_CONTRACT.md` §8) are separate contracts. When the Gateway forwards a request to a service, the Gateway returns the downstream HTTP status (`200` or `503`) and workload JSON body unchanged rather than wrapping it in the Gateway error envelope.
 - Do not invent additional fields or business-specific response behavior.
 
-> **Pending implementation alignment (`route` field value):** The approved contract specifies path-only `route` values (e.g., `"/verify"`). Currently `backend/app/services/factory.py` (line 72) and `backend/tests/services/test_endpoints.py` emit/assert `"{METHOD} {path}"` (e.g., `"POST /verify"`) and must be aligned during service implementation.
+> **Implementation alignment verified:** `backend/app/services/factory.py` emits path-only `route` values (e.g., `"/verify"`) and `backend/tests/services/test_endpoints.py` verifies all six approved workload operations against this contract.
 
 ---
 
