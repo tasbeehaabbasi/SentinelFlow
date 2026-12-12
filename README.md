@@ -40,3 +40,7 @@ cd backend
 # Complete backend test suite
 ..\.venv\Scripts\python.exe -m pytest -v
 ```
+
+### 4. Run Services, Gateway, and Locust Load Tests
+
+See [`backend/load_testing/README.md`](backend/load_testing/README.md) for the complete Windows PowerShell startup guide (all five simulated services on `127.0.0.1:8001`–`8005`, the FastAPI Gateway on `127.0.0.1:8000`, and Locust on `http://127.0.0.1:8089`).

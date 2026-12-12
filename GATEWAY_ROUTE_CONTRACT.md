@@ -57,7 +57,7 @@ The consolidated documents establish:
 | `GET /gateway/identity/` | `identity` | `GET <identity baseUrl>/` | Trailing slash resolves to `/` |
 | `GET /gateway/core_api/items/./details` | `core_api` | `GET <core_api baseUrl>/items/./details` | Preserved verbatim in v1 |
 | `GET /gateway/core_api/items//details` | `core_api` | `GET <core_api baseUrl>/items//details` | Preserved verbatim in v1 |
-| `GET /gateway/core_api/items/%252e%252e/private` | `core_api` | `GET <core_api baseUrl>/items/%252e%252e/private` | Preserved verbatim in v1 (known limitation) |
+| `GET /gateway/core_api/items/%252e%252e/private` | `core_api` | `GET <core_api baseUrl>/items/%252e%252e/private` | Preserved verbatim in v1 (known limitation; likewise `/%252e%252e/private`) |
 | `HEAD /gateway/identity/verify` | `identity` | not forwarded | **405** `METHOD_NOT_ALLOWED` |
 | `GET /gateway/unknown/verify` | none | not forwarded | **404** `ROUTE_NOT_FOUND` |
 | `GET /identity/verify` | none (not a `/gateway/` route) | not forwarded | **404** `ROUTE_NOT_FOUND` |
@@ -95,10 +95,10 @@ Validation must occur **before** forwarding. Invalid paths return HTTP `404` (`R
   - Literal backslashes (`\`).
   - Malformed percent encoding (any `%` not followed by two hexadecimal digits).
 - **Query preservation:** Preserve query parameters unchanged.
-- **Verbatim path preservation (v1 edge cases):** As verified in `backend/app/gateway/routing.py`, the Gateway inspects the raw ASGI path once for invalid characters/escapes and `..` segments and forwards `downstream_path` verbatim without rewriting, decoding, or normalizing segments. In v1, the following paths are preserved verbatim without normalization or additional rejection:
+- **Verbatim path preservation (v1 edge cases):** As verified in `backend/app/gateway/routing.py` and `backend/app/gateway/forwarding.py` (`_preserve_raw_path` for `httpx>=0.27,<1.0`, verified on `0.29.0`), the Gateway inspects the raw ASGI path once for invalid characters/escapes and `..` segments and forwards `downstream_path` verbatim without rewriting, decoding, or normalizing segments. In v1, the following paths are preserved verbatim without normalization or additional rejection:
   - `/items/./details`
   - `/items//details`
-  - `/items/%252e%252e/private`
+  - `/%252e%252e/private` and `/items/%252e%252e/private`
 - **Known limitation (double-encoded traversal):** Double-encoded traversal sequences (such as `%252e%252e`) are not decoded a second time or rejected by the Gateway in v1 and are forwarded verbatim to the downstream service.
 
 ---
@@ -259,7 +259,7 @@ Actual test results must be reported only from observed runs.
 
 ## 12. Resolved Decisions and Implementation Alignment Notes
 
-All original 24 decisions and the four follow-up alignment decisions (path-only service `route`, `INTERNAL_ERROR` HTTP `500`, verbatim pass-through for `/items/./details`, `/items//details`, and `/items/%252e%252e/private`, and `127.0.0.1:8001`–`8005` internal service destinations) are **approved**.
+All original 24 decisions and the four follow-up alignment decisions (path-only service `route`, `INTERNAL_ERROR` HTTP `500`, verbatim pass-through for `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private`, and `127.0.0.1:8001`–`8005` internal service destinations) are **approved**.
 
-1. **Known limitation — double-encoded traversal:** Because v1 preserves `/items/%252e%252e/private` verbatim without secondary decoding, double-encoded traversal is passed through to downstream unchanged; any future strict rejection/normalization requires an explicit contract update.
-2. **Existing codebase alignment pending implementation milestone:** As of this documentation synchronization, `backend/app/gateway/config.py` and `.env.example` still gate `data_plane_enabled` and `request_id_header_enabled` behind `false`, `backend/app/gateway/routing.py` and `errors.py` still map unsupported methods to `404 ROUTE_NOT_FOUND` rather than `405 METHOD_NOT_ALLOWED`, `backend/app/main.py` lists `["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"]` on the data-plane route (omitting `CONNECT` or custom methods), and `config.py`/`profiles.py`/`.env.example` still default service URLs to `http://localhost:8001`–`8005` rather than `http://127.0.0.1:8001`–`8005`. Updating code/tests/config to match this approved contract belongs to the Gateway/services implementation milestone.
+1. **Known limitation — double-encoded traversal:** Because v1 preserves `/%252e%252e/private` and `/items/%252e%252e/private` verbatim without secondary decoding, double-encoded traversal is passed through to downstream unchanged; any future strict rejection/normalization requires an explicit contract update.
+2. **Codebase alignment completed (Module 1–3):** `backend/app/gateway/config.py` and `.env.example` enable `data_plane_enabled` and `request_id_header_enabled` by default with `127.0.0.1:8001`–`8005` service URLs; `backend/app/gateway/routing.py` and `errors.py` map unsupported methods to `405 METHOD_NOT_ALLOWED`; `backend/app/main.py` mounts `/gateway/{downstream_path:path}` via a method-agnostic ASGI wrapper (`methods=None`); `backend/app/gateway/forwarding.py` preserves unnormalized raw paths via `_preserve_raw_path()` for `httpx>=0.27,<1.0` (verified on `0.29.0`); and real TCP/HTTP integration tests in `backend/tests/gateway/test_real_http_path_preservation.py` and `backend/tests/gateway/test_real_http_services_integration.py` verify the contract across all five running services.
