@@ -1,9 +1,9 @@
 """Gateway HTTP error contract and exception-to-HTTP mapping (Member 1).
 
-Error envelope shape is defined by BACKEND_SCHEMA.md section 5.5.
-Error code names below are PROPOSED in GATEWAY_ROUTE_CONTRACT.md section 6
-(# PENDING APPROVAL). No stack traces, internal URLs, or raw exception text
-are ever exposed to clients, and no Retry-After header is added.
+Error envelope shape is defined by BACKEND_SCHEMA.md section 5.5, and error
+codes follow the approved GATEWAY_ROUTE_CONTRACT.md section 8.2 catalogue.
+No stack traces, internal URLs, or raw exception text are ever exposed to
+clients, and no Retry-After header is added.
 """
 from __future__ import annotations
 
@@ -18,15 +18,15 @@ from .traffic_port import (
     UnknownServiceError,
 )
 
-# Proposed error codes (GATEWAY_ROUTE_CONTRACT.md section 6) # PENDING APPROVAL
-ROUTE_NOT_FOUND = "ROUTE_NOT_FOUND"  # PENDING APPROVAL
-SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"  # PENDING APPROVAL
-RATE_LIMITED = "RATE_LIMITED"  # PENDING APPROVAL
-QUEUE_FULL = "QUEUE_FULL"  # PENDING APPROVAL
-DOWNSTREAM_UNREACHABLE = "DOWNSTREAM_UNREACHABLE"  # PENDING APPROVAL
-DOWNSTREAM_TIMEOUT = "DOWNSTREAM_TIMEOUT"  # PENDING APPROVAL
+# Approved error codes (GATEWAY_ROUTE_CONTRACT.md section 8.2)
+ROUTE_NOT_FOUND = "ROUTE_NOT_FOUND"
+SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
+RATE_LIMITED = "RATE_LIMITED"
+QUEUE_FULL = "QUEUE_FULL"
+DOWNSTREAM_UNREACHABLE = "DOWNSTREAM_UNREACHABLE"
+DOWNSTREAM_TIMEOUT = "DOWNSTREAM_TIMEOUT"
 METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
-INTERNAL_ERROR = "INTERNAL_ERROR"  # PENDING APPROVAL
+INTERNAL_ERROR = "INTERNAL_ERROR"
 
 # Request outcomes (BACKEND_SCHEMA.md section 2.1).
 OUTCOME_QUEUED = "queued"

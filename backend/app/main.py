@@ -81,8 +81,8 @@ def create_app(
 ) -> FastAPI:
     """Create the SentinelFlow FastAPI gateway application.
 
-    Note: The data-plane route (/gateway/{serviceKey}/...) is # PENDING APPROVAL
-    and is intentionally NOT mounted on this app until team approval is recorded.
+    Mounts the approved data-plane route (`/gateway/{serviceKey}/{downstreamPath}`)
+    when `config.data_plane_enabled` is True, alongside control-plane `/api/v1/health`.
     """
     cfg = config or GatewayConfig.from_env()
     if registry is not None:
@@ -190,7 +190,7 @@ def create_app(
 
         async def _handle_data_plane(request: Request) -> Response:
             raw_bytes = request.scope.get("raw_path")
-            if isinstance(raw_bytes, (bytes, bytearray)):
+            if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes:
                 raw_path = raw_bytes.decode("latin-1")
             else:
                 raw_path = request.url.path

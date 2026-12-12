@@ -119,11 +119,13 @@ def filter_response_headers(
 def _preserve_raw_path(request: httpx.Request, target_url: str) -> None:
     """Restore unnormalized path segments (e.g. '/./') stripped by httpx.URL.
 
-    In httpx 0.29.0, URL parsing unconditionally applies RFC 3986 dot-segment
-    normalization when a scheme or authority is present, and copy_with(raw_path=...)
-    re-runs the same parser. Updating ParseResult.path directly on the built
-    request preserves the validated raw path without decoding, re-encoding, or
-    altering the separated query string.
+    In httpx 0.29.0 (pinned in pyproject.toml as `httpx>=0.27,<1.0`), both
+    `httpx.URL(target_url)` and `URL.copy_with(raw_path=...)` call
+    `httpx._urlparse.urlparse()`, which unconditionally runs RFC 3986
+    `normalize_path()` whenever a scheme or authority is present. Updating
+    `ParseResult.path` directly on `request.url._uri_reference` preserves the
+    validated raw path without decoding, re-encoding, or altering the separated
+    query string.
     """
     original_path = urlsplit(target_url).path
     if original_path and request.url._uri_reference.path != original_path:

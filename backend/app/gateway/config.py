@@ -1,8 +1,8 @@
 """Gateway configuration and environment loading (Member 1).
 
-All configurable bounds, service URLs, rate limits, and pending-approval
-settings are loaded from environment variables or injected config rather than
-hard-coded in request handlers.
+All configurable bounds, service URLs, rate limits, and approved data-plane
+settings (GATEWAY_ROUTE_CONTRACT.md) are loaded from environment variables or
+injected config rather than hard-coded in request handlers.
 """
 from __future__ import annotations
 
@@ -28,13 +28,19 @@ DEFAULT_QUEUE_PER_SERVICE_CAP = 50
 DEFAULT_QUEUE_MAX_WAIT_SECONDS = 2.0
 DEFAULT_DOWNSTREAM_TIMEOUT_SECONDS = 3.0
 
-# PENDING APPROVAL: GATEWAY_ROUTE_CONTRACT.md & M0 open decisions.
-# Isolated here so unapproved values are never hard-coded in handlers.
-PENDING_DATA_PLANE_ENABLED = True  # PENDING APPROVAL
-PENDING_DATA_PLANE_PREFIX = "/gateway/"  # PENDING APPROVAL
-PENDING_REQUEST_ID_HEADER_ENABLED = True  # PENDING APPROVAL
-PENDING_REQUEST_ID_HEADER = "X-Request-ID"  # PENDING APPROVAL
-PENDING_MAX_PATH_LENGTH = 2048  # PENDING APPROVAL
+# Approved data-plane defaults (GATEWAY_ROUTE_CONTRACT.md).
+# Backward-compatible PENDING_* aliases are retained for existing imports.
+DEFAULT_DATA_PLANE_ENABLED = True
+DEFAULT_DATA_PLANE_PREFIX = "/gateway/"
+DEFAULT_REQUEST_ID_HEADER_ENABLED = True
+DEFAULT_REQUEST_ID_HEADER = "X-Request-ID"
+DEFAULT_MAX_PATH_LENGTH = 2048
+
+PENDING_DATA_PLANE_ENABLED = DEFAULT_DATA_PLANE_ENABLED
+PENDING_DATA_PLANE_PREFIX = DEFAULT_DATA_PLANE_PREFIX
+PENDING_REQUEST_ID_HEADER_ENABLED = DEFAULT_REQUEST_ID_HEADER_ENABLED
+PENDING_REQUEST_ID_HEADER = DEFAULT_REQUEST_ID_HEADER
+PENDING_MAX_PATH_LENGTH = DEFAULT_MAX_PATH_LENGTH
 
 
 def _parse_int(env: Mapping[str, str], name: str, default: int) -> int:
@@ -94,11 +100,11 @@ class GatewayConfig:
     queue_per_service_cap: int = DEFAULT_QUEUE_PER_SERVICE_CAP
     queue_max_wait_seconds: float = DEFAULT_QUEUE_MAX_WAIT_SECONDS
     downstream_timeout_seconds: float = DEFAULT_DOWNSTREAM_TIMEOUT_SECONDS
-    data_plane_enabled: bool = PENDING_DATA_PLANE_ENABLED  # PENDING APPROVAL
-    data_plane_prefix: str = PENDING_DATA_PLANE_PREFIX  # PENDING APPROVAL
-    request_id_header_enabled: bool = PENDING_REQUEST_ID_HEADER_ENABLED  # PENDING APPROVAL
-    request_id_header: str = PENDING_REQUEST_ID_HEADER  # PENDING APPROVAL
-    max_path_length: int = PENDING_MAX_PATH_LENGTH  # PENDING APPROVAL
+    data_plane_enabled: bool = DEFAULT_DATA_PLANE_ENABLED
+    data_plane_prefix: str = DEFAULT_DATA_PLANE_PREFIX
+    request_id_header_enabled: bool = DEFAULT_REQUEST_ID_HEADER_ENABLED
+    request_id_header: str = DEFAULT_REQUEST_ID_HEADER
+    max_path_length: int = DEFAULT_MAX_PATH_LENGTH
     service_urls: Dict[str, str] = field(default_factory=_default_service_urls)
     service_rps_limits: Dict[str, float] = field(default_factory=_default_service_rps_limits)
 

@@ -1,4 +1,4 @@
-"""Data-plane route resolution (GATEWAY_ROUTE_CONTRACT.md section 4, # PENDING APPROVAL).
+"""Data-plane route resolution (GATEWAY_ROUTE_CONTRACT.md).
 
 Pure functions, no I/O. The caller passes the RAW (still percent-encoded) path,
 without the query string. The downstream path is validated, never decoded or
@@ -12,13 +12,16 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import unquote
 
-from .config import PENDING_DATA_PLANE_PREFIX, PENDING_MAX_PATH_LENGTH
+from .config import (
+    DEFAULT_DATA_PLANE_PREFIX,
+    DEFAULT_MAX_PATH_LENGTH as _CONFIG_MAX_PATH_LENGTH,
+)
 from .errors import GatewayError, METHOD_NOT_ALLOWED, ROUTE_NOT_FOUND, SERVICE_UNAVAILABLE
 from .registry import ServiceRecord, ServiceRegistry
 
-GATEWAY_PREFIX = PENDING_DATA_PLANE_PREFIX  # PENDING APPROVAL
+GATEWAY_PREFIX = DEFAULT_DATA_PLANE_PREFIX
 SUPPORTED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
-DEFAULT_MAX_PATH_LENGTH = PENDING_MAX_PATH_LENGTH  # PENDING APPROVAL
+DEFAULT_MAX_PATH_LENGTH = _CONFIG_MAX_PATH_LENGTH
 
 _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _FORBIDDEN_ESCAPES = ("%2f", "%5c", "%00")

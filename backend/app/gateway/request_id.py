@@ -1,12 +1,12 @@
-"""Request/correlation ID handling (# PENDING APPROVAL header: X-Request-ID)."""
+"""Request/correlation ID handling (approved header: X-Request-ID)."""
 from __future__ import annotations
 
 import uuid
 from typing import Optional
 
-from .config import PENDING_REQUEST_ID_HEADER
+from .config import DEFAULT_REQUEST_ID_HEADER
 
-REQUEST_ID_HEADER = PENDING_REQUEST_ID_HEADER  # PENDING APPROVAL
+REQUEST_ID_HEADER = DEFAULT_REQUEST_ID_HEADER
 
 
 def resolve_request_id(header_value: Optional[str]) -> str:

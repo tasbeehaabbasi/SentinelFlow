@@ -18,12 +18,14 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import httpx
 import pytest
 import uvicorn
 
 from app.gateway.config import GatewayConfig
+from app.gateway.forwarding import _preserve_raw_path
 from app.main import create_app
 
 
@@ -49,9 +51,17 @@ class DownstreamSpy:
     """Minimal ASGI downstream app recording wire-level ASGI scope attributes."""
 
     requests: List[RecordedDownstreamRequest] = field(default_factory=list)
+    response_status: int = 200
+    response_body: Optional[bytes] = None
+    response_headers: List[Tuple[bytes, bytes]] = field(default_factory=list)
+    delay_seconds: float = 0.0
 
     def clear(self) -> None:
         self.requests.clear()
+        self.response_status = 200
+        self.response_body = None
+        self.response_headers = []
+        self.delay_seconds = 0.0
 
     async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
         scope_type = scope["type"]
@@ -92,28 +102,38 @@ class DownstreamSpy:
         )
         self.requests.append(recorded)
 
+        if self.delay_seconds > 0:
+            import asyncio
+
+            await asyncio.sleep(self.delay_seconds)
+
         req_id = recorded.header_value("x-request-id")
-        payload = json.dumps(
-            {
-                "serviceKey": "identity",
-                "route": recorded.raw_path.decode("latin-1"),
-                "status": "ok",
-                "query": recorded.query_string.decode("latin-1"),
-                "requestId": req_id,
-            }
-        ).encode("utf-8")
+        if self.response_body is not None:
+            payload = self.response_body
+        else:
+            payload = json.dumps(
+                {
+                    "serviceKey": "identity",
+                    "route": recorded.raw_path.decode("latin-1"),
+                    "status": "ok",
+                    "query": recorded.query_string.decode("latin-1"),
+                    "requestId": req_id,
+                }
+            ).encode("utf-8")
 
         resp_headers: List[Tuple[bytes, bytes]] = [
             (b"content-type", b"application/json"),
             (b"content-length", str(len(payload)).encode("ascii")),
         ]
+        if self.response_headers:
+            resp_headers.extend(self.response_headers)
         if req_id is not None:
             resp_headers.append((b"x-request-id", req_id.encode("latin-1")))
 
         await send(
             {
                 "type": "http.response.start",
-                "status": 200,
+                "status": self.response_status,
                 "headers": resp_headers,
             }
         )
@@ -231,7 +251,7 @@ def send_raw_http_request(
     with socket.create_connection(("127.0.0.1", port), timeout=timeout_seconds) as sock:
         sock.settimeout(timeout_seconds)
         sock.sendall(raw_request)
-        http_resp = http.client.HTTPResponse(sock)
+        http_resp = http.client.HTTPResponse(sock, method=method)
         http_resp.begin()
         resp_body = http_resp.read()
         resp_headers = {k.lower(): v for k, v in http_resp.getheaders()}
@@ -242,7 +262,7 @@ def send_raw_http_request(
         )
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def live_gateway_and_spy():
     """Start isolated downstream spy and Gateway Uvicorn servers on loopback ports."""
     spy = DownstreamSpy()
@@ -277,6 +297,31 @@ def live_gateway_and_spy():
         (
             "/gateway/identity/%252e%252e/private",
             b"/%252e%252e/private",
+            b"",
+        ),
+        (
+            "/gateway/identity/items/%252e%252e/private",
+            b"/items/%252e%252e/private",
+            b"",
+        ),
+        (
+            "/gateway/identity/items/.",
+            b"/items/.",
+            b"",
+        ),
+        (
+            "/gateway/identity/items/./",
+            b"/items/./",
+            b"",
+        ),
+        (
+            "/gateway/identity",
+            b"/",
+            b"",
+        ),
+        (
+            "/gateway/identity/",
+            b"/",
             b"",
         ),
         (
@@ -335,10 +380,18 @@ def test_real_http_preserves_approved_raw_paths_and_queries(
         "/gateway/identity/../admin",
         "/gateway/identity/items/../admin",
         "/gateway/identity/%2e%2e/secret",
+        "/gateway/identity/%2E%2E/secret",
         "/gateway/identity/items%2fdetails",
+        "/gateway/identity/items%2Fdetails",
         "/gateway/identity/items%5cdetails",
+        "/gateway/identity/items%5Cdetails",
+        "/gateway/identity/items\\details",
+        "/gateway/identity/items%00details",
         "/gateway/identity/items%zz",
         "/gateway/identity/trailing%",
+        "/gateway/identity/" + ("a" * 2048),
+        "/gateway/unknown/verify",
+        "/identity/verify",
     ],
 )
 def test_real_http_rejects_forbidden_paths_before_forwarding(
@@ -402,3 +455,212 @@ def test_real_http_forwarding_preserves_request_id_method_body_and_query(
     assert body["requestId"] == client_rid
     assert body["route"] == "/items/./details"
     assert body["query"] == "a=1&b=%2F&next=/x/./y"
+
+
+def test_real_http_accepts_max_downstream_path_length_2048(live_gateway_and_spy):
+    gw_port, spy = live_gateway_and_spy
+    spy.clear()
+
+    exact_limit_path = "/" + ("a" * 2047)
+    resp = send_raw_http_request(
+        port=gw_port,
+        method="GET",
+        request_target="/gateway/identity" + exact_limit_path,
+    )
+
+    assert resp.status_code == 200
+    assert len(spy.requests) == 1
+    assert spy.requests[0].raw_path == exact_limit_path.encode("ascii")
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_real_http_supports_all_approved_methods_and_bodies(
+    live_gateway_and_spy,
+    method: str,
+):
+    gw_port, spy = live_gateway_and_spy
+    spy.clear()
+
+    payload = b'{"action":"update","n":7}' if method in {"POST", "PUT", "PATCH"} else b""
+    resp = send_raw_http_request(
+        port=gw_port,
+        method=method,
+        request_target="/gateway/identity/items/42?verbose=1",
+        headers={"Content-Type": "application/json"},
+        body=payload,
+    )
+
+    assert resp.status_code == 200
+    assert len(spy.requests) == 1
+    downstream = spy.requests[0]
+    assert downstream.method == method
+    assert downstream.raw_path == b"/items/42"
+    assert downstream.query_string == b"verbose=1"
+    assert downstream.body == payload
+
+
+@pytest.mark.parametrize("method", ["HEAD", "OPTIONS", "TRACE", "CONNECT", "PURGE"])
+def test_real_http_rejects_unsupported_methods_before_forwarding(
+    live_gateway_and_spy,
+    method: str,
+):
+    gw_port, spy = live_gateway_and_spy
+    spy.clear()
+
+    resp = send_raw_http_request(
+        port=gw_port,
+        method=method,
+        request_target="/gateway/identity/verify",
+    )
+
+    assert resp.status_code == 405
+    assert len(spy.requests) == 0
+    header_rid = resp.headers.get("x-request-id")
+    assert header_rid is not None
+    assert str(uuid.UUID(header_rid)) == header_rid
+    if method != "HEAD":
+        envelope = resp.json()
+        assert envelope["error"]["code"] == "METHOD_NOT_ALLOWED"
+        assert envelope["error"]["requestId"] == header_rid
+
+
+def test_real_http_filters_hop_by_hop_and_client_host_headers(live_gateway_and_spy):
+    gw_port, spy = live_gateway_and_spy
+    spy.clear()
+
+    raw_request = (
+        f"GET /gateway/identity/items/./details HTTP/1.1\r\n"
+        f"Host: evil.example:9999\r\n"
+        f"Connection: close, X-Custom-Hop\r\n"
+        f"X-Custom-Hop: secret-hop\r\n"
+        f"Proxy-Authorization: secret-proxy\r\n"
+        f"Authorization: Bearer client-token\r\n"
+        f"\r\n"
+    ).encode("latin-1")
+
+    with socket.create_connection(("127.0.0.1", gw_port), timeout=5.0) as sock:
+        sock.sendall(raw_request)
+        http_resp = http.client.HTTPResponse(sock)
+        http_resp.begin()
+        http_resp.read()
+
+    assert http_resp.status == 200
+    assert len(spy.requests) == 1
+    downstream = spy.requests[0]
+    assert downstream.header_value("host") != "evil.example:9999"
+    assert downstream.header_value("x-custom-hop") is None
+    assert downstream.header_value("proxy-authorization") is None
+    assert downstream.header_value("authorization") == "Bearer client-token"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "raw_payload"),
+    [
+        (404, b'{"detail":"downstream missing"}'),
+        (422, b'{"detail":"downstream validation error"}'),
+        (503, b'{"serviceKey":"identity","route":"/verify","status":"error"}'),
+    ],
+)
+def test_real_http_preserves_downstream_error_status_and_body_unchanged(
+    live_gateway_and_spy,
+    status_code: int,
+    raw_payload: bytes,
+):
+    gw_port, spy = live_gateway_and_spy
+    spy.clear()
+    spy.response_status = status_code
+    spy.response_body = raw_payload
+
+    resp = send_raw_http_request(
+        port=gw_port,
+        method="GET",
+        request_target="/gateway/identity/items/./details",
+    )
+
+    assert resp.status_code == status_code
+    assert resp.body == raw_payload
+    assert resp.headers.get("x-request-id") is not None
+
+
+def test_real_http_does_not_follow_downstream_redirects(live_gateway_and_spy):
+    gw_port, spy = live_gateway_and_spy
+    spy.clear()
+    spy.response_status = 302
+    spy.response_body = b""
+    spy.response_headers = [(b"location", b"http://127.0.0.1:9999/elsewhere")]
+
+    resp = send_raw_http_request(
+        port=gw_port,
+        method="GET",
+        request_target="/gateway/identity/items/./details",
+    )
+
+    assert resp.status_code == 302
+    assert resp.headers.get("location") == "http://127.0.0.1:9999/elsewhere"
+    assert len(spy.requests) == 1
+
+
+def test_real_http_transport_failures_map_to_502_and_504_single_attempt():
+    # 502 DOWNSTREAM_UNREACHABLE against an unbound loopback port (default 3.0s timeout
+    # allows OS loopback connection-refused RST to arrive before connect timeout).
+    closed_sock, closed_port = _bind_ephemeral_socket()
+    closed_sock.close()
+
+    cfg_502 = GatewayConfig.from_env(
+        {
+            "SENTINELFLOW_IDENTITY_URL": f"http://127.0.0.1:{closed_port}",
+        }
+    )
+    gw_502_app = create_app(config=cfg_502)
+    with RunningUvicornServer(gw_502_app, readiness_path="/api/v1/health") as gw_502:
+        unreachable = send_raw_http_request(
+            port=gw_502.port,
+            method="POST",
+            request_target="/gateway/identity/verify",
+        )
+        assert unreachable.status_code == 502
+        rid_502 = unreachable.headers.get("x-request-id")
+        assert rid_502 is not None
+        assert unreachable.json()["error"]["code"] == "DOWNSTREAM_UNREACHABLE"
+        assert unreachable.json()["error"]["requestId"] == rid_502
+
+    # 504 DOWNSTREAM_TIMEOUT against a slow real downstream server (single attempt).
+    spy = DownstreamSpy()
+    with RunningUvicornServer(spy) as spy_server:
+        cfg_504 = GatewayConfig.from_env(
+            {
+                "SENTINELFLOW_CORE_API_URL": f"http://127.0.0.1:{spy_server.port}",
+                "SENTINELFLOW_DOWNSTREAM_TIMEOUT_SECONDS": "0.2",
+            }
+        )
+        gw_504_app = create_app(config=cfg_504)
+        with RunningUvicornServer(
+            gw_504_app, readiness_path="/api/v1/health"
+        ) as gw_504:
+            spy.delay_seconds = 0.5
+            timed_out = send_raw_http_request(
+                port=gw_504.port,
+                method="GET",
+                request_target="/gateway/core_api/items/./details",
+            )
+            assert timed_out.status_code == 504
+            rid_504 = timed_out.headers.get("x-request-id")
+            assert rid_504 is not None
+            assert timed_out.json()["error"]["code"] == "DOWNSTREAM_TIMEOUT"
+            assert timed_out.json()["error"]["requestId"] == rid_504
+            assert len(spy.requests) == 1
+
+
+def test_httpx_url_normalization_explains_preserve_raw_path_requirement():
+    # Verify on the installed httpx version why _preserve_raw_path is necessary:
+    # httpx.URL() and URL.copy_with(raw_path=...) normalize '/./' when scheme/authority exist.
+    target = "http://127.0.0.1:8001/items/./details?a=1"
+    parsed = httpx.URL(target)
+    assert parsed.raw_path == b"/items/details?a=1"
+    rebuilt = parsed.copy_with(raw_path=b"/items/./details?a=1")
+    assert rebuilt.raw_path == b"/items/details?a=1"
+
+    req = httpx.Request("GET", target)
+    _preserve_raw_path(req, target)
+    assert req.url.raw_path == b"/items/./details?a=1"
+    assert req.url.query == b"a=1"
