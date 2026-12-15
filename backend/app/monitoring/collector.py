@@ -1,0 +1,413 @@
+"""Background monitoring metrics collector (Member 1).
+
+Coordinates periodic sampling across enabled service `/metrics` endpoints and
+gateway rolling-window/queue-depth sources, validates records, stamps a shared
+cycle timestamp, and hands batches to a `MetricPersistenceSink`.
+"""
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Protocol,
+    Sequence,
+    runtime_checkable,
+)
+from uuid import UUID
+
+from app.monitoring.models import (
+    MetricPersistenceSink,
+    MetricSampleRecord,
+    service_id_for_key,
+)
+from app.monitoring.sources import (
+    GatewayReading,
+    ServiceFetchResult,
+    ServiceTarget,
+    build_unavailable_service_record,
+)
+from app.monitoring.validator import build_gateway_record, validate_service_metrics
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _ensure_utc(value: datetime, field_name: str) -> datetime:
+    if not isinstance(value, datetime):
+        raise ValueError(f"{field_name} must return a datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{field_name} must return a timezone-aware datetime")
+    return value.astimezone(timezone.utc)
+
+
+def _with_cycle_at(record: MetricSampleRecord, cycle_at_iso: str) -> MetricSampleRecord:
+    updated_metadata = {**record.metadata, "cycle_at": cycle_at_iso}
+    return record.model_copy(update={"metadata": updated_metadata})
+
+
+def _sanitize_error(context: str, exc: BaseException) -> str:
+    return f"{context}: {type(exc).__name__}"
+
+
+@runtime_checkable
+class ServiceMetricsReader(Protocol):
+    """Minimal async interface for fetching service `/metrics` payloads."""
+
+    async def fetch_all(
+        self, targets: Iterable[ServiceTarget]
+    ) -> Sequence[ServiceFetchResult]: ...
+
+
+@runtime_checkable
+class GatewayMetricsReader(Protocol):
+    """Minimal sync interface for reading per-service gateway snapshots."""
+
+    def read(self, service_key: str, now: datetime) -> GatewayReading: ...
+
+
+@dataclass(frozen=True)
+class CollectorStats:
+    """Snapshot of `MonitoringCollector` runtime counters and recent status."""
+
+    cycles_completed: int
+    rows_submitted: int
+    unavailable_rows: int
+    validation_rejections: int
+    submit_errors: int
+    last_cycle_at: Optional[datetime]
+    last_error: Optional[str]
+
+
+class MonitoringCollector:
+    """Periodic monitoring collector driving service and gateway sampling."""
+
+    def __init__(
+        self,
+        *,
+        service_source: ServiceMetricsReader,
+        gateway_source: GatewayMetricsReader,
+        sink: MetricPersistenceSink,
+        targets_provider: Callable[[], Iterable[ServiceTarget]],
+        interval_seconds: float = 1.0,
+        clock: Optional[Callable[[], datetime]] = None,
+        service_id_resolver: Callable[[str], UUID] = service_id_for_key,
+    ) -> None:
+        if service_source is None or not callable(
+            getattr(service_source, "fetch_all", None)
+        ):
+            raise ValueError("service_source must provide a callable fetch_all method")
+        if gateway_source is None or not callable(
+            getattr(gateway_source, "read", None)
+        ):
+            raise ValueError("gateway_source must provide a callable read method")
+        if sink is None or not callable(getattr(sink, "submit", None)):
+            raise ValueError("sink must provide a callable submit method")
+        if not callable(targets_provider):
+            raise ValueError("targets_provider must be callable")
+        if (
+            isinstance(interval_seconds, bool)
+            or not isinstance(interval_seconds, (int, float))
+            or not math.isfinite(float(interval_seconds))
+            or float(interval_seconds) <= 0.0
+        ):
+            raise ValueError("interval_seconds must be a positive finite number")
+        if clock is not None and not callable(clock):
+            raise ValueError("clock must be callable or None")
+        if not callable(service_id_resolver):
+            raise ValueError("service_id_resolver must be callable")
+
+        self._service_source = service_source
+        self._gateway_source = gateway_source
+        self._sink = sink
+        self._targets_provider = targets_provider
+        self._interval_seconds = float(interval_seconds)
+        self._clock: Callable[[], datetime] = clock if clock is not None else _utc_now
+        self._service_id_resolver = service_id_resolver
+
+        self._experiment_id: Optional[UUID] = None
+        self._task: Optional[asyncio.Task[None]] = None
+        self._stop_event: Optional[asyncio.Event] = None
+        self._stopping: bool = False
+
+        self._cycles_completed: int = 0
+        self._rows_submitted: int = 0
+        self._unavailable_rows: int = 0
+        self._validation_rejections: int = 0
+        self._submit_errors: int = 0
+        self._last_cycle_at: Optional[datetime] = None
+        self._last_error: Optional[str] = None
+
+    @property
+    def running(self) -> bool:
+        """Return True while the background collection task is active."""
+        return (
+            self._task is not None
+            and not self._task.done()
+            and not self._stopping
+        )
+
+    def stats(self) -> CollectorStats:
+        """Return a snapshot of collector counters and sanitized error status."""
+        return CollectorStats(
+            cycles_completed=self._cycles_completed,
+            rows_submitted=self._rows_submitted,
+            unavailable_rows=self._unavailable_rows,
+            validation_rejections=self._validation_rejections,
+            submit_errors=self._submit_errors,
+            last_cycle_at=self._last_cycle_at,
+            last_error=self._last_error,
+        )
+
+    async def start(self, experiment_id: UUID) -> None:
+        """Start the background collection loop for `experiment_id`."""
+        if not isinstance(experiment_id, UUID):
+            raise ValueError("experiment_id must be a UUID")
+        if self.running:
+            raise RuntimeError("MonitoringCollector is already running")
+
+        self._experiment_id = experiment_id
+        self._stopping = False
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(
+            self._run_loop(), name="monitoring-collector"
+        )
+
+    async def stop(self) -> None:
+        """Cancel and await the collection task cleanly without touching the sink."""
+        task = self._task
+        self._stopping = True
+        if self._stop_event is not None:
+            self._stop_event.set()
+
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+        self._stop_event = None
+        self._experiment_id = None
+
+    def _record_error(self, context: str, exc: BaseException) -> None:
+        self._last_error = _sanitize_error(context, exc)
+
+    async def run_cycle(
+        self, experiment_id: Optional[UUID] = None
+    ) -> list[MetricSampleRecord]:
+        """Collect one cycle of service + gateway rows and submit them to the sink."""
+        if experiment_id is not None and not isinstance(experiment_id, UUID):
+            raise ValueError("experiment_id must be a UUID")
+
+        active_experiment_id = (
+            experiment_id if experiment_id is not None else self._experiment_id
+        )
+        now_utc = _ensure_utc(self._clock(), "clock")
+        cycle_at_iso = now_utc.isoformat()
+
+        raw_targets = self._targets_provider()
+        enabled_targets: List[ServiceTarget] = [
+            target
+            for target in raw_targets
+            if getattr(target, "enabled", False) is True
+        ]
+
+        results_by_key: Dict[str, ServiceFetchResult] = {}
+        if enabled_targets:
+            try:
+                fetch_results = await self._service_source.fetch_all(enabled_targets)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._record_error("service_fetch_failed", exc)
+            else:
+                for item in fetch_results:
+                    item_key = getattr(item, "service_key", None)
+                    if isinstance(item_key, str) and item_key not in results_by_key:
+                        results_by_key[item_key] = item
+
+        rows: List[MetricSampleRecord] = []
+
+        for target in enabled_targets:
+            key = getattr(target, "key", None)
+            if not isinstance(key, str) or not key.strip():
+                self._validation_rejections += 1
+                continue
+
+            try:
+                service_id = self._service_id_resolver(key)
+            except Exception as exc:
+                self._record_error("service_id_resolver_failed", exc)
+                continue
+
+            if not isinstance(service_id, UUID):
+                self._validation_rejections += 1
+                continue
+
+            service_row = self._collect_service_row(
+                service_id=service_id,
+                experiment_id=active_experiment_id,
+                now_utc=now_utc,
+                fetch_result=results_by_key.get(key),
+            )
+            rows.append(_with_cycle_at(service_row, cycle_at_iso))
+
+            gateway_row = self._collect_gateway_row(
+                key=key,
+                service_id=service_id,
+                experiment_id=active_experiment_id,
+                now_utc=now_utc,
+            )
+            if gateway_row is not None:
+                rows.append(_with_cycle_at(gateway_row, cycle_at_iso))
+
+        try:
+            self._sink.submit(rows)
+        except Exception as exc:
+            self._submit_errors += 1
+            self._record_error("sink_submit_failed", exc)
+        else:
+            self._rows_submitted += len(rows)
+
+        self._cycles_completed += 1
+        self._last_cycle_at = now_utc
+        return rows
+
+    def _collect_service_row(
+        self,
+        *,
+        service_id: UUID,
+        experiment_id: Optional[UUID],
+        now_utc: datetime,
+        fetch_result: Optional[ServiceFetchResult],
+    ) -> MetricSampleRecord:
+        if fetch_result is None:
+            self._unavailable_rows += 1
+            return build_unavailable_service_record(
+                service_id=service_id,
+                experiment_id=experiment_id,
+                observed_at=now_utc,
+                reason="unexpected_error",
+            )
+
+        if getattr(fetch_result, "ok", False) is True:
+            try:
+                validation = validate_service_metrics(
+                    getattr(fetch_result, "payload", None),
+                    service_id=service_id,
+                    experiment_id=experiment_id,
+                    collected_at=now_utc,
+                )
+            except Exception as exc:
+                self._record_error("service_validation_failed", exc)
+                self._validation_rejections += 1
+                return build_unavailable_service_record(
+                    service_id=service_id,
+                    experiment_id=experiment_id,
+                    observed_at=now_utc,
+                    reason="invalid_payload",
+                )
+
+            if validation.record is not None:
+                return validation.record
+
+            self._validation_rejections += 1
+            return build_unavailable_service_record(
+                service_id=service_id,
+                experiment_id=experiment_id,
+                observed_at=now_utc,
+                reason="invalid_payload",
+            )
+
+        raw_reason = getattr(fetch_result, "reason", None)
+        reason = (
+            raw_reason
+            if isinstance(raw_reason, str) and raw_reason.strip()
+            else "unexpected_error"
+        )
+        self._unavailable_rows += 1
+        return build_unavailable_service_record(
+            service_id=service_id,
+            experiment_id=experiment_id,
+            observed_at=now_utc,
+            reason=reason,
+        )
+
+    def _collect_gateway_row(
+        self,
+        *,
+        key: str,
+        service_id: UUID,
+        experiment_id: Optional[UUID],
+        now_utc: datetime,
+    ) -> Optional[MetricSampleRecord]:
+        try:
+            reading = self._gateway_source.read(key, now_utc)
+        except Exception as exc:
+            self._record_error("gateway_read_failed", exc)
+            return None
+
+        raw_observed_at = getattr(reading, "observed_at", None)
+        observed_at = (
+            raw_observed_at if isinstance(raw_observed_at, datetime) else now_utc
+        )
+
+        try:
+            validation = build_gateway_record(
+                getattr(reading, "snapshot", None),
+                service_id=service_id,
+                experiment_id=experiment_id,
+                observed_at=observed_at,
+                queue_depth=getattr(reading, "queue_depth", None),
+            )
+        except Exception as exc:
+            self._record_error("gateway_validation_failed", exc)
+            self._validation_rejections += 1
+            return None
+
+        if validation.record is None:
+            self._validation_rejections += 1
+            return None
+
+        return validation.record
+
+    async def _run_loop(self) -> None:
+        next_deadline = time.monotonic()
+        while not self._stopping:
+            try:
+                await self.run_cycle()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._record_error("collector_cycle_error", exc)
+
+            if self._stopping:
+                break
+
+            now_mono = time.monotonic()
+            next_deadline += self._interval_seconds
+            if next_deadline <= now_mono:
+                next_deadline = now_mono
+                await asyncio.sleep(0)
+                continue
+
+            delay = next_deadline - now_mono
+            if self._stop_event is None:
+                await asyncio.sleep(delay)
+            else:
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+                    break
+                except (asyncio.TimeoutError, TimeoutError):
+                    pass
