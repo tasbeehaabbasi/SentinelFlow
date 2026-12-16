@@ -361,16 +361,25 @@ async def test_single_cycle_five_services_produces_ten_rows_in_one_submit():
     for row in service_rows:
         assert row.queue_depth is None
         assert row.cpu == 25.0
-        assert row.observed_at == service_obs
+        assert row.observed_at == cycle_now
+        assert row.observed_at.tzinfo == timezone.utc
+        assert row.metadata["service_observed_at"] == service_obs.isoformat()
 
     for row in gateway_rows:
         assert row.cpu is None
         assert row.service_id is not None
         assert row.observed_at == cycle_now
+        assert row.observed_at.tzinfo == timezone.utc
         if row.service_id == service_id_for_key("identity"):
             assert row.queue_depth == 3
         else:
             assert row.queue_depth == 0
+
+    # Canonical Option A pair key matches 1:1 across service and gateway rows.
+    service_by_pair = {(r.experiment_id, r.service_id, r.observed_at): r for r in service_rows}
+    gateway_by_pair = {(r.experiment_id, r.service_id, r.observed_at): r for r in gateway_rows}
+    assert set(service_by_pair) == set(gateway_by_pair)
+    assert len(service_by_pair) == 5
 
     stats = collector.stats()
     assert isinstance(stats, CollectorStats)
@@ -878,3 +887,52 @@ async def test_overrunning_cycle_never_overlaps():
 
     assert max_in_flight == 1
     assert collector.stats().cycles_completed >= 3
+
+
+@pytest.mark.asyncio
+async def test_stale_service_payload_aligns_observed_at_and_preserves_service_timestamp():
+    exp_id = uuid4()
+    cycle_now = _utc(20.0)
+    stale_service_obs = _utc(16.0)  # 4.0s old -> > 3.0s stale threshold
+
+    sink = FakeSink()
+    collector = _make_collector(
+        service_source=FakeServiceSource(observed_at=stale_service_obs),
+        sink=sink,
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    for svc_row in (r for r in rows if r.source == "service"):
+        assert svc_row.is_stale is True
+        assert svc_row.observed_at == cycle_now
+        assert svc_row.metadata["service_observed_at"] == stale_service_obs.isoformat()
+        assert svc_row.metadata["cycle_at"] == cycle_now.isoformat()
+
+    service_keys = {(r.experiment_id, r.service_id, r.observed_at) for r in rows if r.source == "service"}
+    gateway_keys = {(r.experiment_id, r.service_id, r.observed_at) for r in rows if r.source == "gateway"}
+    assert service_keys == gateway_keys
+    assert len(service_keys) == 5
+
+
+@pytest.mark.asyncio
+async def test_future_beyond_tolerance_service_payload_builds_paired_unavailable_row():
+    exp_id = uuid4()
+    cycle_now = _utc(20.0)
+    too_far_future = _utc(22.0)  # +2.0s > 1.0s future tolerance
+
+    sink = FakeSink()
+    collector = _make_collector(
+        service_source=FakeServiceSource(observed_at=too_far_future),
+        sink=sink,
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    svc_rows = [r for r in rows if r.source == "service"]
+    assert all(r.is_stale is True and r.observed_at == cycle_now for r in svc_rows)
+    assert all(r.metadata["unavailable_reason"] == "invalid_payload" for r in svc_rows)
+    assert all("service_observed_at" not in r.metadata for r in svc_rows)
+    assert collector.stats().validation_rejections == 5

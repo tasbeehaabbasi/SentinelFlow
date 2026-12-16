@@ -15,8 +15,19 @@ import pytest
 
 from app.common.db import DatabaseConfig, DatabasePool, sanitize_db_error
 from app.gateway.config import DEFAULT_SERVICE_PROFILES
-from app.monitoring.models import CANONICAL_SERVICE_KEYS, MetricSampleRecord, service_id_for_key
-from app.monitoring.repositories import MetricSampleRepository
+from app.monitoring.models import (
+    CANONICAL_SERVICE_KEYS,
+    ExperimentCreateInput,
+    MetricSampleRecord,
+    service_id_for_key,
+)
+from app.monitoring.repositories import (
+    ActiveExperimentConflictError,
+    ExperimentRepository,
+    InvalidExperimentTransitionError,
+    MetricSampleRepository,
+    ServiceRepository,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION_0001 = REPO_ROOT / "supabase" / "migrations" / "0001_monitoring_core_tables.sql"
@@ -407,3 +418,267 @@ async def test_live_supabase_insert_and_query_round_trip():
                     run_tag,
                 )
             await db.close()
+
+
+class _InMemoryStoreConnection:
+    """Parameterized-SQL fake connection backing ServiceRepository & ExperimentRepository tests."""
+
+    def __init__(self, *, services: List[dict[str, Any]], experiments: dict[UUID, dict[str, Any]]) -> None:
+        self.services = services
+        self.experiments = experiments
+        self.queries: List[Tuple[str, Tuple[Any, ...]]] = []
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield
+
+    async def fetch(self, sql: str, *args: Any) -> List[dict[str, Any]]:
+        self.queries.append((sql, args))
+        if "FROM public.services" in sql:
+            return sorted(self.services, key=lambda r: r["key"])
+        if "FROM public.experiments" in sql:
+            items = list(self.experiments.values())
+            # Match positional $N args in filter order.
+            arg_idx = 0
+            if "status = $" in sql:
+                st = args[arg_idx]
+                items = [e for e in items if e["status"] == st]
+                arg_idx += 1
+            if "scenario_key = $" in sql:
+                sc = args[arg_idx]
+                items = [e for e in items if e["scenario_key"] == sc]
+                arg_idx += 1
+            if "policy_mode = $" in sql:
+                pm = args[arg_idx]
+                items = [e for e in items if e["policy_mode"] == pm]
+                arg_idx += 1
+            limit = args[arg_idx]
+            offset = args[arg_idx + 1]
+            items.sort(key=lambda e: (e["created_at"], str(e["id"])), reverse=True)
+            return items[offset : offset + limit]
+        return []
+
+    async def fetchrow(self, sql: str, *args: Any) -> Optional[dict[str, Any]]:
+        self.queries.append((sql, args))
+        if "FROM public.services WHERE id = $1" in sql:
+            return next((s for s in self.services if s["id"] == args[0]), None)
+        if "FROM public.services WHERE key = $1" in sql:
+            return next((s for s in self.services if s["key"] == args[0]), None)
+        if sql.startswith("INSERT INTO public.experiments"):
+            exp_id, name, scenario, mode, status, cfg_json, traffic_json, created_at = args
+            row = {
+                "id": exp_id,
+                "name": name,
+                "scenario_key": scenario,
+                "policy_mode": mode,
+                "status": status,
+                "configuration": cfg_json,
+                "traffic_config": traffic_json,
+                "runner_id": None,
+                "started_at": None,
+                "ended_at": None,
+                "created_at": created_at,
+                "summary": None,
+                "failure_reason": None,
+            }
+            self.experiments[exp_id] = row
+            return row
+        if "FROM public.experiments WHERE id = $1" in sql:
+            return self.experiments.get(args[0])
+        if "WHERE status = ANY($1::text[]) AND id <> $2" in sql:
+            active_statuses, excluded_id = args
+            for exp in self.experiments.values():
+                if exp["id"] != excluded_id and exp["status"] in active_statuses:
+                    return {"id": exp["id"]}
+            return None
+        if "WHERE status = ANY($1::text[])" in sql:
+            active_statuses = args[0]
+            matches = [e for e in self.experiments.values() if e["status"] in active_statuses]
+            matches.sort(key=lambda e: (e["created_at"], str(e["id"])), reverse=True)
+            return matches[0] if matches else None
+        if sql.startswith("UPDATE public.experiments SET status = $2, runner_id = $3"):
+            exp_id, status, runner_id, started_at, ended_at, summary_json, failure_reason = args
+            row = self.experiments[exp_id]
+            row.update(
+                {
+                    "status": status,
+                    "runner_id": runner_id,
+                    "started_at": started_at,
+                    "ended_at": ended_at,
+                    "summary": summary_json,
+                    "failure_reason": failure_reason,
+                }
+            )
+            return row
+        if sql.startswith("UPDATE public.experiments SET status = $2, summary = $3"):
+            exp_id, status, summary_json = args
+            row = self.experiments[exp_id]
+            row.update({"status": status, "summary": summary_json})
+            return row
+        return None
+
+
+class _InMemoryStorePool:
+    def __init__(self, conn: _InMemoryStoreConnection) -> None:
+        self.conn = conn
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self.conn
+
+
+def _canonical_service_rows() -> List[dict[str, Any]]:
+    now = _utc(0)
+    rows: List[dict[str, Any]] = []
+    for key, (name, prio, rps, port) in DEFAULT_SERVICE_PROFILES.items():
+        rows.append(
+            {
+                "id": service_id_for_key(key),
+                "key": key,
+                "name": name,
+                "base_url": f"http://127.0.0.1:{port}",
+                "health_endpoint": "/health",
+                "metrics_endpoint": "/metrics",
+                "priority": prio,
+                "configured_rps_limit": Decimal(str(rps)),
+                "enabled": True,
+                "profile_description": f"{name} desc",
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_service_repository_reads_five_services_and_enforces_uuid_parity():
+    conn = _InMemoryStoreConnection(services=_canonical_service_rows(), experiments={})
+    repo = ServiceRepository(_InMemoryStorePool(conn))
+
+    services = await repo.list_all()
+    assert len(services) == 5
+    assert {s.key for s in services} == set(CANONICAL_SERVICE_KEYS)
+    for svc in services:
+        assert svc.id == service_id_for_key(svc.key)
+
+    by_id = await repo.get_by_id(service_id_for_key("query"))
+    assert by_id is not None and by_id.key == "query" and by_id.configured_rps_limit == 100.0
+    by_key = await repo.get_by_key("worker")
+    assert by_key is not None and by_key.id == service_id_for_key("worker")
+
+    assert await repo.get_by_id(uuid4()) is None
+    assert await repo.get_by_key("missing") is None
+    with pytest.raises(ValueError):
+        await repo.get_by_key("  ")
+
+    # Tampered UUID for canonical key must fail parity check.
+    conn.services[0]["id"] = uuid4()
+    with pytest.raises(ValueError, match="UUID mismatch"):
+        await repo.list_all()
+
+
+@pytest.mark.asyncio
+async def test_experiment_repository_creation_transitions_conflict_and_incomplete_evidence():
+    conn = _InMemoryStoreConnection(services=_canonical_service_rows(), experiments={})
+    repo = ExperimentRepository(_InMemoryStorePool(conn))
+
+    payload = ExperimentCreateInput.model_validate(
+        {
+            "name": "Burst Run 1",
+            "scenarioKey": "burst",
+            "policyMode": "adaptive",
+            "trafficConfig": {"users": 15, "spawnRate": 3, "durationSeconds": 60},
+            "configuration": {"notes": "baseline check"},
+        }
+    )
+    exp1 = await repo.create(payload)
+    assert exp1.status == "queued"
+    assert exp1.traffic_config["users"] == 15
+    assert await repo.get_by_id(exp1.id) == exp1
+
+    # Parameterized SQL check.
+    insert_sql, insert_args = conn.queries[-2]
+    assert "$1" in insert_sql and "$8" in insert_sql
+    assert insert_args[1] == "Burst Run 1"
+
+    # Legal transitions: queued -> starting -> running -> completed.
+    exp1 = await repo.transition_status(exp1.id, "starting")
+    assert exp1.status == "starting"
+    assert (await repo.get_active()) is not None
+
+    # Second experiment cannot enter starting while exp1 is active.
+    exp2 = await repo.create(payload)
+    with pytest.raises(ActiveExperimentConflictError):
+        await repo.transition_status(exp2.id, "starting")
+
+    exp1 = await repo.transition_status(exp1.id, "running", runner_id="pid-123")
+    assert exp1.status == "running" and exp1.started_at is not None
+
+    # Completing with dropped samples forces status -> incomplete and records summary.
+    exp1 = await repo.transition_status(
+        exp1.id,
+        "completed",
+        evidence_incomplete=True,
+        dropped_count=4,
+        rejected_count=1,
+        last_error="OSError: db timeout",
+    )
+    assert exp1.status == "incomplete"
+    assert exp1.ended_at is not None
+    assert exp1.summary is not None
+    assert exp1.summary["evidenceIncomplete"] is True
+    assert exp1.summary["droppedCount"] == 4
+    assert exp1.summary["rejectedCount"] == 1
+
+    # Terminal states cannot transition back to active.
+    with pytest.raises(InvalidExperimentTransitionError):
+        await repo.transition_status(exp1.id, "running")
+
+    # Bounded listing & filters.
+    listed = await repo.list_experiments(status="incomplete", scenario_key="burst", limit=10)
+    assert [e.id for e in listed] == [exp1.id]
+    with pytest.raises(ValueError):
+        await repo.list_experiments(limit=501)
+    with pytest.raises(ValueError):
+        await repo.list_experiments(offset=-1)
+
+
+def test_experiment_create_input_rejects_invalid_and_secret_inputs():
+    from pydantic import ValidationError
+
+    bad_payloads = [
+        {
+            "name": " ",
+            "scenarioKey": "burst",
+            "policyMode": "fixed",
+            "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 60},
+        },
+        {
+            "name": "Bad scenario",
+            "scenarioKey": "unknown_scenario",
+            "policyMode": "fixed",
+            "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 60},
+        },
+        {
+            "name": "Bad policy",
+            "scenarioKey": "normal",
+            "policyMode": "manual",
+            "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 60},
+        },
+        {
+            "name": "Bad traffic",
+            "scenarioKey": "normal",
+            "policyMode": "fixed",
+            "trafficConfig": {"users": 0, "spawnRate": 1, "durationSeconds": 60},
+        },
+        {
+            "name": "Secret config key",
+            "scenarioKey": "normal",
+            "policyMode": "fixed",
+            "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 60},
+            "configuration": {"password": "nope"},
+        },
+    ]
+    for bad in bad_payloads:
+        with pytest.raises(ValidationError):
+            ExperimentCreateInput.model_validate(bad)

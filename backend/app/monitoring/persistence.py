@@ -322,3 +322,62 @@ class BufferedMetricPersistenceSink:
             await asyncio.wait_for(self._wakeup_event.wait(), timeout=max(0.0, timeout))
         except (asyncio.TimeoutError, TimeoutError):
             return
+
+
+class UnavailablePersistenceSink:
+    """Fallback MetricPersistenceSink when database persistence is unconfigured/unavailable.
+
+    Never drops active-experiment samples silently: any sample submitted with an
+    active experiment_id increments `dropped_count` and sets `evidence_incomplete=True`.
+    """
+
+    def __init__(self, reason: str = "Persistence unavailable: DATABASE_URL is not configured") -> None:
+        self._reason = reason
+        self._dropped_count = 0
+        self._rejected_count = 0
+        self._evidence_incomplete = False
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    def submit(self, samples: Sequence[MetricSampleRecord]) -> None:
+        try:
+            items = list(samples)
+        except Exception as exc:
+            self._rejected_count += 1
+            self._evidence_incomplete = True
+            self._reason = sanitize_db_error(exc)
+            return
+
+        for sample in items:
+            try:
+                validated = (
+                    MetricSampleRecord.model_validate(sample.model_dump())
+                    if isinstance(sample, MetricSampleRecord)
+                    else MetricSampleRecord.model_validate(sample)
+                )
+            except Exception:
+                self._rejected_count += 1
+                self._evidence_incomplete = True
+                continue
+
+            if validated.experiment_id is None:
+                continue
+
+            self._dropped_count += 1
+            self._evidence_incomplete = True
+
+    def status(self) -> PersistenceStatus:
+        return PersistenceStatus(
+            db_connected=False,
+            buffer_size=0,
+            buffer_capacity=0,
+            dropped_count=self._dropped_count,
+            rejected_count=self._rejected_count,
+            evidence_incomplete=self._evidence_incomplete,
+            last_error=self._reason,
+            last_flush_at=None,
+        )

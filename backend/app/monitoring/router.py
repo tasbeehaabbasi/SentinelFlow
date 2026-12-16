@@ -1,0 +1,518 @@
+"""REST API routes for monitoring metrics and experiment management (M4).
+
+Implements the unambiguously supported `BACKEND_SCHEMA.md` §4.2 and §4.3
+endpoints without inventing Locust runner start/stop behavior.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from app.monitoring.models import (
+    VALID_EXPERIMENT_STATUSES,
+    VALID_POLICY_MODES,
+    VALID_SCENARIO_KEYS,
+    ExperimentCreateInput,
+    ExperimentRecord,
+    MetricSampleRecord,
+    PersistenceStatus,
+)
+from app.monitoring.persistence import UnavailablePersistenceSink
+from app.monitoring.repositories import (
+    DEFAULT_EXPERIMENTS_LIMIT,
+    DEFAULT_LIST_LIMIT,
+    MAX_EXPERIMENTS_LIMIT,
+    MAX_LIST_LIMIT,
+    VALID_METRIC_SOURCES,
+)
+
+
+class MonitoringApiError(Exception):
+    """Domain error mapped to the `BACKEND_SCHEMA.md` §5.5 error envelope."""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = dict(details) if details else {}
+
+
+def _format_utc_z(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _parse_uuid(raw: str, field_name: str) -> UUID:
+    try:
+        return UUID(raw.strip())
+    except (ValueError, AttributeError) as exc:
+        raise MonitoringApiError(
+            400,
+            "VALIDATION_ERROR",
+            f"Invalid UUID for {field_name}.",
+            details={"field": field_name},
+        ) from exc
+
+
+def _parse_utc_iso_param(raw: Optional[str], field_name: str) -> Optional[datetime]:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        raise MonitoringApiError(
+            400,
+            "VALIDATION_ERROR",
+            f"{field_name} must be a non-empty UTC ISO-8601 timestamp.",
+            details={"field": field_name},
+        )
+    normalized = cleaned[:-1] + "+00:00" if cleaned.endswith(("Z", "z")) else cleaned
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise MonitoringApiError(
+            400,
+            "VALIDATION_ERROR",
+            f"{field_name} is not a valid ISO-8601 timestamp.",
+            details={"field": field_name},
+        ) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise MonitoringApiError(
+            400,
+            "VALIDATION_ERROR",
+            f"{field_name} must include a timezone offset or trailing Z.",
+            details={"field": field_name},
+        )
+    return parsed.astimezone(timezone.utc)
+
+
+def _parse_time_range(
+    from_raw: Optional[str], to_raw: Optional[str]
+) -> tuple[Optional[datetime], Optional[datetime]]:
+    from_dt = _parse_utc_iso_param(from_raw, "from")
+    to_dt = _parse_utc_iso_param(to_raw, "to")
+    if from_dt is not None and to_dt is not None and from_dt > to_dt:
+        raise MonitoringApiError(
+            400,
+            "VALIDATION_ERROR",
+            "'from' timestamp must be <= 'to' timestamp.",
+            details={"field": "from"},
+        )
+    return from_dt, to_dt
+
+
+def _parse_limit(raw: Optional[int], *, default: int, max_limit: int) -> int:
+    if raw is None:
+        return default
+    if raw < 1 or raw > max_limit:
+        raise MonitoringApiError(
+            400,
+            "VALIDATION_ERROR",
+            f"limit must be between 1 and {max_limit}.",
+            details={"field": "limit"},
+        )
+    return raw
+
+
+def _serialize_sample(sample: MetricSampleRecord) -> Dict[str, Any]:
+    return {
+        "experimentId": str(sample.experiment_id) if sample.experiment_id else None,
+        "serviceId": str(sample.service_id) if sample.service_id else None,
+        "source": sample.source,
+        "observedAt": _format_utc_z(sample.observed_at),
+        "windowStart": _format_utc_z(sample.window_start),
+        "windowEnd": _format_utc_z(sample.window_end),
+        "cpu": sample.cpu,
+        "latencyMs": sample.latency_ms,
+        "rps": sample.rps,
+        "errorRate": sample.error_rate,
+        "queueDepth": sample.queue_depth,
+        "sampleCount": sample.sample_count,
+        "isStale": sample.is_stale,
+        "metadata": sample.metadata,
+    }
+
+
+def _serialize_experiment(exp: ExperimentRecord) -> Dict[str, Any]:
+    return {
+        "id": str(exp.id),
+        "name": exp.name,
+        "scenarioKey": exp.scenario_key,
+        "policyMode": exp.policy_mode,
+        "status": exp.status,
+        "configuration": exp.configuration,
+        "trafficConfig": exp.traffic_config,
+        "runnerId": exp.runner_id,
+        "startedAt": _format_utc_z(exp.started_at),
+        "endedAt": _format_utc_z(exp.ended_at),
+        "createdAt": _format_utc_z(exp.created_at),
+        "summary": exp.summary,
+        "failureReason": exp.failure_reason,
+    }
+
+
+def _require_repo(request: Request, attr_name: str, label: str) -> Any:
+    repo = getattr(request.app.state, attr_name, None)
+    if repo is None:
+        raise MonitoringApiError(
+            503,
+            "PERSISTENCE_UNAVAILABLE",
+            f"{label} is unavailable because database persistence is not configured.",
+        )
+    return repo
+
+
+def _sink_status(request: Request) -> Optional[PersistenceStatus]:
+    sink = getattr(request.app.state, "persistence_sink", None)
+    if sink is None:
+        return None
+    return sink.status()
+
+
+def _build_samples_completeness(
+    samples: List[MetricSampleRecord],
+    sink_status: Optional[PersistenceStatus],
+    *,
+    sink_unavailable: bool,
+) -> Dict[str, Any]:
+    stale_count = sum(1 for s in samples if s.is_stale)
+    dropped = sink_status.dropped_count if sink_status is not None else 0
+    rejected = sink_status.rejected_count if sink_status is not None else 0
+    evidence_incomplete = (
+        sink_unavailable
+        or (sink_status is not None and sink_status.evidence_incomplete)
+        or dropped > 0
+        or rejected > 0
+    )
+    return {
+        "evidenceComplete": not evidence_incomplete,
+        "sampleCount": len(samples),
+        "staleSampleCount": stale_count,
+        "droppedCount": dropped,
+        "rejectedCount": rejected,
+    }
+
+
+def create_monitoring_router() -> APIRouter:
+    """Create the `/api/v1` router for monitoring metrics and experiments."""
+    router = APIRouter(prefix="/api/v1", tags=["monitoring"])
+
+    @router.get("/experiments")
+    async def list_experiments(
+        request: Request,
+        status: Optional[str] = Query(default=None),
+        scenarioKey: Optional[str] = Query(default=None),
+        policyMode: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+        offset: int = Query(default=0),
+    ) -> JSONResponse:
+        repo = _require_repo(request, "experiment_repository", "Experiment repository")
+        checked_limit = _parse_limit(
+            limit, default=DEFAULT_EXPERIMENTS_LIMIT, max_limit=MAX_EXPERIMENTS_LIMIT
+        )
+        if offset < 0:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "offset must be >= 0.", details={"field": "offset"}
+            )
+        if status is not None and status not in VALID_EXPERIMENT_STATUSES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid experiment status.", details={"field": "status"}
+            )
+        if scenarioKey is not None and scenarioKey not in VALID_SCENARIO_KEYS:
+            raise MonitoringApiError(
+                400,
+                "VALIDATION_ERROR",
+                "Invalid scenarioKey.",
+                details={"field": "scenarioKey"},
+            )
+        if policyMode is not None and policyMode not in VALID_POLICY_MODES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid policyMode.", details={"field": "policyMode"}
+            )
+
+        rows = await repo.list_experiments(
+            status=status,
+            scenario_key=scenarioKey,
+            policy_mode=policyMode,
+            limit=checked_limit,
+            offset=offset,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experiments": [_serialize_experiment(r) for r in rows],
+                "count": len(rows),
+                "limit": checked_limit,
+                "offset": offset,
+            },
+        )
+
+    @router.post("/experiments")
+    async def create_experiment(
+        request: Request,
+        payload: Dict[str, Any] = Body(...),
+    ) -> JSONResponse:
+        repo = _require_repo(request, "experiment_repository", "Experiment repository")
+        try:
+            validated = ExperimentCreateInput.model_validate(payload)
+        except ValidationError as exc:
+            first_msg = exc.errors()[0].get("msg", "Invalid experiment payload.")
+            raise MonitoringApiError(
+                400,
+                "VALIDATION_ERROR",
+                str(first_msg),
+                details={"errors": len(exc.errors())},
+            ) from exc
+
+        created = await repo.create(validated)
+        return JSONResponse(status_code=201, content=_serialize_experiment(created))
+
+    @router.get("/experiments/{experimentId}")
+    async def get_experiment(request: Request, experimentId: str) -> JSONResponse:
+        repo = _require_repo(request, "experiment_repository", "Experiment repository")
+        exp_id = _parse_uuid(experimentId, "experimentId")
+        record = await repo.get_by_id(exp_id)
+        if record is None:
+            raise MonitoringApiError(
+                404, "EXPERIMENT_NOT_FOUND", "Experiment not found.", details={"experimentId": str(exp_id)}
+            )
+        return JSONResponse(status_code=200, content=_serialize_experiment(record))
+
+    @router.get("/experiments/{experimentId}/results")
+    async def get_experiment_results(request: Request, experimentId: str) -> JSONResponse:
+        exp_repo = _require_repo(request, "experiment_repository", "Experiment repository")
+        metric_repo = _require_repo(request, "metric_repository", "Metric repository")
+        exp_id = _parse_uuid(experimentId, "experimentId")
+
+        exp = await exp_repo.get_by_id(exp_id)
+        if exp is None:
+            raise MonitoringApiError(
+                404, "EXPERIMENT_NOT_FOUND", "Experiment not found.", details={"experimentId": str(exp_id)}
+            )
+
+        metric_summary = await metric_repo.summarize_by_experiment(exp_id)
+        summary_dict = exp.summary or {}
+        sink = getattr(request.app.state, "persistence_sink", None)
+        sink_status = sink.status() if sink is not None else None
+        collector = getattr(request.app.state, "monitoring_collector", None)
+        is_active_collector = (
+            collector is not None and collector.active_experiment_id == exp_id
+        )
+
+        dropped_count = int(summary_dict.get("droppedCount", 0) or 0)
+        rejected_count = int(summary_dict.get("rejectedCount", 0) or 0)
+        last_persistence_error = summary_dict.get("lastError")
+        if is_active_collector and sink_status is not None:
+            dropped_count = max(dropped_count, sink_status.dropped_count)
+            rejected_count = max(rejected_count, sink_status.rejected_count)
+            if sink_status.last_error is not None:
+                last_persistence_error = sink_status.last_error
+
+        total_samples = int(metric_summary["total_samples"])
+        stale_samples = int(metric_summary["stale_samples"])
+        warnings: List[str] = []
+        if exp.status == "incomplete" or bool(summary_dict.get("evidenceIncomplete")):
+            warnings.append("Experiment evidence marked incomplete.")
+        if is_active_collector and sink_status is not None and sink_status.evidence_incomplete:
+            warnings.append("Active persistence sink reported incomplete evidence.")
+        if dropped_count > 0:
+            warnings.append(f"{dropped_count} metric samples were dropped.")
+        if rejected_count > 0:
+            warnings.append(f"{rejected_count} metric samples were rejected.")
+        if total_samples == 0:
+            warnings.append("No metric samples recorded for this experiment.")
+        if stale_samples > 0:
+            warnings.append(f"{stale_samples} recorded samples are marked stale.")
+        if exp.status != "completed":
+            warnings.append(f"Experiment status is '{exp.status}', not 'completed'.")
+
+        evidence_complete = (
+            exp.status == "completed"
+            and not bool(summary_dict.get("evidenceIncomplete"))
+            and not (is_active_collector and sink_status is not None and sink_status.evidence_incomplete)
+            and dropped_count == 0
+            and rejected_count == 0
+            and total_samples > 0
+        )
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experiment": _serialize_experiment(exp),
+                "summary": exp.summary,
+                "metricSummary": {
+                    "totalSamples": total_samples,
+                    "staleSampleCount": stale_samples,
+                    "firstObservedAt": _format_utc_z(metric_summary["first_observed_at"]),
+                    "lastObservedAt": _format_utc_z(metric_summary["last_observed_at"]),
+                },
+                "completeness": {
+                    "evidenceComplete": evidence_complete,
+                    "droppedCount": dropped_count,
+                    "rejectedCount": rejected_count,
+                    "staleSampleCount": stale_samples,
+                    "lastPersistenceError": last_persistence_error,
+                    "warnings": warnings,
+                },
+            },
+        )
+
+    @router.get("/metrics/latest")
+    async def get_latest_metrics(
+        request: Request,
+        experimentId: Optional[str] = Query(default=None),
+        source: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+    ) -> JSONResponse:
+        metric_repo = _require_repo(request, "metric_repository", "Metric repository")
+        checked_limit = _parse_limit(limit, default=DEFAULT_LIST_LIMIT, max_limit=MAX_LIST_LIMIT)
+        exp_id = _parse_uuid(experimentId, "experimentId") if experimentId is not None else None
+        if source is not None and source not in VALID_METRIC_SOURCES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid metric source.", details={"field": "source"}
+            )
+
+        samples = await metric_repo.list_latest(
+            experiment_id=exp_id, source=source, limit=checked_limit
+        )
+        sink = getattr(request.app.state, "persistence_sink", None)
+        completeness = _build_samples_completeness(
+            samples,
+            _sink_status(request),
+            sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experimentId": str(exp_id) if exp_id else None,
+                "limit": checked_limit,
+                "count": len(samples),
+                "samples": [_serialize_sample(s) for s in samples],
+                "completeness": completeness,
+            },
+        )
+
+    @router.get("/services/{serviceId}/metrics")
+    async def get_service_metrics(
+        request: Request,
+        serviceId: str,
+        from_: Optional[str] = Query(default=None, alias="from"),
+        to: Optional[str] = Query(default=None),
+        source: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+    ) -> JSONResponse:
+        service_repo = _require_repo(request, "service_repository", "Service repository")
+        metric_repo = _require_repo(request, "metric_repository", "Metric repository")
+        svc_id = _parse_uuid(serviceId, "serviceId")
+        from_dt, to_dt = _parse_time_range(from_, to)
+        checked_limit = _parse_limit(limit, default=DEFAULT_LIST_LIMIT, max_limit=MAX_LIST_LIMIT)
+        if source is not None and source not in VALID_METRIC_SOURCES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid metric source.", details={"field": "source"}
+            )
+
+        service = await service_repo.get_by_id(svc_id)
+        if service is None:
+            raise MonitoringApiError(
+                404, "SERVICE_NOT_FOUND", "Service not found.", details={"serviceId": str(svc_id)}
+            )
+
+        samples = await metric_repo.list_by_service(
+            svc_id,
+            from_=from_dt,
+            to=to_dt,
+            limit=checked_limit,
+            source=source,
+        )
+        sink = getattr(request.app.state, "persistence_sink", None)
+        completeness = _build_samples_completeness(
+            samples,
+            _sink_status(request),
+            sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
+        )
+        completeness["truncated"] = len(samples) == checked_limit
+        return JSONResponse(
+            status_code=200,
+            content={
+                "serviceId": str(svc_id),
+                "serviceKey": service.key,
+                "from": _format_utc_z(from_dt),
+                "to": _format_utc_z(to_dt),
+                "limit": checked_limit,
+                "count": len(samples),
+                "samples": [_serialize_sample(s) for s in samples],
+                "completeness": completeness,
+            },
+        )
+
+    @router.get("/experiments/{experimentId}/metrics")
+    async def get_experiment_metrics(
+        request: Request,
+        experimentId: str,
+        from_: Optional[str] = Query(default=None, alias="from"),
+        to: Optional[str] = Query(default=None),
+        serviceId: Optional[str] = Query(default=None),
+        source: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+    ) -> JSONResponse:
+        exp_repo = _require_repo(request, "experiment_repository", "Experiment repository")
+        metric_repo = _require_repo(request, "metric_repository", "Metric repository")
+        exp_id = _parse_uuid(experimentId, "experimentId")
+        svc_id = _parse_uuid(serviceId, "serviceId") if serviceId is not None else None
+        from_dt, to_dt = _parse_time_range(from_, to)
+        checked_limit = _parse_limit(limit, default=DEFAULT_LIST_LIMIT, max_limit=MAX_LIST_LIMIT)
+        if source is not None and source not in VALID_METRIC_SOURCES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid metric source.", details={"field": "source"}
+            )
+
+        exp = await exp_repo.get_by_id(exp_id)
+        if exp is None:
+            raise MonitoringApiError(
+                404, "EXPERIMENT_NOT_FOUND", "Experiment not found.", details={"experimentId": str(exp_id)}
+            )
+
+        samples = await metric_repo.list_by_experiment(
+            exp_id,
+            from_=from_dt,
+            to=to_dt,
+            limit=checked_limit,
+            service_id=svc_id,
+            source=source,
+        )
+        sink = getattr(request.app.state, "persistence_sink", None)
+        completeness = _build_samples_completeness(
+            samples,
+            _sink_status(request),
+            sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
+        )
+        exp_summary = exp.summary or {}
+        if exp.status == "incomplete" or bool(exp_summary.get("evidenceIncomplete")):
+            completeness["evidenceComplete"] = False
+        completeness["truncated"] = len(samples) == checked_limit
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experimentId": str(exp_id),
+                "from": _format_utc_z(from_dt),
+                "to": _format_utc_z(to_dt),
+                "limit": checked_limit,
+                "count": len(samples),
+                "samples": [_serialize_sample(s) for s in samples],
+                "completeness": completeness,
+            },
+        )
+
+    return router

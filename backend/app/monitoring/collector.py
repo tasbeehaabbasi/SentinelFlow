@@ -155,6 +155,11 @@ class MonitoringCollector:
             and not self._stopping
         )
 
+    @property
+    def active_experiment_id(self) -> Optional[UUID]:
+        """Return the active experiment UUID when running, otherwise None."""
+        return self._experiment_id
+
     def stats(self) -> CollectorStats:
         """Return a snapshot of collector counters and sanitized error status."""
         return CollectorStats(
@@ -320,7 +325,16 @@ class MonitoringCollector:
                 )
 
             if validation.record is not None:
-                return validation.record
+                updated_metadata = {
+                    **validation.record.metadata,
+                    "service_observed_at": validation.record.observed_at.isoformat(),
+                }
+                return validation.record.model_copy(
+                    update={
+                        "observed_at": now_utc,
+                        "metadata": updated_metadata,
+                    }
+                )
 
             self._validation_rejections += 1
             return build_unavailable_service_record(

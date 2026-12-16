@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
-from typing import Any, Dict, Literal, Optional, Protocol, Sequence, Tuple, runtime_checkable
+from typing import Any, Dict, FrozenSet, Literal, Mapping, Optional, Protocol, Sequence, Tuple, runtime_checkable
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CANONICAL_SERVICE_KEYS: Tuple[str, ...] = (
     "identity",
@@ -19,6 +19,61 @@ CANONICAL_SERVICE_KEYS: Tuple[str, ...] = (
     "query",
     "worker",
     "heavy_compute",
+)
+
+VALID_PRIORITIES: FrozenSet[str] = frozenset({"critical", "normal", "background"})
+VALID_SCENARIO_KEYS: Tuple[str, ...] = (
+    "normal",
+    "ramp_up",
+    "burst",
+    "sustained_load",
+    "degraded_service",
+    "recovery",
+)
+VALID_POLICY_MODES: Tuple[str, ...] = ("fixed", "adaptive")
+VALID_EXPERIMENT_STATUSES: Tuple[str, ...] = (
+    "queued",
+    "starting",
+    "running",
+    "stopping",
+    "completed",
+    "failed",
+    "cancelled",
+    "incomplete",
+)
+ACTIVE_EXPERIMENT_STATUSES: FrozenSet[str] = frozenset({"starting", "running", "stopping"})
+TERMINAL_EXPERIMENT_STATUSES: FrozenSet[str] = frozenset(
+    {"completed", "failed", "cancelled", "incomplete"}
+)
+VALID_EXPERIMENT_TRANSITIONS: Dict[str, FrozenSet[str]] = {
+    "queued": frozenset({"starting"}),
+    "starting": frozenset({"running", "failed", "cancelled", "incomplete"}),
+    "running": frozenset({"stopping", "completed", "failed", "cancelled", "incomplete"}),
+    "stopping": frozenset({"completed", "failed", "cancelled", "incomplete"}),
+    "completed": frozenset(),
+    "failed": frozenset(),
+    "cancelled": frozenset(),
+    "incomplete": frozenset(),
+}
+
+MAX_EXPERIMENT_NAME_LENGTH = 200
+MAX_TRAFFIC_USERS = 1000
+MAX_TRAFFIC_SPAWN_RATE = 500.0
+MAX_TRAFFIC_DURATION_SECONDS = 3600
+MAX_CONFIG_KEYS = 20
+_FORBIDDEN_CONFIG_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "database_url",
+        "service_role_key",
+        "anon_key",
+    }
 )
 
 
@@ -186,3 +241,198 @@ class MetricPersistenceSink(Protocol):
     def submit(self, samples: Sequence[MetricSampleRecord]) -> None: ...
 
     def status(self) -> PersistenceStatus: ...
+
+
+class PersistedService(BaseModel):
+    """Service row mapped from `public.services` (`BACKEND_SCHEMA.md` §3.1)."""
+
+    id: UUID
+    key: str
+    name: str
+    base_url: str
+    health_endpoint: str = "/health"
+    metrics_endpoint: str = "/metrics"
+    priority: Literal["critical", "normal", "background"]
+    configured_rps_limit: float
+    enabled: bool = True
+    profile_description: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("created_at", "updated_at", mode="after")
+    @classmethod
+    def _validate_service_timestamps(cls, value: datetime) -> datetime:
+        checked = _ensure_utc_datetime(value, "timestamp")
+        assert checked is not None
+        return checked
+
+    @field_validator("configured_rps_limit", mode="before")
+    @classmethod
+    def _precheck_rps_limit(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value, "configured_rps_limit")
+
+    @field_validator("configured_rps_limit", mode="after")
+    @classmethod
+    def _validate_rps_limit(cls, value: float) -> float:
+        if value <= 0.0:
+            raise ValueError("configured_rps_limit must be > 0")
+        return value
+
+
+class ExperimentTrafficConfig(BaseModel):
+    """Validated Locust traffic settings for an experiment (`BACKEND_SCHEMA.md` §3.2, §4.3)."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    users: int
+    spawn_rate: float = Field(alias="spawnRate")
+    duration_seconds: int = Field(alias="durationSeconds")
+    target_service: Optional[
+        Literal["identity", "core_api", "query", "worker", "heavy_compute"]
+    ] = Field(default=None, alias="targetService")
+    degrade_after_seconds: Optional[float] = Field(default=None, alias="degradeAfterSeconds")
+    degrade_duration_seconds: Optional[float] = Field(
+        default=None, alias="degradeDurationSeconds"
+    )
+
+    @field_validator("users", "duration_seconds", mode="before")
+    @classmethod
+    def _precheck_traffic_ints(cls, value: Any, info: Any) -> Any:
+        return _reject_bool_for_int(value, info.field_name)
+
+    @field_validator("users", mode="after")
+    @classmethod
+    def _validate_users(cls, value: int) -> int:
+        if not (1 <= value <= MAX_TRAFFIC_USERS):
+            raise ValueError(f"users must be between 1 and {MAX_TRAFFIC_USERS}")
+        return value
+
+    @field_validator("duration_seconds", mode="after")
+    @classmethod
+    def _validate_duration(cls, value: int) -> int:
+        if not (1 <= value <= MAX_TRAFFIC_DURATION_SECONDS):
+            raise ValueError(
+                f"durationSeconds must be between 1 and {MAX_TRAFFIC_DURATION_SECONDS}"
+            )
+        return value
+
+    @field_validator(
+        "spawn_rate", "degrade_after_seconds", "degrade_duration_seconds", mode="before"
+    )
+    @classmethod
+    def _precheck_traffic_floats(cls, value: Any, info: Any) -> Any:
+        return _reject_bool_and_non_finite(value, info.field_name)
+
+    @field_validator("spawn_rate", mode="after")
+    @classmethod
+    def _validate_spawn_rate(cls, value: float) -> float:
+        if value <= 0.0 or value > MAX_TRAFFIC_SPAWN_RATE:
+            raise ValueError(f"spawnRate must be > 0 and <= {MAX_TRAFFIC_SPAWN_RATE}")
+        return value
+
+    @field_validator("degrade_after_seconds", mode="after")
+    @classmethod
+    def _validate_degrade_after(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and value < 0.0:
+            raise ValueError("degradeAfterSeconds must be >= 0")
+        return value
+
+    @field_validator("degrade_duration_seconds", mode="after")
+    @classmethod
+    def _validate_degrade_duration(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and value <= 0.0:
+            raise ValueError("degradeDurationSeconds must be > 0")
+        return value
+
+
+class ExperimentCreateInput(BaseModel):
+    """Validated experiment creation payload (`BACKEND_SCHEMA.md` §4.3)."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    name: str
+    scenario_key: Literal[
+        "normal",
+        "ramp_up",
+        "burst",
+        "sustained_load",
+        "degraded_service",
+        "recovery",
+    ] = Field(alias="scenarioKey")
+    policy_mode: Literal["fixed", "adaptive"] = Field(alias="policyMode")
+    traffic_config: ExperimentTrafficConfig = Field(alias="trafficConfig")
+    configuration: Dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("name", mode="after")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("name must be non-empty")
+        if len(stripped) > MAX_EXPERIMENT_NAME_LENGTH:
+            raise ValueError(f"name must be <= {MAX_EXPERIMENT_NAME_LENGTH} characters")
+        return stripped
+
+    @field_validator("configuration", mode="after")
+    @classmethod
+    def _validate_configuration(cls, value: Dict[str, Any]) -> Dict[str, Any]:
+        if len(value) > MAX_CONFIG_KEYS:
+            raise ValueError(f"configuration must contain at most {MAX_CONFIG_KEYS} keys")
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("configuration keys must be non-empty strings")
+            if key.strip().lower() in _FORBIDDEN_CONFIG_KEYS:
+                raise ValueError(f"configuration key {key!r} is not permitted")
+            if isinstance(item, Mapping):
+                raise ValueError("configuration values must not contain nested objects")
+            if isinstance(item, str) and len(item) > 500:
+                raise ValueError("configuration string values must be <= 500 characters")
+        return dict(value)
+
+
+class ExperimentRecord(BaseModel):
+    """Experiment row mapped from `public.experiments` (`BACKEND_SCHEMA.md` §3.2)."""
+
+    id: UUID
+    name: str
+    scenario_key: Literal[
+        "normal",
+        "ramp_up",
+        "burst",
+        "sustained_load",
+        "degraded_service",
+        "recovery",
+    ]
+    policy_mode: Literal["fixed", "adaptive"]
+    status: Literal[
+        "queued",
+        "starting",
+        "running",
+        "stopping",
+        "completed",
+        "failed",
+        "cancelled",
+        "incomplete",
+    ]
+    configuration: Dict[str, Any] = Field(default_factory=dict)
+    traffic_config: Dict[str, Any]
+    runner_id: Optional[str] = None
+    started_at: Optional[datetime] = None
+    ended_at: Optional[datetime] = None
+    created_at: datetime
+    summary: Optional[Dict[str, Any]] = None
+    failure_reason: Optional[str] = None
+
+    @field_validator("created_at", mode="after")
+    @classmethod
+    def _validate_created_at(cls, value: datetime) -> datetime:
+        checked = _ensure_utc_datetime(value, "created_at")
+        assert checked is not None
+        return checked
+
+    @field_validator("started_at", "ended_at", mode="after")
+    @classmethod
+    def _validate_optional_timestamps(
+        cls, value: Optional[datetime], info: Any
+    ) -> Optional[datetime]:
+        return _ensure_utc_datetime(value, info.field_name)
