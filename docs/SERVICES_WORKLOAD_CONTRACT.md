@@ -1,7 +1,7 @@
 # SentinelFlow Simulated Microservices: Workload Contract
 
-**Version:** 1.0 (Approved)
-**Status:** **APPROVED — canonical five-service workload, diagnostic, response, degradation, and saturation contract.**
+**Version:** 1.0
+**Status:** Canonical five-service workload, diagnostic, response, degradation, and saturation contract. The five service-specific workload paths are approved by `docs/decisions/2026-12-17-gateway-workload-contract.md`. Gateway use of `X-Request-ID` for correlation and downstream propagation is separately approved in that record; this does not approve every other service behavior or downstream echo detail described here.
 **Related contracts:** `GATEWAY_ROUTE_CONTRACT.md` (Gateway data-plane routing and error envelope), `BACKEND_SCHEMA.md` (control-plane API, database schema, and error envelope).
 
 Generic academic simulation. There is no real authentication, billing, payments, or other business domain. Operation and route names are simulated workload labels only, not real business APIs.
@@ -207,7 +207,7 @@ Common boolean/schedule defaults across all profiles: `HOST = "127.0.0.1"`, `ENA
 
 ## 9. Gateway Compatibility
 
-`profiles.export_registry_records()` returns records matching the Gateway `ServiceRecord` fields (`key`, `name`, `base_url`, `priority`, `configured_rps_limit`, `enabled`, `health_endpoint`, `metrics_endpoint`) without importing `app.gateway`. The Gateway's default downstream timeout is `3.0` s (`GATEWAY_ROUTE_CONTRACT.md` §9.3). Normal latencies are well below `3.0` s, while degraded or saturated services can exceed it so Gateway `504 DOWNSTREAM_TIMEOUT` handling can be tested.
+`profiles.export_registry_records()` returns records matching the Gateway `ServiceRecord` fields (`key`, `name`, `base_url`, `priority`, `configured_rps_limit`, `enabled`, `health_endpoint`, `metrics_endpoint`) without importing `app.gateway`. The Gateway's default downstream timeout is `3.0` s (`GATEWAY_ROUTE_CONTRACT.md` §9.3). Normal latencies are well below `3.0` s, while degraded or saturated services can exceed it so Gateway `504 UPSTREAM_TIMEOUT` handling can be tested.
 
 ---
 

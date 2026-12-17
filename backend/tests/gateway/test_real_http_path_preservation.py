@@ -415,7 +415,7 @@ def test_real_http_rejects_forbidden_paths_before_forwarding(
     assert str(uuid.UUID(header_rid)) == header_rid
 
     envelope = resp.json()
-    assert envelope["error"]["code"] == "ROUTE_NOT_FOUND"
+    assert envelope["error"]["code"] == "INVALID_ROUTE"
     assert envelope["error"]["requestId"] == header_rid
 
 
@@ -601,7 +601,7 @@ def test_real_http_does_not_follow_downstream_redirects(live_gateway_and_spy):
 
 
 def test_real_http_transport_failures_map_to_502_and_504_single_attempt():
-    # 502 DOWNSTREAM_UNREACHABLE against an unbound loopback port (default 3.0s timeout
+    # 502 UPSTREAM_CONNECTION_FAILED against an unbound loopback port (default 3.0s timeout
     # allows OS loopback connection-refused RST to arrive before connect timeout).
     closed_sock, closed_port = _bind_ephemeral_socket()
     closed_sock.close()
@@ -621,10 +621,10 @@ def test_real_http_transport_failures_map_to_502_and_504_single_attempt():
         assert unreachable.status_code == 502
         rid_502 = unreachable.headers.get("x-request-id")
         assert rid_502 is not None
-        assert unreachable.json()["error"]["code"] == "DOWNSTREAM_UNREACHABLE"
+        assert unreachable.json()["error"]["code"] == "UPSTREAM_CONNECTION_FAILED"
         assert unreachable.json()["error"]["requestId"] == rid_502
 
-    # 504 DOWNSTREAM_TIMEOUT against a slow real downstream server (single attempt).
+    # 504 UPSTREAM_TIMEOUT against a slow real downstream server (single attempt).
     spy = DownstreamSpy()
     with RunningUvicornServer(spy) as spy_server:
         cfg_504 = GatewayConfig.from_env(
@@ -646,7 +646,7 @@ def test_real_http_transport_failures_map_to_502_and_504_single_attempt():
             assert timed_out.status_code == 504
             rid_504 = timed_out.headers.get("x-request-id")
             assert rid_504 is not None
-            assert timed_out.json()["error"]["code"] == "DOWNSTREAM_TIMEOUT"
+            assert timed_out.json()["error"]["code"] == "UPSTREAM_TIMEOUT"
             assert timed_out.json()["error"]["requestId"] == rid_504
             assert len(spy.requests) == 1
 

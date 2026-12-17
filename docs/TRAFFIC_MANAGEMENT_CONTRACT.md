@@ -185,7 +185,7 @@ The defaults 200 / 50 / 2.0 equal the canonical PRD/TRD values; Member 1 should 
 
 ## 5. Request lifecycle
 
-1. Member 1 receives the request, resolves or generates `X-Request-ID` (preserving a valid client UUID or generating UUID v4), validates the `/gateway/{serviceKey}/{downstreamPath}` route and HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), resolves `service_key` and `priority` from the registry, and returns `404 ROUTE_NOT_FOUND` (unknown service or invalid path), `405 METHOD_NOT_ALLOWED` (unsupported method), or `503 SERVICE_UNAVAILABLE` (disabled service) itself. `acquire()` is never called for those.
+1. Member 1 receives the request and applies approved `X-Request-ID` correlation: accept and normalize a valid UUID or generate UUID v4, then use that ID through the lifecycle, downstream request, response header, and Gateway error `requestId`. It is not an authentication or authorization credential. Member 1 validates the `/gateway/{serviceKey}/{downstreamPath}` route and HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`), resolves `service_key` and `priority` from the registry, and returns `404 INVALID_ROUTE` (unknown service or invalid path), `405 METHOD_NOT_ALLOWED` (unsupported method), or `503 SERVICE_UNAVAILABLE` (disabled service) itself. `acquire()` is never called for those.
 2. Member 1 calls `await traffic_manager.acquire(service_key, priority, on_queued=...)`.
 3. **Immediate path.** If the service has **no waiting requests** *and* its bucket has a token, one token is consumed and `AdmissionResult(was_queued=False, wait_seconds=0.0)` is returned. The waiter-count check and token consumption happen with no `await` between them, so no other coroutine can interleave.
 4. **Queue path.** Otherwise, no token is consumed. The queue checks capacity:
@@ -236,15 +236,19 @@ The defaults 200 / 50 / 2.0 equal the canonical PRD/TRD values; Member 1 should 
 
 | Signal | HTTP | Error code | Outcome | Notes |
 |---|---:|---|---|---|
+| invalid request | 400 | `INVALID_REQUEST` | `rejected` | Member 1 request validation |
+| unknown route/service or invalid path | 404 | `INVALID_ROUTE` | `rejected` | Member 1 route resolution |
+| unsupported method | 405 | `METHOD_NOT_ALLOWED` | `rejected` | Member 1 route resolution |
+| explicit rate-limit rejection | 429 | `RATE_LIMITED` | `throttled` | distinct from queue wait expiry |
 | `QueueFullError` | 503 | `QUEUE_FULL` | `rejected` | global 200 or per-service 50 reached |
-| `QueueTimeoutError` | 429 | `RATE_LIMITED` | `throttled` | queue wait expired; never 504 |
+| `QueueTimeoutError` | 429 | `QUEUE_TIMEOUT` | `throttled` | queue wait expired; never 504 |
 | `TrafficManagerClosedError` | 503 | `SERVICE_UNAVAILABLE` | `rejected` | gateway shutting down |
 | `UnknownServiceError` | 500 | `INTERNAL_ERROR` | `failed` | defensive fallback; Member 1 resolves registry first |
 | unexpected internal error | 500 | `INTERNAL_ERROR` | `failed` | standard envelope with `requestId`; no stack traces or secrets |
-| downstream timeout (3 s) | 504 | `DOWNSTREAM_TIMEOUT` | `failed` | Member 1 / `httpx` only |
-| downstream connection error | 502 | `DOWNSTREAM_UNREACHABLE` | `failed` | Member 1 / `httpx` only |
+| downstream timeout (3 s) | 504 | `UPSTREAM_TIMEOUT` | `failed` | Member 1 / `httpx` only |
+| downstream connection error | 502 | `UPSTREAM_CONNECTION_FAILED` | `failed` | Member 1 / `httpx` only |
 
-Pre-admission route/method/service errors handled by Member 1 before `acquire()` map to `404 ROUTE_NOT_FOUND` (unknown service or invalid path), `405 METHOD_NOT_ALLOWED` (unsupported HTTP method), and `503 SERVICE_UNAVAILABLE` (disabled service). Responses use the `BACKEND_SCHEMA.md` §5.5 envelope with `requestId` matching `X-Request-ID`, and `error.code` names align with `GATEWAY_ROUTE_CONTRACT.md` §8.2. No `Retry-After` header is defined by the baseline; Member 1 adds none unless the team approves it.
+Pre-admission request/route/method/service errors handled by Member 1 before `acquire()` map to `400 INVALID_REQUEST`, `404 INVALID_ROUTE` (unknown service or invalid path), `405 METHOD_NOT_ALLOWED` (unsupported HTTP method), and `503 SERVICE_UNAVAILABLE` (disabled service). Responses use the `BACKEND_SCHEMA.md` §5.5 envelope with `requestId` matching `X-Request-ID`, and `error.code` names align with the approved `GATEWAY_ROUTE_CONTRACT.md` §8.2 catalogue. No `Retry-After` header is defined by the baseline; Member 1 adds none unless the team approves it.
 
 ---
 

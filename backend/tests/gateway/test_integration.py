@@ -19,6 +19,7 @@ from app.gateway.recorder import InMemoryLifecycleRecorder
 from app.gateway.registry import ServiceRegistry
 from app.gateway.traffic import TrafficManager
 from app.main import create_app
+from app.monitoring.rolling_window import GatewayRollingWindow
 
 
 class FakeClock:
@@ -95,11 +96,11 @@ def test_fastapi_data_plane_routes_through_real_registry_and_traffic_manager():
         # Raw percent-encoded traversal must NOT be decoded by Starlette before resolve_route.
         bad_trav = client.get("/gateway/identity/%2e%2e/secret")
         assert bad_trav.status_code == 404
-        assert bad_trav.json()["error"]["code"] == "ROUTE_NOT_FOUND"
+        assert bad_trav.json()["error"]["code"] == "INVALID_ROUTE"
 
         bad_slash = client.get("/gateway/identity/a%2fb")
         assert bad_slash.status_code == 404
-        assert bad_slash.json()["error"]["code"] == "ROUTE_NOT_FOUND"
+        assert bad_slash.json()["error"]["code"] == "INVALID_ROUTE"
 
         # Unsupported methods including HEAD/OPTIONS return 405 METHOD_NOT_ALLOWED.
         head_resp = client.head("/gateway/identity/stub")
@@ -295,7 +296,7 @@ def test_pipeline_queues_admits_rejects_full_and_times_out_with_real_components(
                 await t2
             assert (exc_timeout.value.status_code, exc_timeout.value.code, exc_timeout.value.outcome) == (
                 429,
-                "RATE_LIMITED",
+                "QUEUE_TIMEOUT",
                 "throttled",
             )
 
@@ -351,10 +352,10 @@ def test_unsupported_methods_reach_pipeline_record_lifecycle_and_skip_traffic_ma
         )
         assert app.state.traffic_manager.queue_depth("identity") == 0
 
-        # Unknown service precedes method check -> 404 ROUTE_NOT_FOUND with service_key=None.
+        # Unknown service precedes method check -> 404 INVALID_ROUTE with service_key=None.
         unknown_resp = client.request("CONNECT", "/gateway/unknown/verify")
         assert unknown_resp.status_code == 404
-        assert unknown_resp.json()["error"]["code"] == "ROUTE_NOT_FOUND"
+        assert unknown_resp.json()["error"]["code"] == "INVALID_ROUTE"
         assert unknown_resp.json()["error"]["requestId"] == unknown_resp.headers["X-Request-ID"]
 
         # Disabled service precedes method check -> 503 SERVICE_UNAVAILABLE with service_key="worker".
@@ -425,6 +426,8 @@ def test_policy_update_and_downstream_failures_in_integrated_pipeline():
         )
         tracker = PolicyVersionTracker()
         recorder = InMemoryLifecycleRecorder()
+        window = GatewayRollingWindow()
+        recorder.add_consumer(window.on_record)
 
         # Adaptive controller reduces heavy_compute from 20.0 -> 5.0 (25% floor).
         applied = apply_policy_proposal(
@@ -441,6 +444,8 @@ def test_policy_update_and_downstream_failures_in_integrated_pipeline():
         def handler(request: httpx.Request) -> httpx.Response:
             if mode == "5xx":
                 return httpx.Response(503, content=b"down")
+            if mode == "4xx":
+                return httpx.Response(400, content=b"invalid")
             if mode == "timeout":
                 raise httpx.ReadTimeout("timeout", request=request)
             raise httpx.ConnectError("refused", request=request)
@@ -463,6 +468,28 @@ def test_policy_update_and_downstream_failures_in_integrated_pipeline():
                 recorder=recorder,
             )
             assert r_5xx.status_code == 503
+            window_5xx = window.snapshot("heavy_compute")
+            assert window_5xx.sample_count == 1
+            assert window_5xx.error_rate == pytest.approx(1.0)
+
+            mode = "4xx"
+            r_4xx = await execute_gateway_request(
+                method="GET",
+                raw_path="/gateway/heavy_compute/work",
+                query_string="",
+                headers={},
+                body=b"",
+                request_id="r-4xx",
+                config=cfg,
+                registry=reg,
+                traffic_manager=tm,
+                http_client=client,
+                recorder=recorder,
+            )
+            assert r_4xx.status_code == 400
+            window_with_4xx = window.snapshot("heavy_compute")
+            assert window_with_4xx.sample_count == 2
+            assert window_with_4xx.error_rate == pytest.approx(0.5)
 
             mode = "timeout"
             with pytest.raises(GatewayError) as exc_to:
@@ -479,7 +506,7 @@ def test_policy_update_and_downstream_failures_in_integrated_pipeline():
                     http_client=client,
                     recorder=recorder,
                 )
-            assert (exc_to.value.status_code, exc_to.value.code) == (504, "DOWNSTREAM_TIMEOUT")
+            assert (exc_to.value.status_code, exc_to.value.code) == (504, "UPSTREAM_TIMEOUT")
 
             mode = "connect"
             with pytest.raises(GatewayError) as exc_conn:
@@ -496,10 +523,11 @@ def test_policy_update_and_downstream_failures_in_integrated_pipeline():
                     http_client=client,
                     recorder=recorder,
                 )
-            assert (exc_conn.value.status_code, exc_conn.value.code) == (502, "DOWNSTREAM_UNREACHABLE")
+            assert (exc_conn.value.status_code, exc_conn.value.code) == (502, "UPSTREAM_CONNECTION_FAILED")
 
         by_id = {rec.request_id: rec for rec in recorder.list_records()}
         assert (by_id["r-5xx"].final_outcome, by_id["r-5xx"].status_code) == ("forwarded", 503)
+        assert (by_id["r-4xx"].final_outcome, by_id["r-4xx"].status_code) == ("forwarded", 400)
         assert (by_id["r-to"].final_outcome, by_id["r-to"].status_code) == ("failed", 504)
         assert (by_id["r-conn"].final_outcome, by_id["r-conn"].status_code) == ("failed", 502)
 
@@ -547,10 +575,10 @@ def test_unsupported_methods_reach_pipeline_record_lifecycle_and_skip_traffic_ma
         )
         assert app.state.traffic_manager.queue_depth("identity") == 0
 
-        # Unknown service precedes method check -> 404 ROUTE_NOT_FOUND with service_key=None.
+        # Unknown service precedes method check -> 404 INVALID_ROUTE with service_key=None.
         unknown_resp = client.request("CONNECT", "/gateway/unknown/verify")
         assert unknown_resp.status_code == 404
-        assert unknown_resp.json()["error"]["code"] == "ROUTE_NOT_FOUND"
+        assert unknown_resp.json()["error"]["code"] == "INVALID_ROUTE"
         assert unknown_resp.json()["error"]["requestId"] == unknown_resp.headers["X-Request-ID"]
 
         # Disabled service precedes method check -> 503 SERVICE_UNAVAILABLE with service_key="worker".

@@ -16,8 +16,10 @@ from starlette.routing import Route, request_response
 from .common.db import DatabaseConfig, DatabasePool, sanitize_db_error
 from .gateway.config import GatewayConfig
 from .gateway.errors import (
+    INTERNAL_ERROR,
     METHOD_NOT_ALLOWED,
-    ROUTE_NOT_FOUND,
+    INVALID_ROUTE,
+    INVALID_REQUEST,
     GatewayError,
     error_envelope,
     map_exception_to_gateway_error,
@@ -285,20 +287,25 @@ def create_app(
         request: Request, exc: StarletteHTTPException
     ) -> JSONResponse:
         request_id = _extract_request_id(request, cfg)
+        status_code = exc.status_code
         if exc.status_code == 404:
-            code = ROUTE_NOT_FOUND
+            code = INVALID_ROUTE
             message = "Route not found."
         elif exc.status_code == 405:
             code = METHOD_NOT_ALLOWED
             message = GatewayError(METHOD_NOT_ALLOWED).message
+        elif exc.status_code == 400:
+            code = INVALID_REQUEST
+            message = GatewayError(INVALID_REQUEST).message
         else:
-            code = "HTTP_ERROR"
-            message = "Request failed."
+            code = INTERNAL_ERROR
+            message = GatewayError(INTERNAL_ERROR).message
+            status_code = 500
         headers = (
             {cfg.request_id_header: request_id} if cfg.request_id_header_enabled else None
         )
         return JSONResponse(
-            status_code=exc.status_code,
+            status_code=status_code,
             content=error_envelope(code, message, request_id),
             headers=headers,
         )

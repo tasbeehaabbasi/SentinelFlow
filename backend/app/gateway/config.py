@@ -29,7 +29,7 @@ DEFAULT_QUEUE_MAX_WAIT_SECONDS = 2.0
 DEFAULT_DOWNSTREAM_TIMEOUT_SECONDS = 3.0
 
 # Approved data-plane defaults (GATEWAY_ROUTE_CONTRACT.md).
-# Backward-compatible PENDING_* aliases are retained for existing imports.
+# Backward-compatible aliases are retained for existing imports.
 DEFAULT_DATA_PLANE_ENABLED = True
 DEFAULT_DATA_PLANE_PREFIX = "/gateway/"
 DEFAULT_REQUEST_ID_HEADER_ENABLED = True
@@ -38,8 +38,6 @@ DEFAULT_MAX_PATH_LENGTH = 2048
 
 PENDING_DATA_PLANE_ENABLED = DEFAULT_DATA_PLANE_ENABLED
 PENDING_DATA_PLANE_PREFIX = DEFAULT_DATA_PLANE_PREFIX
-PENDING_REQUEST_ID_HEADER_ENABLED = DEFAULT_REQUEST_ID_HEADER_ENABLED
-PENDING_REQUEST_ID_HEADER = DEFAULT_REQUEST_ID_HEADER
 PENDING_MAX_PATH_LENGTH = DEFAULT_MAX_PATH_LENGTH
 
 
@@ -125,10 +123,12 @@ class GatewayConfig:
             raise ValueError("downstream_timeout_seconds must be finite and > 0")
         if self.max_path_length <= 0:
             raise ValueError("max_path_length must be > 0")
-        if not self.data_plane_prefix.startswith("/") or not self.data_plane_prefix.endswith("/"):
-            raise ValueError("data_plane_prefix must start and end with '/'")
-        if not self.request_id_header:
-            raise ValueError("request_id_header must be non-empty")
+        if self.data_plane_prefix != DEFAULT_DATA_PLANE_PREFIX:
+            raise ValueError("data_plane_prefix is fixed at '/gateway/'")
+        if not self.request_id_header_enabled:
+            raise ValueError("X-Request-ID correlation is required")
+        if self.request_id_header != DEFAULT_REQUEST_ID_HEADER:
+            raise ValueError("request_id_header is fixed at 'X-Request-ID'")
         for key, url in self.service_urls.items():
             if not url.startswith(("http://", "https://")):
                 raise ValueError("invalid base URL for %s: %r" % (key, url))
@@ -149,9 +149,9 @@ class GatewayConfig:
                 source, "SENTINELFLOW_%s_RPS_LIMIT" % upper, default_rps
             )
 
-        prefix = source.get("SENTINELFLOW_DATA_PLANE_PREFIX", PENDING_DATA_PLANE_PREFIX)
-        if not prefix:
-            prefix = PENDING_DATA_PLANE_PREFIX
+        prefix = source.get("SENTINELFLOW_DATA_PLANE_PREFIX")
+        if prefix is not None and prefix != DEFAULT_DATA_PLANE_PREFIX:
+            raise ValueError("SENTINELFLOW_DATA_PLANE_PREFIX is fixed at '/gateway/'")
 
         return cls(
             host=source.get("SENTINELFLOW_HOST", DEFAULT_HOST) or DEFAULT_HOST,
@@ -171,14 +171,14 @@ class GatewayConfig:
             data_plane_enabled=_parse_bool(
                 source, "SENTINELFLOW_DATA_PLANE_ENABLED", PENDING_DATA_PLANE_ENABLED
             ),
-            data_plane_prefix=prefix,
+            data_plane_prefix=DEFAULT_DATA_PLANE_PREFIX,
             request_id_header_enabled=_parse_bool(
-                source, "SENTINELFLOW_REQUEST_ID_HEADER_ENABLED", PENDING_REQUEST_ID_HEADER_ENABLED
+                source, "SENTINELFLOW_REQUEST_ID_HEADER_ENABLED", DEFAULT_REQUEST_ID_HEADER_ENABLED
             ),
             request_id_header=source.get(
-                "SENTINELFLOW_REQUEST_ID_HEADER", PENDING_REQUEST_ID_HEADER
+                "SENTINELFLOW_REQUEST_ID_HEADER", DEFAULT_REQUEST_ID_HEADER
             )
-            or PENDING_REQUEST_ID_HEADER,
+            or DEFAULT_REQUEST_ID_HEADER,
             max_path_length=_parse_int(
                 source, "SENTINELFLOW_MAX_PATH_LENGTH", PENDING_MAX_PATH_LENGTH
             ),

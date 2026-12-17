@@ -18,13 +18,15 @@ from .traffic_port import (
     UnknownServiceError,
 )
 
-# Approved error codes (GATEWAY_ROUTE_CONTRACT.md section 8.2)
-ROUTE_NOT_FOUND = "ROUTE_NOT_FOUND"
+# Approved Gateway error codes (GATEWAY_ROUTE_CONTRACT.md section 8.2)
+INVALID_REQUEST = "INVALID_REQUEST"
+INVALID_ROUTE = "INVALID_ROUTE"
 SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
 RATE_LIMITED = "RATE_LIMITED"
 QUEUE_FULL = "QUEUE_FULL"
-DOWNSTREAM_UNREACHABLE = "DOWNSTREAM_UNREACHABLE"
-DOWNSTREAM_TIMEOUT = "DOWNSTREAM_TIMEOUT"
+QUEUE_TIMEOUT = "QUEUE_TIMEOUT"
+UPSTREAM_CONNECTION_FAILED = "UPSTREAM_CONNECTION_FAILED"
+UPSTREAM_TIMEOUT = "UPSTREAM_TIMEOUT"
 METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
 INTERNAL_ERROR = "INTERNAL_ERROR"
 
@@ -37,12 +39,14 @@ OUTCOME_FAILED = "failed"
 
 # code -> (HTTP status, outcome, fixed safe message)
 _CATALOGUE = {
-    ROUTE_NOT_FOUND: (404, OUTCOME_REJECTED, "Route not found."),
+    INVALID_REQUEST: (400, OUTCOME_REJECTED, "Invalid request."),
+    INVALID_ROUTE: (404, OUTCOME_REJECTED, "Route not found."),
     SERVICE_UNAVAILABLE: (503, OUTCOME_REJECTED, "Service is disabled or unavailable."),
     RATE_LIMITED: (429, OUTCOME_THROTTLED, "Rate limit exceeded."),
     QUEUE_FULL: (503, OUTCOME_REJECTED, "Request queue is full."),
-    DOWNSTREAM_UNREACHABLE: (502, OUTCOME_FAILED, "Downstream service is unreachable."),
-    DOWNSTREAM_TIMEOUT: (504, OUTCOME_FAILED, "Downstream service timed out."),
+    QUEUE_TIMEOUT: (429, OUTCOME_THROTTLED, "Request queue wait timed out."),
+    UPSTREAM_CONNECTION_FAILED: (502, OUTCOME_FAILED, "Upstream service connection failed."),
+    UPSTREAM_TIMEOUT: (504, OUTCOME_FAILED, "Upstream service timed out."),
     METHOD_NOT_ALLOWED: (405, OUTCOME_REJECTED, "HTTP method is not allowed."),
     INTERNAL_ERROR: (500, OUTCOME_FAILED, "Internal gateway error."),
 }
@@ -98,13 +102,13 @@ def map_exception_to_gateway_error(exc: Exception) -> GatewayError:
     if isinstance(exc, QueueFullError):
         return GatewayError(QUEUE_FULL)
     if isinstance(exc, QueueTimeoutError):
-        return GatewayError(RATE_LIMITED)
+        return GatewayError(QUEUE_TIMEOUT)
     if isinstance(exc, TrafficManagerClosedError):
         return GatewayError(SERVICE_UNAVAILABLE)
     if isinstance(exc, UnknownServiceError):
         return GatewayError(INTERNAL_ERROR)
     if isinstance(exc, httpx.TimeoutException):
-        return GatewayError(DOWNSTREAM_TIMEOUT)
+        return GatewayError(UPSTREAM_TIMEOUT)
     if isinstance(exc, httpx.HTTPError):
-        return GatewayError(DOWNSTREAM_UNREACHABLE)
+        return GatewayError(UPSTREAM_CONNECTION_FAILED)
     return GatewayError(INTERNAL_ERROR)

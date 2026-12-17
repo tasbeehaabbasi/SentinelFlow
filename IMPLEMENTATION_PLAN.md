@@ -1,7 +1,7 @@
 # SentinelFlow — Implementation Plan
 
-**Version:** 1.1 (M0 contract baseline approved)
-**Status:** Contract baseline approved; implementation milestones M1–M10 remain tracked by their definitions of done
+**Version:** 1.1 (M0 approval scope recorded)
+**Status:** The fixed `/gateway/` prefix, five workload paths, canonical `X-Request-ID` correlation rules, and Gateway error catalogue are approved in `docs/decisions/2026-12-17-gateway-workload-contract.md`; other separately identified contract decisions retain their own approval status. Implementation milestones M1–M10 remain tracked by their definitions of done.
 **Purpose:** Deliver SentinelFlow in small, verifiable milestones. This is a dependency order, not a calendar deadline. No fixed completion date is assumed.
 
 ## 1. Working Rules
@@ -35,7 +35,7 @@ A locally runnable academic prototype with:
 
 | Milestone | Outcome | Depends on |
 |---|---|---|
-| M0 — Contract freeze | Approved 24 Gateway/services decisions; all canonical docs synchronized prior to code implementation | None |
+| M0 — Contract freeze | Record approval scope, resolve remaining approval gates, and synchronize canonical docs | None |
 | M1 — Repo foundation | Backend/frontend structure, config, startup instructions, test commands | M0 |
 | M2 — Services and registry | Five services with `/health`, `/metrics`, `/status`, six approved workload operations, and seeded profiles | M1 and doc sync |
 | M3 — Gateway and DSA | `/gateway/` routing per `GATEWAY_ROUTE_CONTRACT.md`, Token Bucket, bounded queue, error mapping, real HTTP integration tests | M2 and doc sync |
@@ -52,15 +52,16 @@ Do not delay all frontend work until M7. Establish the frontend shell and typed 
 ## 4. Milestone Details and Definition of Done
 
 ### M0 — Contract freeze
-- Contract approval is **complete** for the 24 Gateway and five simulated microservices integration decisions (`GATEWAY_ROUTE_CONTRACT.md`, `docs/SERVICES_WORKLOAD_CONTRACT.md`).
+- The decision record `docs/decisions/2026-12-17-gateway-workload-contract.md` records approval of the fixed `/gateway/` v1 prefix, five service workload paths, canonical `X-Request-ID` correlation rules, and the Gateway error catalogue.
+- Do not infer blanket approval of the remaining Gateway addendum or broader service behavior from those decisions. Resolve any other separately identified approval gates explicitly.
 - **Documentation synchronization across all canonical documents (`GATEWAY_ROUTE_CONTRACT.md`, `docs/SERVICES_WORKLOAD_CONTRACT.md`, `PRD.md`, `TRD.md`, `APP_FLOW.md`, `BACKEND_SCHEMA.md`, `IMPLEMENTATION_PLAN.md`, `AGENTS.md`) is a prerequisite to code implementation.**
-- Verify implementation types and tests against `BACKEND_SCHEMA.md` (WebSocket `/api/v1/events`, API camelCase fields, PostgreSQL snake_case columns, Section 5.5 error envelope with `requestId`), `GATEWAY_ROUTE_CONTRACT.md` (`/gateway/{serviceKey}/{downstreamPath}`, `X-Request-ID`, `METHOD_NOT_ALLOWED`, `INTERNAL_ERROR`, 2,048-char path validation with verbatim edge-case pass-through, downstream 4xx/5xx semantics), and `docs/SERVICES_WORKLOAD_CONTRACT.md` (diagnostic endpoints `/health`, `/metrics`, `/status`, six approved workload operations with path-only `route` responses, `127.0.0.1:8001`–`8005` internal URLs, and configurable degradation/saturation).
+- Verify implementation types and tests against `BACKEND_SCHEMA.md` (WebSocket `/api/v1/events`, API camelCase fields, PostgreSQL snake_case columns, Section 5.5 error envelope with `requestId`), `GATEWAY_ROUTE_CONTRACT.md` (fixed `/gateway/{serviceKey}/{downstreamPath}`, approved `X-Request-ID`, approved Gateway code/status map, 2,048-char path validation with verbatim edge-case pass-through, downstream 4xx/5xx semantics), and `docs/SERVICES_WORKLOAD_CONTRACT.md` (diagnostic endpoints `/health`, `/metrics`, `/status`, six approved workload operations with path-only `route` responses, `127.0.0.1:8001`–`8005` internal URLs, and configurable degradation/saturation).
 - Follow the bounded global queue defined by the shared contracts (no priority aging, no dynamic queue-capacity changes, and no queue enable/disable toggle in v1).
 - Confirm metric units/windows/null/stale rules, enums, request outcomes, queue behavior, ML label/horizon, controller thresholds/bounds, experiment states, API/event contracts, and comparison pairing.
 - Agree team member assignments and availability separately; do not insert a deadline without team confirmation.
 - Keep `AGENTS.md` updated with source-of-truth rules and required test/reporting behavior.
 
-**Done when:** all canonical contracts and consolidated documents are synchronized with no unresolved cross-document conflicts, and all team members know where each canonical definition lives. *(Contract approval and documentation synchronization alone do not mark implementation milestones M1–M10 complete.)*
+**Done when:** approval status and evidence are explicit for each separately governed contract decision, all canonical documents are synchronized with no unresolved conflicts, and the approved decisions are discoverable. *(Contract approval and documentation synchronization alone do not mark implementation milestones M1–M10 complete.)*
 
 ### M1 — Repository and development foundation
 - Inspect current repository and preserve existing work.
@@ -82,11 +83,11 @@ Do not delay all frontend work until M7. Establish the frontend shell and typed 
 
 ### M3 — Gateway and DSA core
 - Prerequisite: M0 documentation synchronization and M2 service implementation complete. Gateway integration work must follow `GATEWAY_ROUTE_CONTRACT.md` and `docs/SERVICES_WORKLOAD_CONTRACT.md`.
-- Implement `/gateway/{serviceKey}/{downstreamPath}` on `http://127.0.0.1:8000` with exact case-sensitive registry-key resolution (`http://127.0.0.1:8001`–`8005` destinations), missing/trailing-slash resolution to `/`, registry-only destination selection, supported methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) with `405 METHOD_NOT_ALLOWED` for unsupported methods, and 2,048-character raw downstream path validation (`404 ROUTE_NOT_FOUND`) preserving `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private` verbatim in v1 (`_preserve_raw_path()` in `backend/app/gateway/forwarding.py` for `httpx>=0.27,<1.0`, verified on `0.29.0`).
-- Implement `X-Request-ID` propagation/UUID v4 generation, hop-by-hop and `Host` filtering, byte-for-byte query/body forwarding, redirect following disabled, and the standard `BACKEND_SCHEMA.md` §5.5 error envelope (including `500 INTERNAL_ERROR` without stack traces, and never wrapping downstream HTTP responses).
+- Implement `/gateway/{serviceKey}/{downstreamPath}` on `http://127.0.0.1:8000` with exact case-sensitive registry-key resolution (`http://127.0.0.1:8001`–`8005` destinations), missing/trailing-slash resolution to `/`, registry-only destination selection, supported methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) with `405 METHOD_NOT_ALLOWED` for unsupported methods, and 2,048-character raw downstream path validation (`404 INVALID_ROUTE`) preserving `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private` verbatim in v1 (`_preserve_raw_path()` in `backend/app/gateway/forwarding.py` for `httpx>=0.27,<1.0`, verified on `0.29.0`).
+- Implement approved `X-Request-ID` handling: accept/normalize valid UUIDs, generate UUID v4 when missing or invalid, preserve the same ID throughout the request, propagate it downstream and in the response header and Gateway error `requestId`; never use it as a credential. Filter hop-by-hop and `Host` headers, preserve query/body bytes, disable redirects, and use the standard `BACKEND_SCHEMA.md` §5.5 envelope without wrapping downstream responses.
 - Implement per-service Token Bucket with monotonic refill and atomic policy clamping.
-- Implement bounded global priority queue (capacity 200, max 50 per service), priority/FIFO ordering, 2-second max wait, token consumption on dequeue, cancellation cleanup, and queue-full (`503 QUEUE_FULL`)/timeout (`429 RATE_LIMITED`) behavior—with no priority aging, no dynamic queue-capacity changes, and no queue toggle in v1.
-- Implement downstream timeout and error mapping (3-second default; `502 DOWNSTREAM_UNREACHABLE`, `504 DOWNSTREAM_TIMEOUT`, `500 INTERNAL_ERROR`, no automatic retries; downstream 4xx `forwarded` excluded from `errorRate`, downstream 5xx `forwarded` included in `errorRate`).
+- Implement bounded global priority queue (capacity 200, max 50 per service), priority/FIFO ordering, 2-second max wait, token consumption on dequeue, cancellation cleanup, and queue-full (`503 QUEUE_FULL`)/timeout (`429 QUEUE_TIMEOUT`) behavior—with no priority aging, no dynamic queue-capacity changes, and no queue toggle in v1.
+- Implement the approved Gateway errors and statuses: `INVALID_REQUEST` 400, `INVALID_ROUTE` 404, `METHOD_NOT_ALLOWED` 405, `RATE_LIMITED` 429, `QUEUE_FULL` 503, `QUEUE_TIMEOUT` 429, `SERVICE_UNAVAILABLE` 503, `UPSTREAM_CONNECTION_FAILED` 502, `UPSTREAM_TIMEOUT` 504, and `INTERNAL_ERROR` 500. No automatic retries; downstream 4xx `forwarded` excluded from `errorRate`, downstream 5xx `forwarded` included in `errorRate`.
 - Record request lifecycle with `X-Request-ID` correlation and distinguish `queued` from final outcomes; keep database writes off the synchronous per-request path.
 - Scope boundary: M3 covers Gateway/services integration only and does **not** include Monitoring collector persistence (M4), Locust or Experiment Runner (M5), ML dataset/predictor (M6), Adaptive Controller (M7), Supabase persistence, React frontend (M8), or Packet Tracer (M9).
 

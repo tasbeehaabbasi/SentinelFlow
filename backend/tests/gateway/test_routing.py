@@ -41,7 +41,7 @@ def test_r3_no_path_and_trailing_slash(reg, p):
 @pytest.mark.parametrize("p", ["/gateway/unknown/x", "/gateway/Identity/x", "/gateway//x", "/gateway/"])
 def test_r4_unknown_key_404(reg, p):
     e = fail(reg, p)
-    assert (e.status_code, e.code, e.outcome) == (404, "ROUTE_NOT_FOUND", "rejected")
+    assert (e.status_code, e.code, e.outcome) == (404, "INVALID_ROUTE", "rejected")
 
 
 @pytest.mark.parametrize("p", ["/identity/x", "/api/v1/services", "/gateway", "/gatewayx/identity"])
@@ -132,7 +132,7 @@ def test_unknown_service_precedes_unsupported_method(reg, m):
     e = fail(reg, "/gateway/unknown/verify", m)
     assert (e.status_code, e.code, e.outcome, e.service_key) == (
         404,
-        "ROUTE_NOT_FOUND",
+        "INVALID_ROUTE",
         "rejected",
         None,
     )

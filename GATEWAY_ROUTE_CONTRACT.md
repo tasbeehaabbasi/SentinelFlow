@@ -2,7 +2,7 @@
 
 **Document type:** Canonical Gateway data-plane contract.
 **Ownership:** Authoritative for Gateway routing, path/method validation, forwarding, request-ID handling, error responses, Token Bucket and priority-queue admission, timeout, and downstream outcome behavior.
-**Status:** **APPROVED — all Gateway and five-service integration decisions formally approved by the team.** Member 1/2 gateway work, Member 3 service/monitoring work, Locust scenarios, and integration tests must treat this document (together with `docs/SERVICES_WORKLOAD_CONTRACT.md` and `BACKEND_SCHEMA.md`) as the canonical baseline.
+**Status:** Canonical Gateway technical contract. The decision record records approval of the fixed `/gateway/` prefix, five service workload paths, canonical `X-Request-ID` correlation rules, and the Gateway error catalogue. This does not grant blanket approval of other Gateway or service details. This document remains the technical reference for Gateway behavior, with `BACKEND_SCHEMA.md` authoritative for API/error-envelope shapes.
 
 ---
 
@@ -38,7 +38,7 @@ The consolidated documents establish:
   - `worker`
   - `heavy_compute`
 - **Registry-only destination resolution:** The Gateway resolves the destination exclusively from the in-memory Service Registry snapshot (`baseUrl`). It must never accept a client-controlled destination host, port, or alternative URL. All five internal service destinations use `http://127.0.0.1:8001` through `http://127.0.0.1:8005`, matching their bind addresses, and service ports remain internal.
-- **Unknown service keys:** Return HTTP `404` with `ROUTE_NOT_FOUND` (outcome `rejected`).
+- **Unknown service keys:** Return HTTP `404` with `INVALID_ROUTE` (outcome `rejected`).
 - **Disabled or unavailable services:** Return HTTP `503` with `SERVICE_UNAVAILABLE` (outcome `rejected`). Never forward to a disabled service.
 
 ---
@@ -59,8 +59,8 @@ The consolidated documents establish:
 | `GET /gateway/core_api/items//details` | `core_api` | `GET <core_api baseUrl>/items//details` | Preserved verbatim in v1 |
 | `GET /gateway/core_api/items/%252e%252e/private` | `core_api` | `GET <core_api baseUrl>/items/%252e%252e/private` | Preserved verbatim in v1 (known limitation; likewise `/%252e%252e/private`) |
 | `HEAD /gateway/identity/verify` | `identity` | not forwarded | **405** `METHOD_NOT_ALLOWED` |
-| `GET /gateway/unknown/verify` | none | not forwarded | **404** `ROUTE_NOT_FOUND` |
-| `GET /identity/verify` | none (not a `/gateway/` route) | not forwarded | **404** `ROUTE_NOT_FOUND` |
+| `GET /gateway/unknown/verify` | none | not forwarded | **404** `INVALID_ROUTE` |
+| `GET /identity/verify` | none (not a `/gateway/` route) | not forwarded | **404** `INVALID_ROUTE` |
 | `GET /api/v1/services` | not proxied (control plane) | handled by management API | Control plane unaffected |
 
 See `docs/SERVICES_WORKLOAD_CONTRACT.md` for the five service profiles, approved workload operations, and diagnostic endpoints.
@@ -71,7 +71,7 @@ See `docs/SERVICES_WORKLOAD_CONTRACT.md` for the five service profiles, approved
 
 - **Supported methods:** `GET`, `POST`, `PUT`, `PATCH`, `DELETE`.
 - **Unsupported methods:** `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, and any other HTTP method outside the supported set.
-- Unsupported methods return HTTP `405` (`METHOD_NOT_ALLOWED`) using the standard Gateway error envelope (outcome `rejected`) and must **not** be forwarded. *(Supersedes the earlier draft proposal that mapped unsupported methods to `404 ROUTE_NOT_FOUND`.)*
+- Unsupported methods return HTTP `405` (`METHOD_NOT_ALLOWED`) using the standard Gateway error envelope (outcome `rejected`) and must **not** be forwarded. *(Supersedes the earlier draft proposal that mapped unsupported methods to `404 INVALID_ROUTE`.)*
 
 ---
 
@@ -84,7 +84,7 @@ See `docs/SERVICES_WORKLOAD_CONTRACT.md` for the five service profiles, approved
 - Do not substitute a default workload endpoint; forward `/` when no downstream path is supplied.
 
 ### 5.2 Path validation
-Validation must occur **before** forwarding. Invalid paths return HTTP `404` (`ROUTE_NOT_FOUND`, outcome `rejected`).
+Validation must occur **before** forwarding. Invalid paths return HTTP `404` (`INVALID_ROUTE`, outcome `rejected`).
 
 - **Maximum downstream path length:** `2048` characters, measured on the downstream path only (excluding the `/gateway/` prefix, `serviceKey`, and query string).
 - **Reject:**
@@ -107,12 +107,12 @@ Validation must occur **before** forwarding. Invalid paths return HTTP `404` (`R
 
 Applied in order as the route-resolution and validation step:
 
-1. **Namespace check:** Path must begin with `/gateway/`. Non-control-plane, non-built-in paths outside `/gateway/` return `404 ROUTE_NOT_FOUND`.
+1. **Namespace check:** Path must begin with `/gateway/`. Non-control-plane, non-built-in paths outside `/gateway/` return `404 INVALID_ROUTE`.
 2. **Extract `serviceKey`:** First path segment after `/gateway/`. Exact, case-sensitive lookup against the in-memory Service Registry snapshot (no synchronous database query on the request path). Missing downstream path or trailing slash maps to `/`.
-3. **Unknown key:** Return `404 ROUTE_NOT_FOUND` (outcome `rejected`).
+3. **Unknown key:** Return `404 INVALID_ROUTE` (outcome `rejected`).
 4. **Disabled or unavailable service:** Return `503 SERVICE_UNAVAILABLE` (outcome `rejected`). Never forward.
 5. **Method check:** Allow only `GET`, `POST`, `PUT`, `PATCH`, `DELETE`. Reject all other methods with `405 METHOD_NOT_ALLOWED` (outcome `rejected`).
-6. **Downstream path validation:** Enforce Section 5.2 rules; invalid paths return `404 ROUTE_NOT_FOUND` (outcome `rejected`).
+6. **Downstream path validation:** Enforce Section 5.2 rules; invalid paths return `404 INVALID_ROUTE` (outcome `rejected`).
 7. **Target URL construction:** Registry `baseUrl` + validated `downstream_path` + original query string. Never use client-supplied `Host` or target URLs.
 8. **Admission and forwarding:** Read active in-memory policy snapshot → attempt Token Bucket admission → enqueue in bounded priority queue if needed → single-attempt `httpx` forwarding (3-second timeout, no retries, no redirect following) → record lifecycle outcomes.
 
@@ -120,16 +120,18 @@ The Gateway does not maintain an allow-list of downstream business paths in v1; 
 
 ---
 
-## 7. Request ID (`X-Request-ID`) and Forwarding Rules
+## 7. Approved Request ID (`X-Request-ID`) and Forwarding Rules
 
 ### 7.1 Request ID (`X-Request-ID`)
 - **HTTP header:** `X-Request-ID`.
-- If the client supplies a valid UUID in `X-Request-ID`, preserve it (normalized canonical UUID representation).
+- Accept an incoming value only if it is a valid UUID and normalize it to the canonical representation.
 - If missing or invalid, the Gateway generates a UUID v4.
 - The Gateway manages the canonical ID; do not blindly trust invalid client input.
+- Use the same ID throughout the request lifecycle.
 - Forward the same `X-Request-ID` to the downstream service.
 - Include the same `X-Request-ID` in the Gateway response header.
 - Include the same ID in Gateway-generated error envelopes as `error.requestId`.
+- Request IDs are correlation metadata only and must never be used as authentication or authorization credentials.
 - Downstream services echo the Gateway-provided ID (in response header and workload JSON `requestId` when supplied).
 
 ### 7.2 Forwarding and headers
@@ -161,18 +163,21 @@ All Gateway-generated errors use the exact `BACKEND_SCHEMA.md` §5.5 envelope st
 }
 ```
 
-### 8.2 Approved error mappings
+### 8.2 Approved Gateway error mappings
+
+The approved mappings below use the exact envelope in `BACKEND_SCHEMA.md` §5.5. `BACKEND_SCHEMA.md` remains authoritative for the envelope shape.
 
 | Situation | HTTP | Error code | Outcome |
 |---|---:|---|---|
-| Unknown service | 404 | `ROUTE_NOT_FOUND` | `rejected` |
-| Invalid path | 404 | `ROUTE_NOT_FOUND` | `rejected` |
+| Invalid request | 400 | `INVALID_REQUEST` | `rejected` |
+| Unknown service or invalid path | 404 | `INVALID_ROUTE` | `rejected` |
 | Unsupported method | 405 | `METHOD_NOT_ALLOWED` | `rejected` |
+| Explicit rate-limit rejection | 429 | `RATE_LIMITED` | `throttled` |
 | Disabled/unavailable service | 503 | `SERVICE_UNAVAILABLE` | `rejected` |
 | Queue full | 503 | `QUEUE_FULL` | `rejected` |
-| Queue wait expired | 429 | `RATE_LIMITED` | `throttled` |
-| Downstream connection failure | 502 | `DOWNSTREAM_UNREACHABLE` | `failed` |
-| Downstream timeout | 504 | `DOWNSTREAM_TIMEOUT` | `failed` |
+| Queue wait expired | 429 | `QUEUE_TIMEOUT` | `throttled` |
+| Upstream connection failure | 502 | `UPSTREAM_CONNECTION_FAILED` | `failed` |
+| Upstream timeout | 504 | `UPSTREAM_TIMEOUT` | `failed` |
 | Unexpected internal gateway error | 500 | `INTERNAL_ERROR` | `failed` |
 
 Responses must never expose stack traces, internal URLs, or raw exception text or sensitive internal details.
@@ -181,7 +186,7 @@ Responses must never expose stack traces, internal URLs, or raw exception text o
 - **Do not wrap downstream HTTP responses in the Gateway error envelope.** Forward downstream HTTP status and response body unchanged (filtering hop-by-hop headers and setting `X-Request-ID`).
 - **Downstream 4xx responses:** Count as completed forwarding events (`forwarded`) and do **not** count toward `errorRate`.
 - **Downstream 5xx responses:** Count as completed forwarding events (`forwarded`) and **do** count toward `errorRate`.
-- **Connection/timeout failures before receiving a downstream response:** Record outcome as `failed` (`502 DOWNSTREAM_UNREACHABLE` or `504 DOWNSTREAM_TIMEOUT`).
+- **Connection/timeout failures before receiving a downstream response:** Record outcome as `failed` (`502 UPSTREAM_CONNECTION_FAILED` or `504 UPSTREAM_TIMEOUT`).
 - **Automatic retries:** Disabled in v1.
 
 ---
@@ -210,13 +215,13 @@ Responses must never expose stack traces, internal URLs, or raw exception text o
 - Queued requests are recorded as `queued` only after retention and are **not** counted as `forwarded` until actually forwarded.
 - Dequeued requests consume their Token Bucket token when dequeued for forwarding.
 - Remove cancelled or client-disconnected requests where supported.
-- Queue timeout returns HTTP `429` (`RATE_LIMITED`, outcome `throttled`).
+- Queue timeout returns HTTP `429` (`QUEUE_TIMEOUT`, outcome `throttled`). An explicit rate-limit rejection returns `429 RATE_LIMITED`.
 - Queue full returns HTTP `503` (`QUEUE_FULL`, outcome `rejected`).
 
 ### 9.3 Downstream timeout and retries
 - **Default downstream timeout:** `3` seconds (`3.0` s).
-- **Connection failure:** `502 DOWNSTREAM_UNREACHABLE` (`failed`).
-- **Timeout:** `504 DOWNSTREAM_TIMEOUT` (`failed`).
+- **Connection failure:** `502 UPSTREAM_CONNECTION_FAILED` (`failed`).
+- **Timeout:** `504 UPSTREAM_TIMEOUT` (`failed`).
 - **Automatic retries:** Disabled.
 - **Redirect following:** Disabled.
 
@@ -242,15 +247,15 @@ Both unit/mocked-transport tests and **real HTTP Gateway-to-service integration 
 | R1 | Valid key for each of the five services using approved workload operations | Forwarded to the correct `baseUrl`; downstream response returned unchanged |
 | R2 | Query string and body (`POST` / `PUT` / `PATCH`) | Forwarded byte-for-byte unchanged to the downstream service |
 | R3 | `/gateway/{key}` and `/gateway/{key}/` | Both resolve to downstream path `/` without substituting a workload path |
-| R4 | Unknown service key | `404 ROUTE_NOT_FOUND`, standard envelope, outcome `rejected` |
-| R5 | Request outside `/gateway/` (e.g. `/identity/verify`) | `404 ROUTE_NOT_FOUND`, standard envelope |
+| R4 | Unknown service key | `404 INVALID_ROUTE`, standard envelope, outcome `rejected` |
+| R5 | Request outside `/gateway/` (e.g. `/identity/verify`) | `404 INVALID_ROUTE`, standard envelope |
 | R6 | Disabled service | `503 SERVICE_UNAVAILABLE`, outcome `rejected`, nothing forwarded |
 | R7 | Unsupported method (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, etc.) | `405 METHOD_NOT_ALLOWED`, standard envelope, outcome `rejected`, nothing forwarded |
-| R8 | Path > 2048 chars or containing `..`, `%2f`, `%5c`, `%00`, `\`, or malformed `%` | `404 ROUTE_NOT_FOUND`, standard envelope, nothing forwarded |
+| R8 | Path > 2048 chars or containing `..`, `%2f`, `%5c`, `%00`, `\`, or malformed `%` | `404 INVALID_ROUTE`, standard envelope, nothing forwarded |
 | R9 | Client-supplied `Host` or target URL in path/headers | Ignored; target host always comes from Service Registry |
 | R10 | `/api/v1/*` and `/api/v1/events` | Unaffected; never proxied |
 | R11 | `X-Request-ID` valid UUID / invalid UUID / missing | Valid UUID preserved; invalid/missing replaced with UUID v4; propagated downstream, in response header, and in error `requestId` |
-| R12 | Throttled (`429`), queue-full (`503`), `502`, `504`, downstream 4xx (`forwarded`, not `errorRate`), downstream 5xx (`forwarded`, in `errorRate`), no redirects, no retries | Exact approved status codes, error codes, outcomes, and metric semantics |
+| R12 | Throttled (`429`), queue-full (`503`), `502`, `504`, downstream 4xx (`forwarded`, not `errorRate`), downstream 5xx (`forwarded`, in `errorRate`), no redirects, no retries | Approved Gateway error codes/statuses and downstream outcome/metric semantics as specified in this contract |
 | R13 | Real HTTP Gateway-to-service integration tests across all five running services | Real HTTP forwarding, Token Bucket, queue, timeout, and diagnostic isolation verified end-to-end |
 
 Actual test results must be reported only from observed runs.
@@ -259,7 +264,7 @@ Actual test results must be reported only from observed runs.
 
 ## 12. Resolved Decisions and Implementation Alignment Notes
 
-All original 24 decisions and the four follow-up alignment decisions (path-only service `route`, `INTERNAL_ERROR` HTTP `500`, verbatim pass-through for `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private`, and `127.0.0.1:8001`–`8005` internal service destinations) are **approved**.
+The decision record `docs/decisions/2026-12-17-gateway-workload-contract.md` records approval of the fixed `/gateway/` prefix, five service workload paths, canonical `X-Request-ID` correlation rules, and the Gateway error catalogue. These approvals do not constitute approval of every original Gateway decision or follow-up alignment detail. Their technical definitions and any separately recorded status remain in this contract; do not infer blanket approval beyond the listed decisions.
 
 1. **Known limitation — double-encoded traversal:** Because v1 preserves `/%252e%252e/private` and `/items/%252e%252e/private` verbatim without secondary decoding, double-encoded traversal is passed through to downstream unchanged; any future strict rejection/normalization requires an explicit contract update.
 2. **Codebase alignment completed (Module 1–3):** `backend/app/gateway/config.py` and `.env.example` enable `data_plane_enabled` and `request_id_header_enabled` by default with `127.0.0.1:8001`–`8005` service URLs; `backend/app/gateway/routing.py` and `errors.py` map unsupported methods to `405 METHOD_NOT_ALLOWED`; `backend/app/main.py` mounts `/gateway/{downstream_path:path}` via a method-agnostic ASGI wrapper (`methods=None`); `backend/app/gateway/forwarding.py` preserves unnormalized raw paths via `_preserve_raw_path()` for `httpx>=0.27,<1.0` (verified on `0.29.0`); and real TCP/HTTP integration tests in `backend/tests/gateway/test_real_http_path_preservation.py` and `backend/tests/gateway/test_real_http_services_integration.py` verify the contract across all five running services.

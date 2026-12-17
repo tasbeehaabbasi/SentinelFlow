@@ -40,8 +40,8 @@ Before any task, read this file and the relevant project documents. The supplied
 5. `BACKEND_SCHEMA.md` — authoritative database schema, API paths/payloads, field names, enums, response/error shapes, and WebSocket contract.
 6. `IMPLEMENTATION_PLAN.md` — milestone order, dependencies, definitions of done, integration strategy, and suggested work allocation.
 7. `UI_UX_BRIEF.md` — visual direction only, if it is later created and approved. It has not been supplied in the current project document set; do not invent it or treat speculative styling as approved.
-8. `GATEWAY_ROUTE_CONTRACT.md` — **approved** canonical Gateway data-plane route, validation, forwarding, `X-Request-ID`, error, admission, and downstream outcome contract.
-9. `docs/SERVICES_WORKLOAD_CONTRACT.md` — **approved** canonical five-service profiles, workload operations, diagnostic endpoints, response payloads, and degradation/saturation contract.
+8. `GATEWAY_ROUTE_CONTRACT.md` — canonical Gateway data-plane technical contract. The decision record `docs/decisions/2026-12-17-gateway-workload-contract.md` records approval of the fixed `/gateway/` prefix, five workload paths, canonical `X-Request-ID` correlation, and the Gateway error catalogue; it does not establish blanket approval of the remaining Gateway details.
+9. `docs/SERVICES_WORKLOAD_CONTRACT.md` — canonical five-service profiles, workload operations, diagnostic endpoints, response payloads, and degradation/saturation contract. The decision record confirms the five workload paths; it does not by itself approve every service behavior in this document.
 
 Use the documents according to their responsibility:
 
@@ -238,16 +238,16 @@ API JSON uses camelCase; PostgreSQL columns use snake_case. Timestamps are ISO 8
 
 ### Request lifecycle
 
-1. Receive request and resolve or generate canonical `X-Request-ID` (preserve valid client UUID, else generate UUID v4).
+1. Receive the request and resolve canonical `X-Request-ID`: accept only a valid UUID, normalize it, or generate a UUID v4 when missing/invalid. Use the same ID throughout the lifecycle, forward it downstream, return it in the response header and Gateway error envelope `error.requestId`. It is correlation metadata only, never an authentication or authorization credential.
 2. Validate HTTP method/path and resolve target through the registry (`GATEWAY_ROUTE_CONTRACT.md`).
-3. Unknown service or invalid path → HTTP `404` (`ROUTE_NOT_FOUND`); unsupported HTTP method → HTTP `405` (`METHOD_NOT_ALLOWED`).
+3. Invalid request → HTTP `400` (`INVALID_REQUEST`); unknown service or invalid path → HTTP `404` (`INVALID_ROUTE`); unsupported HTTP method → HTTP `405` (`METHOD_NOT_ALLOWED`).
 4. Disabled or unavailable target → HTTP `503` (`SERVICE_UNAVAILABLE`).
 5. Read a consistent snapshot of the active in-memory policy.
 6. Attempt admission through that service's Token Bucket.
-7. If no token is available, attempt admission to the bounded global priority queue when both global (200) and per-service (50) capacity limits permit it. If full, return HTTP `503` (`QUEUE_FULL`); if the 2-second maximum queue wait expires, return HTTP `429` (`RATE_LIMITED`). There is no queue-enabled flag and no dynamic queue-capacity change in v1.
+7. If no token is available, attempt admission to the bounded global priority queue when both global (200) and per-service (50) capacity limits permit it. If full, return HTTP `503` (`QUEUE_FULL`); if the 2-second maximum queue wait expires, return HTTP `429` (`QUEUE_TIMEOUT`). An explicit rate-limit rejection uses `429 RATE_LIMITED`. There is no queue-enabled flag and no dynamic queue-capacity change in v1.
 8. A queued request is recorded as `queued` only after it is actually retained. On dequeue, consume a token before forwarding.
 9. Forward once using `httpx` with redirect following disabled (`follow_redirects=False`) and 3-second default downstream timeout. Do not automatically retry in v1.
-10. Downstream connection failure → HTTP `502` (`DOWNSTREAM_UNREACHABLE`); timeout → HTTP `504` (`DOWNSTREAM_TIMEOUT`); unexpected internal gateway error → HTTP `500` (`INTERNAL_ERROR`, using the standard envelope with `requestId` and never exposing stack traces or sensitive details).
+10. Downstream connection failure → HTTP `502` (`UPSTREAM_CONNECTION_FAILED`); timeout → HTTP `504` (`UPSTREAM_TIMEOUT`); unexpected internal gateway error → HTTP `500` (`INTERNAL_ERROR`, using the standard envelope with `requestId` and never exposing stack traces, secrets, or raw internal exception messages).
 11. Record admission/final outcome, status, timing, target, experiment, and correlation/request ID. Never store request bodies, query strings, authorization headers, or secrets.
 
 Downstream HTTP responses are returned unchanged without wrapping in the Gateway error envelope. Downstream 4xx responses are `forwarded` and do **not** count toward `errorRate`; downstream 5xx responses are `forwarded` and **do** count toward `errorRate`. Connection/timeout failures are `failed`.
@@ -256,8 +256,8 @@ Canonical request outcomes:
 
 - `queued`: intermediate state only; request is retained and waiting.
 - `forwarded`: downstream response received and returned.
-- `throttled`: permitted wait expired/no admission; HTTP 429 (`RATE_LIMITED`).
-- `rejected`: route/method/path/service/queue/policy admission refusal; documented 404 (`ROUTE_NOT_FOUND`), 405 (`METHOD_NOT_ALLOWED`), or 503 (`SERVICE_UNAVAILABLE` / `QUEUE_FULL`).
+- `throttled`: rate-limit rejection or queue wait expired; HTTP 429 (`RATE_LIMITED` or `QUEUE_TIMEOUT`).
+- `rejected`: invalid request, route/method/path/service/queue/policy admission refusal; documented 400 (`INVALID_REQUEST`), 404 (`INVALID_ROUTE`), 405 (`METHOD_NOT_ALLOWED`), or 503 (`SERVICE_UNAVAILABLE` / `QUEUE_FULL`).
 - `failed`: gateway internal or downstream transport failure before a normal downstream response.
 
 Keep admission outcome, final outcome, HTTP status, and timing distinct. Never count a queued request as forwarded before it is actually forwarded.
@@ -287,9 +287,9 @@ Keep admission outcome, final outcome, HTTP status, and timing distinct. Never c
 
 Required tests include within/over-limit traffic, refill, capacity clamp, concurrency/races, queue ordering/FIFO, total/per-service caps, timeout, cancellation, and no-token outcomes.
 
-### 8.1 Client-to-service data-plane route and service workloads (Approved)
+### 8.1 Client-to-service data-plane route and service workloads (Confirmed scope)
 
-The Gateway data-plane route (`GATEWAY_ROUTE_CONTRACT.md`) and five-service workload contract (`docs/SERVICES_WORKLOAD_CONTRACT.md`) are **approved**:
+The decision record `docs/decisions/2026-12-17-gateway-workload-contract.md` records approval of the fixed `/gateway/` v1 prefix and five workload paths. Its supplemental approval section records the approved `X-Request-ID` correlation rules and Gateway error catalogue. This does not approve other Gateway addendum details or every behavior in the service contract; preserve any separately documented approval gates. `GATEWAY_ROUTE_CONTRACT.md` remains the Gateway technical reference, and `BACKEND_SCHEMA.md` remains authoritative for API and error-envelope shapes.
 
 ```text
 {METHOD} http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}[?query]
@@ -297,12 +297,12 @@ The Gateway data-plane route (`GATEWAY_ROUTE_CONTRACT.md`) and five-service work
 
 - `serviceKey` must exactly match one of the five case-sensitive registry keys (`identity`, `core_api`, `query`, `worker`, `heavy_compute`); the registry's `baseUrl` (`http://127.0.0.1:8001`–`8005`) is the only source of the downstream host (service ports remain internal). Missing downstream path (`/gateway/{key}` or `/gateway/{key}/`) resolves to `/` without substituting a workload path.
 - Supported methods are `GET`, `POST`, `PUT`, `PATCH`, and `DELETE`; unsupported methods (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, etc.) return `405 METHOD_NOT_ALLOWED`.
-- Downstream path length is capped at 2,048 characters (downstream path only, excluding `/gateway/`, `serviceKey`, and query string). Reject `..`, `%2f`, `%5c`, `%00`, literal backslashes, and malformed percent escapes with `404 ROUTE_NOT_FOUND` before forwarding. Preserve `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private` verbatim in v1 without normalization or additional rejection (double-encoded traversal is a documented known limitation); `backend/app/gateway/forwarding.py` uses `_preserve_raw_path()` so `httpx` (`>=0.27,<1.0`, verified on `0.29.0`) does not strip `/./` segments.
+- Downstream path length is capped at 2,048 characters (downstream path only, excluding `/gateway/`, `serviceKey`, and query string). Reject `..`, `%2f`, `%5c`, `%00`, literal backslashes, and malformed percent escapes with `404 INVALID_ROUTE` before forwarding. Preserve `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private` verbatim in v1 without normalization or additional rejection (double-encoded traversal is a documented known limitation); `backend/app/gateway/forwarding.py` uses `_preserve_raw_path()` so `httpx` (`>=0.27,<1.0`, verified on `0.29.0`) does not strip `/./` segments.
 - Preserve method, query string, and body byte-for-byte; filter hop-by-hop headers (including `Connection`-nominated headers) and client `Host`; disable redirect following; never log or persist request bodies, query strings, authorization headers, or secrets; never add route-level priority or client-supplied priority overrides.
-- `X-Request-ID` preserves a valid client-supplied UUID or generates a UUID v4, is forwarded downstream, returned in the Gateway response header, and set as `error.requestId` in Gateway error envelopes (`BACKEND_SCHEMA.md` §5.5). Downstream services echo it back.
+- `X-Request-ID` is the approved canonical correlation header: accept and normalize UUID values, generate a UUID v4 when missing or invalid, use the same value through the lifecycle, forward it downstream, return it in the response header and Gateway error `requestId`, and never use it for authentication or authorization.
 - Services expose diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) for direct monitoring probes (excluded from workload traffic) and the six approved workload operations (`identity`: `POST /verify`; `core_api`: `POST /process`, `GET /items`; `query`: `GET /search`; `worker`: `POST /jobs`; `heavy_compute`: `POST /compute`). Generic `/work` routes must not be used for v1 Locust scenarios. Experiment traffic must pass through the Gateway.
 - Keep simulated service workload responses (`serviceKey`, `route` as path-only such as `"/verify"`, `status`, `durationMs`, `degraded`, `saturated`, optional `requestId`; HTTP `200`/`503`) distinct from the Gateway error envelope; never wrap downstream responses in the Gateway error envelope. Unexpected internal gateway errors return HTTP `500` (`INTERNAL_ERROR`, outcome `failed`) with the standard envelope and `requestId`.
-- Do not change the `/gateway/` prefix or invent business/workload paths or public failure-injection routes without formal approval.
+- The `/gateway/` prefix and the five workload paths above are approved and fixed for v1. Do not change them. Do not invent additional business/workload paths or public failure-injection routes without formal approval.
 
 ## 9. Priority Assignment: Do Not Invent Missing Rules
 
@@ -491,7 +491,7 @@ Run the relevant commands and report actual output. A passing build alone does n
 
 Follow `IMPLEMENTATION_PLAN.md` and do not ask one prompt to build the whole application.
 
-- M0 — Contract freeze. The 24 Gateway and five-service integration decisions are formally approved, and documentation synchronization across all canonical documents is a prerequisite to code implementation.
+- M0 — Contract freeze. The decision record approves the fixed `/gateway/` prefix, five service workload paths, canonical `X-Request-ID` correlation rules, and Gateway error catalogue. Approval status for other separately identified Gateway/service decisions must be established without inferring blanket approval; synchronize canonical documents before dependent implementation.
 - M1 — Repository/development foundation.
 - M2 — Services and registry.
 - M3 — Gateway and DSA.

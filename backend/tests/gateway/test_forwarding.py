@@ -4,9 +4,9 @@ import httpx
 import pytest
 
 from app.gateway.errors import (
-    DOWNSTREAM_TIMEOUT,
-    DOWNSTREAM_UNREACHABLE,
     GatewayError,
+    UPSTREAM_CONNECTION_FAILED,
+    UPSTREAM_TIMEOUT,
 )
 from app.gateway.forwarding import create_async_client, forward_request
 
@@ -127,7 +127,7 @@ def test_forward_maps_connect_error_to_502_single_attempt():
     assert calls == 1
     assert (ei.value.status_code, ei.value.code, ei.value.outcome) == (
         502,
-        DOWNSTREAM_UNREACHABLE,
+        UPSTREAM_CONNECTION_FAILED,
         "failed",
     )
 
@@ -156,7 +156,7 @@ def test_forward_maps_timeout_to_504_single_attempt():
     assert calls == 1
     assert (ei.value.status_code, ei.value.code, ei.value.outcome) == (
         504,
-        DOWNSTREAM_TIMEOUT,
+        UPSTREAM_TIMEOUT,
         "failed",
     )
 
