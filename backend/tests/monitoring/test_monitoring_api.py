@@ -1,6 +1,7 @@
 """Offline API tests for Experiment management and Metrics REST endpoints (M4)."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
@@ -187,6 +188,8 @@ class _ConfigurableSink:
     def __init__(self, *, incomplete: bool = False, dropped: int = 0) -> None:
         self._incomplete = incomplete
         self._dropped = dropped
+        self._initial_incomplete = incomplete
+        self._incomplete_experiments: set[UUID] = set()
 
     async def start(self) -> None:
         return None
@@ -196,6 +199,37 @@ class _ConfigurableSink:
 
     def submit(self, samples: Any) -> None:
         return None
+
+    def mark_evidence_incomplete(
+        self,
+        *,
+        experiment_id: Optional[UUID] = None,
+        reason: Optional[str] = None,
+    ) -> None:
+        self._incomplete = True
+        if experiment_id is not None:
+            self._incomplete_experiments.add(experiment_id)
+
+    def is_experiment_incomplete(self, experiment_id: UUID) -> bool:
+        return experiment_id in self._incomplete_experiments
+
+    def status_for_experiment(self, experiment_id: UUID) -> PersistenceStatus:
+        return PersistenceStatus(
+            db_connected=True,
+            buffer_size=0,
+            buffer_capacity=2000,
+            dropped_count=self._dropped if self._initial_incomplete else 0,
+            rejected_count=0,
+            evidence_incomplete=(
+                self._initial_incomplete or self.is_experiment_incomplete(experiment_id)
+            ),
+            last_error=(
+                "OSError: transient drop"
+                if self._initial_incomplete or self.is_experiment_incomplete(experiment_id)
+                else None
+            ),
+            last_flush_at=_utc(0),
+        )
 
     def status(self) -> PersistenceStatus:
         return PersistenceStatus(
@@ -505,3 +539,112 @@ def test_collector_failures_mark_experiment_completeness_false_even_after_collec
         res_clean = client.get(f"/api/v1/experiments/{exp_clean}/results")
         assert res_clean.status_code == 200
         assert res_clean.json()["completeness"]["evidenceComplete"] is True
+
+
+def test_collector_and_sink_incompleteness_is_isolated_between_experiments():
+    svc_repo = _FakeServiceRepo()
+    exp_repo = _FakeExperimentRepo()
+    exp_a = uuid4()
+    exp_b = uuid4()
+    for eid, name in ((exp_a, "Experiment A"), (exp_b, "Experiment B")):
+        exp_repo.experiments[eid] = ExperimentRecord(
+            id=eid,
+            name=name,
+            scenario_key="normal",
+            policy_mode="fixed",
+            # The M5 runner is not implemented yet.  These completed records let
+            # the results endpoint isolate evidence completeness while the M4
+            # collector is manually active for the regression scenario.
+            status="completed",
+            traffic_config={"users": 5, "spawnRate": 1, "durationSeconds": 60},
+            created_at=_utc(0),
+            started_at=_utc(0),
+            ended_at=_utc(10),
+        )
+
+    identity_id = service_id_for_key("identity")
+    metric_repo = _FakeMetricRepo(
+        [
+            MetricSampleRecord(
+                experiment_id=exp_a,
+                service_id=identity_id,
+                source="gateway",
+                observed_at=_utc(1),
+                latency_ms=10.0,
+                rps=5.0,
+                error_rate=0.0,
+                queue_depth=0,
+                sample_count=50,
+            ),
+            MetricSampleRecord(
+                experiment_id=exp_b,
+                service_id=identity_id,
+                source="gateway",
+                observed_at=_utc(2),
+                latency_ms=10.0,
+                rps=5.0,
+                error_rate=0.0,
+                queue_depth=0,
+                sample_count=50,
+            ),
+        ]
+    )
+    sink = _ConfigurableSink()
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=metric_repo,
+        persistence_sink=sink,
+    )
+
+    with TestClient(app) as client:
+        collector = app.state.monitoring_collector
+        original_read = collector._gateway_source.read
+
+        async def no_service_results(_targets: Any) -> List[Any]:
+            return []
+
+        failure_seen = asyncio.Event()
+
+        def failing_gateway_read(_service_key: str, _now: datetime) -> Any:
+            failure_seen.set()
+            raise RuntimeError("gateway snapshot failure")
+
+        async def fail_a_then_start_clean_b() -> None:
+            collector._service_source.fetch_all = no_service_results  # type: ignore[method-assign]
+            collector._gateway_source.read = failing_gateway_read  # type: ignore[method-assign]
+            await collector.start(exp_a)
+            await asyncio.wait_for(failure_seen.wait(), timeout=1.0)
+            await collector.stop()
+
+            collector._gateway_source.read = original_read  # type: ignore[method-assign]
+            await collector.start(exp_b)
+
+        client.portal.call(fail_a_then_start_clean_b)
+        assert collector.active_experiment_id == exp_b
+        assert collector.is_experiment_incomplete(exp_a) is True
+        assert collector.is_experiment_incomplete(exp_b) is False
+
+        # B is currently active and clean: it must not inherit A's loss marker.
+        results_b = client.get(f"/api/v1/experiments/{exp_b}/results")
+        assert results_b.status_code == 200
+        completeness_b = results_b.json()["completeness"]
+        assert completeness_b["evidenceComplete"] is True
+        assert "Monitoring collector reported incomplete evidence." not in completeness_b["warnings"]
+        assert "Active persistence sink reported incomplete evidence." not in completeness_b["warnings"]
+
+        metrics_b = client.get(f"/api/v1/experiments/{exp_b}/metrics")
+        assert metrics_b.status_code == 200
+        assert metrics_b.json()["completeness"]["evidenceComplete"] is True
+
+        # A remains historically incomplete after B starts.
+        results_a = client.get(f"/api/v1/experiments/{exp_a}/results")
+        assert results_a.status_code == 200
+        assert results_a.json()["completeness"]["evidenceComplete"] is False
+
+        metrics_a = client.get(f"/api/v1/experiments/{exp_a}/metrics")
+        assert metrics_a.status_code == 200
+        assert metrics_a.json()["completeness"]["evidenceComplete"] is False
+
+        client.portal.call(collector.stop)

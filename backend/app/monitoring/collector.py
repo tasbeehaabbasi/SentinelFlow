@@ -195,7 +195,14 @@ class MonitoringCollector:
             mark_fn = getattr(self._sink, "mark_evidence_incomplete", None)
             if callable(mark_fn):
                 try:
-                    mark_fn(reason=reason)
+                    mark_fn(experiment_id=experiment_id, reason=reason)
+                except TypeError:
+                    # Keep supporting persistence sinks that implemented the
+                    # pre-isolation, reason-only hook.
+                    try:
+                        mark_fn(reason=reason)
+                    except Exception:
+                        pass
                 except Exception:
                     pass
 

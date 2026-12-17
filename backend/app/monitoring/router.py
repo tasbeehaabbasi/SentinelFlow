@@ -174,10 +174,17 @@ def _require_repo(request: Request, attr_name: str, label: str) -> Any:
     return repo
 
 
-def _sink_status(request: Request) -> Optional[PersistenceStatus]:
+def _sink_status(
+    request: Request,
+    experiment_id: Optional[UUID] = None,
+) -> Optional[PersistenceStatus]:
     sink = getattr(request.app.state, "persistence_sink", None)
     if sink is None:
         return None
+    if experiment_id is not None:
+        scoped_status = getattr(sink, "status_for_experiment", None)
+        if callable(scoped_status):
+            return scoped_status(experiment_id)
     return sink.status()
 
 
@@ -190,8 +197,8 @@ def _collector_incomplete_for_experiment(
         return False
     if exp_id is not None:
         check_fn = getattr(collector, "is_experiment_incomplete", None)
-        if callable(check_fn) and check_fn(exp_id):
-            return True
+        if callable(check_fn):
+            return bool(check_fn(exp_id))
         if getattr(collector, "active_experiment_id", None) != exp_id:
             return False
     stats_fn = getattr(collector, "stats", None)
@@ -326,7 +333,7 @@ def create_monitoring_router() -> APIRouter:
         metric_summary = await metric_repo.summarize_by_experiment(exp_id)
         summary_dict = exp.summary or {}
         sink = getattr(request.app.state, "persistence_sink", None)
-        sink_status = sink.status() if sink is not None else None
+        sink_status = _sink_status(request, exp_id)
         collector = getattr(request.app.state, "monitoring_collector", None)
         is_active_collector = (
             collector is not None and collector.active_experiment_id == exp_id
@@ -415,7 +422,7 @@ def create_monitoring_router() -> APIRouter:
         sink = getattr(request.app.state, "persistence_sink", None)
         completeness = _build_samples_completeness(
             samples,
-            _sink_status(request),
+            _sink_status(request, exp_id),
             sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
             collector_incomplete=_collector_incomplete_for_experiment(request, exp_id),
         )
@@ -522,7 +529,7 @@ def create_monitoring_router() -> APIRouter:
         sink = getattr(request.app.state, "persistence_sink", None)
         completeness = _build_samples_completeness(
             samples,
-            _sink_status(request),
+            _sink_status(request, exp_id),
             sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
             collector_incomplete=_collector_incomplete_for_experiment(request, exp_id),
         )

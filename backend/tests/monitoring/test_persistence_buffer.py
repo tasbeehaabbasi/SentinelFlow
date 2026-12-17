@@ -18,6 +18,7 @@ from app.monitoring.persistence import (
     DEFAULT_MAX_BACKOFF_SECONDS,
     DEFAULT_STOP_TIMEOUT_SECONDS,
     BufferedMetricPersistenceSink,
+    UnavailablePersistenceSink,
 )
 
 
@@ -433,13 +434,20 @@ async def test_stop_respects_bounded_timeout_if_writer_hangs():
 async def test_mark_evidence_incomplete_persists_across_successful_flushes_without_inflating_counts():
     writer = FakeWriter()
     sink = BufferedMetricPersistenceSink(writer, batch_size=2, flush_interval_seconds=60.0)
+    experiment_id = uuid4()
 
-    sink.mark_evidence_incomplete(reason="gateway_read_failed: RuntimeError")
+    sink.mark_evidence_incomplete(
+        experiment_id=experiment_id,
+        reason="gateway_read_failed: RuntimeError",
+    )
     st_before = sink.status()
     assert st_before.evidence_incomplete is True
     assert st_before.dropped_count == 0
     assert st_before.rejected_count == 0
     assert st_before.last_error == "gateway_read_failed: RuntimeError"
+    assert sink.is_experiment_incomplete(experiment_id) is True
+    assert sink.status_for_experiment(experiment_id).evidence_incomplete is True
+    assert sink.status_for_experiment(uuid4()).evidence_incomplete is False
 
     # Subsequent successful flush must preserve evidence_incomplete=True.
     sink.submit([_sample(1), _sample(2)])
@@ -450,3 +458,21 @@ async def test_mark_evidence_incomplete_persists_across_successful_flushes_witho
     assert st_after.dropped_count == 0
     assert st_after.rejected_count == 0
     assert st_after.evidence_incomplete is True
+
+
+def test_unavailable_sink_scopes_loss_to_the_affected_experiment():
+    sink = UnavailablePersistenceSink()
+    exp_a = uuid4()
+    exp_b = uuid4()
+
+    sink.mark_evidence_incomplete(
+        experiment_id=exp_a,
+        reason="gateway_read_failed: RuntimeError",
+    )
+    sink.submit([_sample(1, experiment_id=exp_a)])
+
+    assert sink.status().evidence_incomplete is True
+    assert sink.status_for_experiment(exp_a).evidence_incomplete is True
+    assert sink.status_for_experiment(exp_a).dropped_count == 1
+    assert sink.status_for_experiment(exp_b).evidence_incomplete is False
+    assert sink.status_for_experiment(exp_b).dropped_count == 0
