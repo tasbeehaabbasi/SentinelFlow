@@ -22,10 +22,17 @@ from app.monitoring.models import (
     MetricSampleRecord,
     PersistenceStatus,
 )
+from app.monitoring.lifecycle import (
+    ExperimentLifecycleStartupError,
+    ExperimentLifecycleStopError,
+)
 from app.monitoring.persistence import UnavailablePersistenceSink
 from app.monitoring.repositories import (
+    ActiveExperimentConflictError,
     DEFAULT_EXPERIMENTS_LIMIT,
     DEFAULT_LIST_LIMIT,
+    ExperimentNotFoundError,
+    InvalidExperimentTransitionError,
     MAX_EXPERIMENTS_LIMIT,
     MAX_LIST_LIMIT,
     VALID_METRIC_SOURCES,
@@ -172,6 +179,17 @@ def _require_repo(request: Request, attr_name: str, label: str) -> Any:
             f"{label} is unavailable because database persistence is not configured.",
         )
     return repo
+
+
+def _require_experiment_lifecycle(request: Request) -> Any:
+    lifecycle = getattr(request.app.state, "experiment_lifecycle", None)
+    if lifecycle is None:
+        raise MonitoringApiError(
+            503,
+            "PERSISTENCE_UNAVAILABLE",
+            "Experiment lifecycle is unavailable because database persistence is not configured.",
+        )
+    return lifecycle
 
 
 def _sink_status(
