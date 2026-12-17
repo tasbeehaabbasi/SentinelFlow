@@ -2,9 +2,9 @@
 
 Academic prototype for an adaptive API gateway, five simulated microservices, rate limiting, priority queuing, monitoring, and predictive failure-risk control.
 
-## Backend Setup (Python 3.12)
+## Backend Setup (Python >= 3.10)
 
-The backend requires `Python >= 3.10` and **recommends Python 3.12** (targeted against Python 3.12.4) in a single virtual environment located at `SentinelFlow/.venv`.
+The backend requires `Python >= 3.10`, recommends `Python 3.12.4`, and is also verified on `Python 3.14.6` (with `asyncpg 0.32.0`) in a single virtual environment located at `SentinelFlow/.venv`.
 
 ### 1. Create the Virtual Environment
 

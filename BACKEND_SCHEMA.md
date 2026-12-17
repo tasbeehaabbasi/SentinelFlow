@@ -367,6 +367,26 @@ Gateway data-plane error mappings specified by `GATEWAY_ROUTE_CONTRACT.md` §8.2
 
 The Gateway must **not** wrap downstream HTTP responses in this error envelope; downstream statuses and bodies are forwarded unchanged.
 
+*(Note: In v1 bounded-queue admission per `docs/TRAFFIC_MANAGEMENT_CONTRACT.md` §5, token-exhausted requests wait in the bounded queue rather than failing immediately with `429 RATE_LIMITED`; thus `RATE_LIMITED` remains catalogue-reserved in v1 queue mode while actual over-limit failures emit `503 QUEUE_FULL` or `429 QUEUE_TIMEOUT`.)*
+
+### 5.5.1 Control-plane REST error codes (`PROPOSED` — see `docs/decisions/M0_DECISION_REGISTER.md` `M0-DEC-03`)
+
+All `/api/v1/*` management endpoints also use the Section 5.5 error envelope above. Unlike the approved Gateway `/gateway/*` data-plane catalogue above (which remains strictly separate), the control-plane error-code list below documents currently implemented codes alongside planned M5/M7 codes and **requires formal team/project authorization** before M0 closure:
+
+| Situation | HTTP | `error.code` | Status | Source / Scope |
+|---|---:|---|---|---|
+| FastAPI/Pydantic query, path, or JSON payload validation failure | 400 | `VALIDATION_ERROR` | Proposed (implemented) | `backend/app/main.py`, `backend/app/monitoring/router.py` |
+| Unhandled Starlette HTTP 400 on non-gateway routes | 400 | `INVALID_REQUEST` | Proposed (implemented) | `backend/app/main.py` exception handler |
+| Unhandled Starlette HTTP 404 on non-gateway routes | 404 | `INVALID_ROUTE` | Proposed (implemented) | `backend/app/main.py` exception handler |
+| Unhandled Starlette HTTP 405 on non-gateway routes | 405 | `METHOD_NOT_ALLOWED` | Proposed (implemented) | `backend/app/main.py` exception handler |
+| Experiment UUID does not exist | 404 | `EXPERIMENT_NOT_FOUND` | Proposed (implemented) | `backend/app/monitoring/router.py` |
+| Service UUID does not exist | 404 | `SERVICE_NOT_FOUND` | Proposed (implemented) | `backend/app/monitoring/router.py` |
+| Attempt to start an experiment while another is active | 409 | `EXPERIMENT_ALREADY_RUNNING` | Proposed (schema §4.3/§5.5; M5 runner) | `BACKEND_SCHEMA.md` §4.3 & §5.5 |
+| Illegal experiment lifecycle state transition | 409 | `INVALID_STATE_TRANSITION` | Proposed (for M5 runner) | `backend/app/monitoring/repositories.py` |
+| Invalid or out-of-bounds adaptive policy proposal | 400 | `INVALID_POLICY_PROPOSAL` | Proposed (for M7 / `/api/v1/policies/validate`) | `backend/app/gateway/policy.py` |
+| Persistence repository or database unavailable | 503 | `PERSISTENCE_UNAVAILABLE` | Proposed (implemented) | `backend/app/monitoring/router.py` |
+| Unexpected internal backend error | 500 | `INTERNAL_ERROR` | Proposed (implemented) | `backend/app/main.py` |
+
 ### 5.6 Simulated service workload response (separate contract)
 
 Downstream simulated workload responses (`docs/SERVICES_WORKLOAD_CONTRACT.md` §3) use a separate JSON structure from the Section 5.5 Gateway error envelope:

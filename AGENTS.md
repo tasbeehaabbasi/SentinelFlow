@@ -33,15 +33,16 @@ Prioritize correctness, explainability, repeatability, integration, and verifiab
 
 Before any task, read this file and the relevant project documents. The supplied project set is:
 
-1. `SentinelFlow SRS-3.docx` — academic requirements, motivation, scope, stakeholders, scenarios, and system-design diagrams.
+1. `SentinelFlow SRS-3.docx` — historical academic context (motivation, stakeholders, diagrams). **Not present in this repository**; when any older SRS statement conflicts with the consolidated v1 contracts, the consolidated Markdown documents govern.
 2. `PRD.md` — product goals, scope, functional requirements, product behavior, success criteria, and canonical product-level defaults.
 3. `TRD.md` — technical architecture, component boundaries, algorithms, process layout, ML pipeline, controller behavior, and test strategy.
 4. `APP_FLOW.md` — end-to-end system behavior, operator journeys, request lifecycle, adaptive feedback, and scenario flows.
 5. `BACKEND_SCHEMA.md` — authoritative database schema, API paths/payloads, field names, enums, response/error shapes, and WebSocket contract.
 6. `IMPLEMENTATION_PLAN.md` — milestone order, dependencies, definitions of done, integration strategy, and suggested work allocation.
-7. `UI_UX_BRIEF.md` — visual direction only, if it is later created and approved. It has not been supplied in the current project document set; do not invent it or treat speculative styling as approved.
-8. `GATEWAY_ROUTE_CONTRACT.md` — canonical Gateway data-plane technical contract. The decision record `docs/decisions/2026-12-17-gateway-workload-contract.md` records approval of the fixed `/gateway/` prefix, five workload paths, canonical `X-Request-ID` correlation, and the Gateway error catalogue; it does not establish blanket approval of the remaining Gateway details.
-9. `docs/SERVICES_WORKLOAD_CONTRACT.md` — canonical five-service profiles, workload operations, diagnostic endpoints, response payloads, and degradation/saturation contract. The decision record confirms the five workload paths; it does not by itself approve every service behavior in this document.
+7. `UI_UX_BRIEF.md` — visual direction only, **not yet created or supplied** in the current project document set (deferred to Frontend M8; non-blocking for M0–M7 backend/ML contracts). Do not invent it or treat speculative styling as approved.
+8. `GATEWAY_ROUTE_CONTRACT.md` — canonical Gateway data-plane technical contract. The decision record `docs/decisions/2026-12-17-gateway-workload-contract.md` records approval of the fixed `/gateway/` prefix, five workload paths, canonical `X-Request-ID` correlation, and the Gateway error catalogue; remaining Gateway details are tracked as open proposals in `docs/decisions/M0_DECISION_REGISTER.md`.
+9. `docs/SERVICES_WORKLOAD_CONTRACT.md` — canonical five-service profiles, workload operations, diagnostic endpoints, response payloads, and degradation/saturation contract. The decision record confirms the five workload paths; remaining service simulation/diagnostic details are tracked in `docs/decisions/M0_DECISION_REGISTER.md`.
+10. `docs/MONITORING_INTERFACE_CONTRACT.md` — Monitoring & Persistence shared interface contract (Decisions D1–D6 remain proposed recommendations tracked in `docs/decisions/M0_DECISION_REGISTER.md` until formally approved).
 
 Use the documents according to their responsibility:
 
@@ -491,7 +492,7 @@ Run the relevant commands and report actual output. A passing build alone does n
 
 Follow `IMPLEMENTATION_PLAN.md` and do not ask one prompt to build the whole application.
 
-- M0 — Contract freeze. The decision record approves the fixed `/gateway/` prefix, five service workload paths, canonical `X-Request-ID` correlation rules, and Gateway error catalogue. Approval status for other separately identified Gateway/service decisions must be established without inferring blanket approval; synchronize canonical documents before dependent implementation.
+- M0 — Contract freeze. The decision record `docs/decisions/2026-12-17-gateway-workload-contract.md` approves the fixed `/gateway/` prefix, five service workload paths, canonical `X-Request-ID` correlation rules, and Gateway error catalogue. All remaining Gateway, service, control-plane error, and Monitoring (D1–D6) approval gates are tracked as explicit proposals in `docs/decisions/M0_DECISION_REGISTER.md` and must be resolved before M0 is declared closed.
 - M1 — Repository/development foundation.
 - M2 — Services and registry.
 - M3 — Gateway and DSA.
