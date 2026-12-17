@@ -10,7 +10,7 @@
 
 ## 1. Project overview
 
-SentinelFlow — Microservice API Rate Limiter & Failure Predictor — is an academic, non-production Python/FastAPI API Gateway prototype. Its intended loop is **Observe → Predict → Decide → Recover**.
+SentinelFlow — Microservice API Rate Limiter & Failure Predictor — is an academic, non-production Python/FastAPI API Gateway prototype. Its intended loop is **Observe → Predict → Decide → Enforce → Evaluate**.
 
 The Gateway routes requests to five simulated services, applies rate limiting and bounded queueing, and records request outcomes. Monitoring collects service/Gateway metrics. An IDS/ML predictor estimates degradation risk over the next five seconds. A separate adaptive controller can later propose bounded rate-limit changes; the Gateway enforces the policy.
 
@@ -50,7 +50,7 @@ An earlier application-level M3/M4 integration test verified actual retained que
 
 | Milestone | Assessment |
 |---|---|
-| **M0 — Contract freeze** | **Not formally closed.** Major decisions are recorded, but the full Definition of Done needs a fresh audit. |
+| **M0 — Contract freeze** | **Not formally closed.** Major decisions are recorded, and remaining open gates/discrepancies are tracked as proposals in `docs/decisions/M0_DECISION_REGISTER.md` awaiting team approval. |
 | **M1 — Repository foundation** | Foundation exists; do not assume the full DoD has been reverified. |
 | **M2 — Services and registry** | Must verify all five services, workload paths, health/metrics, registry, and controlled degradation. |
 | **M3 — Gateway and DSA** | Substantial implementation and focused verification; recheck full Token Bucket, queue, concurrency, lifecycle, and integration DoD. |

@@ -139,6 +139,7 @@ Returns: `serviceKey`, `name`, `priority`, `configuredRpsLimit`, `enabled`, `rea
 - `queueDepth` is always `null` at the service level (the Gateway owns the priority queue).
 - `isStale` is always `false` at the service endpoint; staleness (`> 3` seconds) is determined by the Monitoring collector.
 - Timestamps are UTC ISO-8601 with a `Z` suffix.
+- **p95 calculation note (`M0-DEC-02`):** Service `/metrics` computes `latencyMs` using linear interpolation (`backend/app/services/simulation.py::_percentile`), whereas Gateway monitoring (`backend/app/monitoring/rolling_window.py::_nearest_rank_p95`) uses nearest-rank (`ceil(0.95 * n) - 1`). At small 10-second sample counts (`n < 20`), service and gateway `latencyMs` values differ due to both formula and proxy/queue overhead; per `MONITORING_INTERFACE_CONTRACT.md` D1, ML feature vectors consume the Gateway `latencyMs` series.
 
 ### Simulated CPU model (not hardware measurement)
 

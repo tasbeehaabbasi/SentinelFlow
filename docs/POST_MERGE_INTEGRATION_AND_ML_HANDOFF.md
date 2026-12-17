@@ -2,8 +2,12 @@
 
 **Audit Date:** 2026-12-16  
 **Repository Root:** `D:\Aun\SentinelFlow\SentinelFlow`  
-**Active Branch:** `develop` (`1d5436a` — `Merge pull request #3 Monitoring`)  
-**Scope:** Read-only post-merge technical audit of Gateway, Microservices, Monitoring, Persistence, Locust readiness, and ML handoff preparation. No existing source files, configuration files, or database state were modified.
+**Active Branch (at audit time):** `develop` (`1d5436a` — `Merge pull request #3 Monitoring`)
+**Scope:** Historical point-in-time post-merge technical audit of Gateway, Microservices, Monitoring, Persistence, Locust readiness, and ML handoff preparation. No existing source files, configuration files, or database state were modified during that audit.
+
+> **Status Reconciliation (2026-12-17 — `Monitoring` branch):** This document records a dated `2026-12-16` snapshot of `develop` (`1d5436a`). Subsequent commits on `Monitoring` (`68cd975` and `4f44490`) superseded several Gateway error codes and Monitoring integration findings below:
+> - **Gateway error catalogue (`4f44490`, approved in `docs/decisions/2026-12-17-gateway-workload-contract.md`):** `ROUTE_NOT_FOUND` → `INVALID_ROUTE` (`404`); `DOWNSTREAM_TIMEOUT` → `UPSTREAM_TIMEOUT` (`504`); `DOWNSTREAM_CONNECTION_FAILED` / `DOWNSTREAM_UNREACHABLE` → `UPSTREAM_CONNECTION_FAILED` (`502`); `QueueTimeoutError` maps to `429 QUEUE_TIMEOUT` (not `RATE_LIMITED`); unsupported methods return `405 METHOD_NOT_ALLOWED`. Do **not** implement the superseded `ROUTE_NOT_FOUND` or `DOWNSTREAM_*` strings below.
+> - **Monitoring integration (`68cd975`):** `backend/app/main.py` lifespan now wires `DatabasePool`, `MetricSampleRepository`, `ServiceRepository`, `ExperimentRepository`, `BufferedMetricPersistenceSink` / `UnavailablePersistenceSink`, `GatewayRollingWindow`, `MonitoringCollector` (D1 Option A `observed_at` cycle stamping + `metadata["service_observed_at"]`), `active_experiment_id` forwarding, and `monitoring/router.py` REST endpoints. Remaining unapproved D1–D6 / environment / M5 Locust items are tracked in [`docs/decisions/M0_DECISION_REGISTER.md`](./decisions/M0_DECISION_REGISTER.md).
 
 ---
 

@@ -256,16 +256,20 @@ Canonical request outcomes:
 - `rejected`: Request refused due to route, service, queue, or admission policy.
 - `failed`: Gateway or downstream transport failure.
 
-HTTP mappings:
+HTTP mappings (authoritative Gateway error catalogue per `BACKEND_SCHEMA.md` §5.5 and `GATEWAY_ROUTE_CONTRACT.md` §8.2):
 
-| Situation | HTTP Status |
-|---|---:|
-| Unknown route/service | 404 |
-| Rate limit / queue timeout | 429 |
-| Queue full | 503 |
-| Disabled/unavailable service | 503 |
-| Downstream connection failure | 502 |
-| Downstream timeout | 504 |
+| Situation | HTTP Status | Error Code | Outcome |
+|---|---:|---|---|
+| Invalid request | 400 | `INVALID_REQUEST` | `rejected` |
+| Unknown route/service or invalid path | 404 | `INVALID_ROUTE` | `rejected` |
+| Unsupported HTTP method | 405 | `METHOD_NOT_ALLOWED` | `rejected` |
+| Explicit rate-limit rejection (reserved in queue mode) | 429 | `RATE_LIMITED` | `throttled` |
+| Queue wait expired | 429 | `QUEUE_TIMEOUT` | `throttled` |
+| Queue full | 503 | `QUEUE_FULL` | `rejected` |
+| Disabled/unavailable service | 503 | `SERVICE_UNAVAILABLE` | `rejected` |
+| Downstream connection failure | 502 | `UPSTREAM_CONNECTION_FAILED` | `failed` |
+| Downstream timeout | 504 | `UPSTREAM_TIMEOUT` | `failed` |
+| Unexpected internal gateway error | 500 | `INTERNAL_ERROR` | `failed` |
 
 Default downstream timeout: 3 seconds.
 
