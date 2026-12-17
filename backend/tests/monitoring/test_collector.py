@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from app.monitoring.collector import CollectorStats, MonitoringCollector
+from app.monitoring.persistence import BufferedMetricPersistenceSink
 from app.monitoring.models import (
     CANONICAL_SERVICE_KEYS,
     MetricPersistenceSink,
@@ -936,3 +937,159 @@ async def test_future_beyond_tolerance_service_payload_builds_paired_unavailable
     assert all(r.metadata["unavailable_reason"] == "invalid_payload" for r in svc_rows)
     assert all("service_observed_at" not in r.metadata for r in svc_rows)
     assert collector.stats().validation_rejections == 5
+
+
+class _RecordingWriter:
+    def __init__(self) -> None:
+        self.written: List[MetricSampleRecord] = []
+
+    async def insert_batch(self, records: Sequence[MetricSampleRecord]) -> int:
+        batch = list(records)
+        self.written.extend(batch)
+        return len(batch)
+
+
+@pytest.mark.asyncio
+async def test_gateway_read_failure_marks_incomplete_without_double_counting_or_zero_fill():
+    exp_id = uuid4()
+    cycle_now = _utc(50.0)
+    writer = _RecordingWriter()
+    sink = BufferedMetricPersistenceSink(writer, batch_size=20, flush_interval_seconds=60.0)
+
+    class RaisingGatewaySource:
+        def read(self, service_key: str, now: datetime) -> GatewayReading:
+            if service_key == "identity":
+                raise RuntimeError("window lock poisoned")
+            return GatewayReading(
+                service_key=service_key,
+                observed_at=now,
+                snapshot=_make_gateway_snapshot(now),
+                queue_depth=0,
+            )
+
+    collector = _make_collector(
+        gateway_source=RaisingGatewaySource(),
+        sink=sink,
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    # 5 service rows + 4 non-failing gateway rows (identity gateway omitted rather than zero-filled).
+    assert len(rows) == 9
+    assert not any(
+        r.service_id == service_id_for_key("identity") and r.source == "gateway"
+        for r in rows
+    )
+
+    stats = collector.stats()
+    assert stats.gateway_read_errors == 1
+    assert stats.validation_rejections == 0
+    assert stats.submit_errors == 0
+    assert stats.evidence_incomplete is True
+    assert stats.last_error == "gateway_read_failed: RuntimeError"
+    assert collector.is_experiment_incomplete(exp_id) is True
+
+    sink_status = sink.status()
+    assert sink_status.evidence_incomplete is True
+    assert sink_status.dropped_count == 0
+    assert sink_status.rejected_count == 0
+
+
+@pytest.mark.asyncio
+async def test_gateway_source_snapshot_and_queue_depth_errors_count_once_each():
+    exp_id = uuid4()
+    cycle_now = _utc(55.0)
+
+    def flaky_snapshot(key: str, now: datetime) -> GatewayWindowSnapshot:
+        if key == "identity":
+            raise RuntimeError("snapshot broken")
+        return _make_gateway_snapshot(now)
+
+    def flaky_depth(key: str) -> int:
+        if key == "query":
+            raise RuntimeError("queue manager broken")
+        return 1
+
+    collector = _make_collector(
+        gateway_source=GatewayMetricsSource(
+            FakeRollingWindow(flaky_snapshot),
+            flaky_depth,
+        ),
+        sink=FakeSink(),
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    # identity gateway omitted (snapshot failed); query gateway kept with queue_depth=None.
+    assert len(rows) == 9
+    query_gw = next(
+        r for r in rows if r.service_id == service_id_for_key("query") and r.source == "gateway"
+    )
+    assert query_gw.queue_depth is None
+
+    stats = collector.stats()
+    assert stats.gateway_read_errors == 2
+    assert stats.validation_rejections == 0
+    assert stats.evidence_incomplete is True
+    assert collector.is_experiment_incomplete(exp_id) is True
+
+
+@pytest.mark.asyncio
+async def test_validation_rejection_and_submit_failure_persist_incomplete_after_healthy_cycles():
+    exp_id = uuid4()
+    writer = _RecordingWriter()
+    sink = BufferedMetricPersistenceSink(writer, batch_size=5, flush_interval_seconds=60.0)
+
+    bad_payload = True
+
+    def service_handler(target: ServiceTarget) -> ServiceFetchResult:
+        if bad_payload and target.key == "identity":
+            return ServiceFetchResult(
+                service_key="identity",
+                ok=True,
+                payload={"observedAt": "not-a-timestamp", "cpu": -5},
+                reason=None,
+                duration_ms=1.0,
+            )
+        return ServiceFetchResult(
+            service_key=target.key,
+            ok=True,
+            payload=_make_service_payload(target.key, observed_at=_utc(60.0)),
+            reason=None,
+            duration_ms=1.0,
+        )
+
+    collector = _make_collector(
+        service_source=FakeServiceSource(service_handler),
+        sink=sink,
+        clock=lambda: _utc(60.0),
+    )
+
+    await collector.run_cycle(exp_id)
+    assert collector.stats().validation_rejections == 1
+    assert collector.stats().evidence_incomplete is True
+    assert collector.is_experiment_incomplete(exp_id) is True
+    assert sink.status().evidence_incomplete is True
+    assert sink.status().rejected_count == 0
+
+    # Later healthy cycle + real flush must NOT reset completeness back to complete.
+    bad_payload = False
+    await collector.run_cycle(exp_id)
+    await sink.flush_once()
+
+    assert collector.stats().cycles_completed == 2
+    assert collector.stats().validation_rejections == 1
+    assert collector.stats().evidence_incomplete is True
+    assert collector.is_experiment_incomplete(exp_id) is True
+    assert sink.status().evidence_incomplete is True
+
+    # Submission error also marks collector & experiment incomplete permanently.
+    failing_sink = FakeSink(error_on_calls=(1,))
+    exp2_id = uuid4()
+    sub_collector = _make_collector(sink=failing_sink, clock=lambda: _utc(70.0))
+    await sub_collector.run_cycle(exp2_id)
+    await sub_collector.run_cycle(exp2_id)
+    sub_stats = sub_collector.stats()
+    assert sub_stats.submit_errors == 1
+    assert sub_stats.evidence_incomplete is True
+    assert sub_collector.is_experiment_incomplete(exp2_id) is True

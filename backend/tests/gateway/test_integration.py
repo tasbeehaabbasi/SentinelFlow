@@ -15,7 +15,7 @@ from app.gateway.errors import GatewayError
 from app.gateway.forwarding import create_async_client
 from app.gateway.pipeline import execute_gateway_request
 from app.gateway.policy import PolicyProposal, PolicyVersionTracker, apply_policy_proposal
-from app.gateway.recorder import InMemoryLifecycleRecorder
+from app.gateway.recorder import InMemoryLifecycleRecorder, utc_now
 from app.gateway.registry import ServiceRegistry
 from app.gateway.traffic import TrafficManager
 from app.main import create_app
@@ -638,3 +638,293 @@ def test_unsupported_methods_reach_pipeline_record_lifecycle_and_skip_traffic_ma
         405,
         "rejected",
     )
+
+
+class _SignalingRecorder(InMemoryLifecycleRecorder):
+    def __init__(self) -> None:
+        super().__init__()
+        self.queued_event_seen = asyncio.Event()
+
+    def record_queued(
+        self,
+        request_id: str,
+        service_key: str,
+        *,
+        experiment_id: str | None = None,
+        occurred_at=None,
+    ) -> None:
+        super().record_queued(
+            request_id,
+            service_key,
+            experiment_id=experiment_id,
+            occurred_at=occurred_at,
+        )
+        self.queued_event_seen.set()
+
+
+class _BlockingAsyncTransport(httpx.AsyncBaseTransport):
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self._release = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.entered.set()
+        await self._release.wait()
+        return httpx.Response(200, content=b"ok")
+
+
+def test_queue_wait_cancellation_closes_queued_lifecycle_without_inflating_errors():
+    async def scenario() -> None:
+        clock = FakeClock(100.0)
+        cfg = _enabled_config(
+            queue_max_wait_seconds=2.0,
+            service_rps_limits={
+                "identity": 80.0,
+                "core_api": 60.0,
+                "query": 100.0,
+                "worker": 1.0,
+                "heavy_compute": 20.0,
+            },
+        )
+        reg = ServiceRegistry.from_config(cfg)
+        tm = TrafficManager.from_config(
+            service_limits={rec.key: rec.configured_rps_limit for rec in reg.list()},
+            clock=clock,
+        )
+        recorder = _SignalingRecorder()
+        window = GatewayRollingWindow(window_seconds=10.0)
+
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=b"ok")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as client:
+            immediate = await execute_gateway_request(
+                method="POST",
+                raw_path="/gateway/worker/jobs",
+                query_string="",
+                headers={},
+                body=b"{}",
+                request_id="req-immediate",
+                config=cfg,
+                registry=reg,
+                traffic_manager=tm,
+                http_client=client,
+                recorder=recorder,
+            )
+            assert immediate.status_code == 200
+
+            task = asyncio.create_task(
+                execute_gateway_request(
+                    method="POST",
+                    raw_path="/gateway/worker/jobs",
+                    query_string="",
+                    headers={},
+                    body=b"{}",
+                    request_id="req-queued-cancel",
+                    config=cfg,
+                    registry=reg,
+                    traffic_manager=tm,
+                    http_client=client,
+                    recorder=recorder,
+                )
+            )
+            await recorder.queued_event_seen.wait()
+            assert tm.queue_stats().per_service_depth.get("worker", 0) == 1
+
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert tm.queue_stats().global_depth == 0
+        assert tm.queue_stats().per_service_depth.get("worker", 0) == 0
+        assert tm.snapshot("worker").tokens == pytest.approx(0.0)
+
+        queued_events = recorder.list_queued_events()
+        assert [ev.request_id for ev in queued_events] == ["req-queued-cancel"]
+
+        records = recorder.list_records()
+        cancel_records = [rec for rec in records if rec.request_id == "req-queued-cancel"]
+        assert len(cancel_records) == 1
+        rec = cancel_records[0]
+        assert rec.admission_outcome == "queued"
+        assert rec.final_outcome == "rejected"
+        assert rec.status_code == 499
+        assert rec.queued_at is not None
+        assert rec.queue_wait_ms is not None and rec.queue_wait_ms >= 0.0
+
+        # Every queued event has a matching terminal lifecycle record (no orphans).
+        terminal_ids = {item.request_id for item in records}
+        assert all(ev.request_id in terminal_ids for ev in queued_events)
+
+        for item in records:
+            window.on_record(item)
+        snap = window.snapshot("worker", now=utc_now())
+        assert snap.sample_count == 1
+        assert snap.error_rate == pytest.approx(0.0)
+
+        await tm.close()
+
+    asyncio.run(scenario())
+
+
+def test_forwarding_cancellation_records_single_non_failure_terminal_outcome():
+    async def scenario() -> None:
+        cfg = _enabled_config()
+        reg = ServiceRegistry.from_config(cfg)
+        tm = TrafficManager.from_config(
+            service_limits={rec.key: rec.configured_rps_limit for rec in reg.list()},
+        )
+        recorder = InMemoryLifecycleRecorder()
+        window = GatewayRollingWindow(window_seconds=10.0)
+        transport = _BlockingAsyncTransport()
+
+        async with httpx.AsyncClient(transport=transport) as client:
+            task = asyncio.create_task(
+                execute_gateway_request(
+                    method="POST",
+                    raw_path="/gateway/identity/verify",
+                    query_string="",
+                    headers={},
+                    body=b"{}",
+                    request_id="req-fwd-cancel",
+                    config=cfg,
+                    registry=reg,
+                    traffic_manager=tm,
+                    http_client=client,
+                    recorder=recorder,
+                )
+            )
+            await transport.entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert len(recorder.list_queued_events()) == 0
+        records = recorder.list_records()
+        assert len(records) == 1
+        rec = records[0]
+        assert rec.request_id == "req-fwd-cancel"
+        assert rec.admission_outcome == "immediate"
+        assert rec.final_outcome == "rejected"
+        assert rec.status_code == 499
+        assert rec.status_code not in (502, 504)
+
+        window.on_record(rec)
+        snap = window.snapshot("identity", now=utc_now())
+        assert snap.sample_count == 0
+        assert snap.error_rate is None
+
+        await tm.close()
+
+    asyncio.run(scenario())
+
+
+def test_unexpected_exception_records_failed_500_for_rolling_window_and_http_envelope():
+    secret_detail = "unexpected-internal-failure-secret"
+
+    class _ExplodingAfterQueueTrafficManager:
+        async def acquire(self, service_key, priority, *, on_queued=None):
+            if on_queued is not None:
+                on_queued()
+            raise RuntimeError(secret_detail)
+
+    async def pipeline_scenario() -> None:
+        cfg = _enabled_config()
+        reg = ServiceRegistry.from_config(cfg)
+        recorder = InMemoryLifecycleRecorder()
+
+        # Unexpected exception inside traffic_manager.acquire after queuing.
+        with pytest.raises(GatewayError) as acquire_exc:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _req: httpx.Response(200))
+            ) as client:
+                await execute_gateway_request(
+                    method="POST",
+                    raw_path="/gateway/worker/jobs",
+                    query_string="",
+                    headers={},
+                    body=b"{}",
+                    request_id="req-acquire-boom",
+                    config=cfg,
+                    registry=reg,
+                    traffic_manager=_ExplodingAfterQueueTrafficManager(),
+                    http_client=client,
+                    recorder=recorder,
+                )
+        assert (acquire_exc.value.status_code, acquire_exc.value.code, acquire_exc.value.outcome) == (
+            500,
+            "INTERNAL_ERROR",
+            "failed",
+        )
+        assert secret_detail not in acquire_exc.value.message
+
+        queued_events = recorder.list_queued_events()
+        assert [ev.request_id for ev in queued_events] == ["req-acquire-boom"]
+        records = recorder.list_records()
+        assert len(records) == 1
+        assert records[0].admission_outcome == "queued"
+        assert records[0].final_outcome == "failed"
+        assert records[0].status_code == 500
+        assert records[0].queued_at is not None
+        assert records[0].queue_wait_ms is not None and records[0].queue_wait_ms >= 0.0
+
+    asyncio.run(pipeline_scenario())
+
+    # Full FastAPI app: 1 successful request + 1 unexpected transport RuntimeError -> 50% error_rate.
+    mode = "ok"
+
+    def transport_handler(_request: httpx.Request) -> httpx.Response:
+        if mode == "boom":
+            raise RuntimeError(secret_detail)
+        return httpx.Response(200, content=b"ok")
+
+    cfg = _enabled_config()
+    reg = ServiceRegistry.from_config(cfg)
+    recorder = InMemoryLifecycleRecorder()
+    app = create_app(
+        config=cfg,
+        registry=reg,
+        recorder=recorder,
+        http_transport=httpx.MockTransport(transport_handler),
+    )
+
+    with TestClient(app) as client:
+        ok_resp = client.post("/gateway/identity/verify", json={"x": 1})
+        assert ok_resp.status_code == 200
+
+        mode = "boom"
+        boom_rid = str(uuid.uuid4())
+        boom_resp = client.post(
+            "/gateway/identity/verify",
+            json={"x": 2},
+            headers={"X-Request-ID": boom_rid},
+        )
+        assert boom_resp.status_code == 500
+        assert boom_resp.headers["X-Request-ID"] == boom_rid
+        assert boom_resp.json() == {
+            "error": {
+                "code": "INTERNAL_ERROR",
+                "message": "Internal gateway error.",
+                "requestId": boom_rid,
+                "details": {},
+            }
+        }
+        assert secret_detail not in boom_resp.text
+
+    records = recorder.list_records()
+    assert len(records) == 2
+    assert (records[0].final_outcome, records[0].status_code) == ("forwarded", 200)
+    assert (records[1].request_id, records[1].admission_outcome, records[1].final_outcome, records[1].status_code) == (
+        boom_rid,
+        "immediate",
+        "failed",
+        500,
+    )
+
+    window = GatewayRollingWindow(window_seconds=10.0)
+    for item in records:
+        window.on_record(item)
+    snap = window.snapshot("identity", now=utc_now())
+    assert snap.sample_count == 2
+    assert snap.error_rate == pytest.approx(0.5)
+    assert snap.rps == pytest.approx(0.2)

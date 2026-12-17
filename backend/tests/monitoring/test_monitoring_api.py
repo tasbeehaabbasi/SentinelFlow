@@ -427,3 +427,81 @@ def test_api_returns_503_when_db_unconfigured_without_breaking_gateway(monkeypat
         # Gateway data-plane remains operational without database.
         gw_resp = client.post("/gateway/identity/verify", json={})
         assert gw_resp.status_code == 200
+
+
+def test_collector_failures_mark_experiment_completeness_false_even_after_collector_stops():
+    svc_repo = _FakeServiceRepo()
+    exp_repo = _FakeExperimentRepo()
+    exp_failed = uuid4()
+    exp_clean = uuid4()
+    for eid, name in ((exp_failed, "Failed collector run"), (exp_clean, "Clean run")):
+        exp_repo.experiments[eid] = ExperimentRecord(
+            id=eid,
+            name=name,
+            scenario_key="normal",
+            policy_mode="fixed",
+            status="completed",
+            traffic_config={"users": 5, "spawnRate": 1, "durationSeconds": 60},
+            created_at=_utc(0),
+            started_at=_utc(0),
+            ended_at=_utc(10),
+        )
+
+    id_svc = service_id_for_key("identity")
+    samples = [
+        MetricSampleRecord(
+            experiment_id=exp_failed,
+            service_id=id_svc,
+            source="gateway",
+            observed_at=_utc(1),
+            rps=5.0,
+            latency_ms=10.0,
+            error_rate=0.0,
+            queue_depth=0,
+            sample_count=50,
+        ),
+        MetricSampleRecord(
+            experiment_id=exp_clean,
+            service_id=id_svc,
+            source="gateway",
+            observed_at=_utc(2),
+            rps=5.0,
+            latency_ms=10.0,
+            error_rate=0.0,
+            queue_depth=0,
+            sample_count=50,
+        ),
+    ]
+    metric_repo = _FakeMetricRepo(samples)
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=metric_repo,
+        persistence_sink=_ConfigurableSink(incomplete=False, dropped=0),
+    )
+
+    with TestClient(app) as client:
+        # Simulate a Gateway read failure during exp_failed while collector is stopped afterwards.
+        def failing_gw_read(service_key: str, now: datetime) -> Any:
+            raise RuntimeError("gateway snapshot failure")
+
+        app.state.monitoring_collector._gateway_source.read = failing_gw_read  # type: ignore[method-assign]
+        client.portal.call(app.state.monitoring_collector.run_cycle, exp_failed)
+        assert app.state.monitoring_collector.active_experiment_id is None
+        assert app.state.monitoring_collector.is_experiment_incomplete(exp_failed) is True
+
+        res_failed = client.get(f"/api/v1/experiments/{exp_failed}/results")
+        assert res_failed.status_code == 200
+        comp_failed = res_failed.json()["completeness"]
+        assert comp_failed["evidenceComplete"] is False
+        assert "Monitoring collector reported incomplete evidence." in comp_failed["warnings"]
+
+        metrics_failed = client.get(f"/api/v1/experiments/{exp_failed}/metrics")
+        assert metrics_failed.status_code == 200
+        assert metrics_failed.json()["completeness"]["evidenceComplete"] is False
+
+        # Unrelated clean experiment without sink/collector loss remains complete.
+        res_clean = client.get(f"/api/v1/experiments/{exp_clean}/results")
+        assert res_clean.status_code == 200
+        assert res_clean.json()["completeness"]["evidenceComplete"] is True

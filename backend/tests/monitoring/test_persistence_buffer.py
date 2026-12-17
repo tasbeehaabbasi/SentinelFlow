@@ -427,3 +427,26 @@ async def test_stop_respects_bounded_timeout_if_writer_hangs():
     # stop() must return cleanly within bounded timeout rather than hanging forever.
     await sink.stop()
     assert sink.status().buffer_size == 1
+
+
+@pytest.mark.asyncio
+async def test_mark_evidence_incomplete_persists_across_successful_flushes_without_inflating_counts():
+    writer = FakeWriter()
+    sink = BufferedMetricPersistenceSink(writer, batch_size=2, flush_interval_seconds=60.0)
+
+    sink.mark_evidence_incomplete(reason="gateway_read_failed: RuntimeError")
+    st_before = sink.status()
+    assert st_before.evidence_incomplete is True
+    assert st_before.dropped_count == 0
+    assert st_before.rejected_count == 0
+    assert st_before.last_error == "gateway_read_failed: RuntimeError"
+
+    # Subsequent successful flush must preserve evidence_incomplete=True.
+    sink.submit([_sample(1), _sample(2)])
+    assert await sink.flush_once() is True
+    st_after = sink.status()
+    assert st_after.db_connected is True
+    assert st_after.buffer_size == 0
+    assert st_after.dropped_count == 0
+    assert st_after.rejected_count == 0
+    assert st_after.evidence_incomplete is True
