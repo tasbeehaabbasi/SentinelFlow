@@ -181,17 +181,38 @@ def _sink_status(request: Request) -> Optional[PersistenceStatus]:
     return sink.status()
 
 
+def _collector_incomplete_for_experiment(
+    request: Request,
+    exp_id: Optional[UUID],
+) -> bool:
+    collector = getattr(request.app.state, "monitoring_collector", None)
+    if collector is None:
+        return False
+    if exp_id is not None:
+        check_fn = getattr(collector, "is_experiment_incomplete", None)
+        if callable(check_fn) and check_fn(exp_id):
+            return True
+        if getattr(collector, "active_experiment_id", None) != exp_id:
+            return False
+    stats_fn = getattr(collector, "stats", None)
+    if callable(stats_fn):
+        return bool(getattr(stats_fn(), "evidence_incomplete", False))
+    return False
+
+
 def _build_samples_completeness(
     samples: List[MetricSampleRecord],
     sink_status: Optional[PersistenceStatus],
     *,
     sink_unavailable: bool,
+    collector_incomplete: bool = False,
 ) -> Dict[str, Any]:
     stale_count = sum(1 for s in samples if s.is_stale)
     dropped = sink_status.dropped_count if sink_status is not None else 0
     rejected = sink_status.rejected_count if sink_status is not None else 0
     evidence_incomplete = (
         sink_unavailable
+        or collector_incomplete
         or (sink_status is not None and sink_status.evidence_incomplete)
         or dropped > 0
         or rejected > 0
@@ -310,6 +331,7 @@ def create_monitoring_router() -> APIRouter:
         is_active_collector = (
             collector is not None and collector.active_experiment_id == exp_id
         )
+        collector_incomplete = _collector_incomplete_for_experiment(request, exp_id)
 
         dropped_count = int(summary_dict.get("droppedCount", 0) or 0)
         rejected_count = int(summary_dict.get("rejectedCount", 0) or 0)
@@ -327,6 +349,8 @@ def create_monitoring_router() -> APIRouter:
             warnings.append("Experiment evidence marked incomplete.")
         if is_active_collector and sink_status is not None and sink_status.evidence_incomplete:
             warnings.append("Active persistence sink reported incomplete evidence.")
+        if collector_incomplete:
+            warnings.append("Monitoring collector reported incomplete evidence.")
         if dropped_count > 0:
             warnings.append(f"{dropped_count} metric samples were dropped.")
         if rejected_count > 0:
@@ -341,6 +365,7 @@ def create_monitoring_router() -> APIRouter:
         evidence_complete = (
             exp.status == "completed"
             and not bool(summary_dict.get("evidenceIncomplete"))
+            and not collector_incomplete
             and not (is_active_collector and sink_status is not None and sink_status.evidence_incomplete)
             and dropped_count == 0
             and rejected_count == 0
@@ -392,6 +417,7 @@ def create_monitoring_router() -> APIRouter:
             samples,
             _sink_status(request),
             sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
+            collector_incomplete=_collector_incomplete_for_experiment(request, exp_id),
         )
         return JSONResponse(
             status_code=200,
@@ -441,6 +467,7 @@ def create_monitoring_router() -> APIRouter:
             samples,
             _sink_status(request),
             sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
+            collector_incomplete=_collector_incomplete_for_experiment(request, None),
         )
         completeness["truncated"] = len(samples) == checked_limit
         return JSONResponse(
@@ -497,6 +524,7 @@ def create_monitoring_router() -> APIRouter:
             samples,
             _sink_status(request),
             sink_unavailable=isinstance(sink, UnavailablePersistenceSink),
+            collector_incomplete=_collector_incomplete_for_experiment(request, exp_id),
         )
         exp_summary = exp.summary or {}
         if exp.status == "incomplete" or bool(exp_summary.get("evidenceIncomplete")):

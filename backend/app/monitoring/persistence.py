@@ -187,6 +187,12 @@ class BufferedMetricPersistenceSink:
         if len(self._buffer) >= self._batch_size:
             self.notify()
 
+    def mark_evidence_incomplete(self, reason: Optional[str] = None) -> None:
+        """Mark experiment evidence incomplete on external collector/submit failure."""
+        self._evidence_incomplete = True
+        if isinstance(reason, str) and reason.strip():
+            self._last_error = reason.strip()[:160]
+
     def status(self) -> PersistenceStatus:
         """Return current buffer, connection, and completeness snapshot."""
         return PersistenceStatus(
@@ -369,6 +375,12 @@ class UnavailablePersistenceSink:
 
             self._dropped_count += 1
             self._evidence_incomplete = True
+
+    def mark_evidence_incomplete(self, reason: Optional[str] = None) -> None:
+        """Mark evidence incomplete when collector/submit loss is reported."""
+        self._evidence_incomplete = True
+        if isinstance(reason, str) and reason.strip():
+            self._reason = reason.strip()[:160]
 
     def status(self) -> PersistenceStatus:
         return PersistenceStatus(
