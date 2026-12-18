@@ -27,6 +27,14 @@ def test_config_defaults_and_contract_flags():
     assert cfg.request_id_header_enabled is DEFAULT_REQUEST_ID_HEADER_ENABLED is True
     assert cfg.request_id_header == DEFAULT_REQUEST_ID_HEADER == "X-Request-ID"
     assert cfg.max_path_length == PENDING_MAX_PATH_LENGTH == 2048
+    assert cfg.service_control_ports == {
+        "identity": 18001,
+        "core_api": 18002,
+        "query": 18003,
+        "worker": 18004,
+        "heavy_compute": 18005,
+    }
+    assert cfg.internal_control_secret is None
 
 
 def test_config_accepts_only_the_canonical_data_plane_prefix():
@@ -89,6 +97,12 @@ def test_config_boolean_env_overrides():
         {"SENTINELFLOW_MAX_PATH_LENGTH": "0"},
         {"SENTINELFLOW_IDENTITY_URL": "ftp://localhost:8001"},
         {"SENTINELFLOW_IDENTITY_RPS_LIMIT": "0"},
+        {"SENTINELFLOW_INTERNAL_CONTROL_SECRET": "changeme"},
+        {"SENTINELFLOW_IDENTITY_CONTROL_PORT": "8000"},
+        {
+            "SENTINELFLOW_IDENTITY_CONTROL_PORT": "19100",
+            "SENTINELFLOW_WORKER_CONTROL_PORT": "19100",
+        },
     ],
 )
 def test_config_rejects_invalid_values(env):

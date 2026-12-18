@@ -532,3 +532,153 @@ async def test_actual_queued_depth_flows_through_monitoring_persistence_and_api(
     finally:
         # Fallback for lifespan startup failures before the wrapped context yields.
         await cleanup_test_state()
+
+
+def test_lifespan_startup_recovery_and_shutdown_cleans_up_active_runner_and_flushes_db():
+    class _StubProc:
+        def __init__(self, runner_id: str) -> None:
+            self.runner_id = runner_id
+            self.pid = 8888
+            self.returncode: int | None = None
+            self.terminated = False
+            self._done = asyncio.Event()
+
+        async def wait(self) -> int:
+            await self._done.wait()
+            return int(self.returncode or 0)
+
+        async def terminate(self, timeout_seconds: float = 5.0) -> int:
+            self.terminated = True
+            self.returncode = 0
+            self._done.set()
+            return 0
+
+    class _StubRunner:
+        def __init__(self) -> None:
+            self.procs: List[_StubProc] = []
+
+        async def start(self, spec: Any) -> _StubProc:
+            proc = _StubProc(f"locust-{8888 + len(self.procs)}")
+            self.procs.append(proc)
+            return proc
+
+    class _StateRepo:
+        def __init__(self, seeded: ExperimentRecord) -> None:
+            self.records: dict[UUID, ExperimentRecord] = {seeded.id: seeded}
+
+        async def create(self, payload: Any) -> ExperimentRecord:
+            rec = ExperimentRecord(
+                id=uuid4(),
+                name=payload.name,
+                scenario_key=payload.scenario_key,
+                policy_mode=payload.policy_mode,
+                status="queued",
+                configuration=dict(payload.configuration),
+                traffic_config=payload.traffic_config.model_dump(by_alias=True, exclude_none=True),
+                created_at=datetime.now(timezone.utc),
+            )
+            self.records[rec.id] = rec
+            return rec
+
+        async def get_by_id(self, experiment_id: UUID) -> ExperimentRecord | None:
+            return self.records.get(experiment_id)
+
+        async def get_active(self) -> ExperimentRecord | None:
+            for rec in self.records.values():
+                if rec.status in {"starting", "running", "stopping"}:
+                    return rec
+            return None
+
+        async def transition_status(
+            self,
+            experiment_id: UUID,
+            target_status: str,
+            *,
+            runner_id: str | None = None,
+            summary: dict[str, Any] | None = None,
+            failure_reason: str | None = None,
+            evidence_incomplete: bool | None = None,
+            dropped_count: int = 0,
+            rejected_count: int = 0,
+            last_error: str | None = None,
+        ) -> ExperimentRecord:
+            cur = self.records[experiment_id]
+            updated = cur.model_copy(
+                update={
+                    "status": target_status,
+                    "runner_id": runner_id if runner_id is not None else cur.runner_id,
+                    "started_at": datetime.now(timezone.utc) if target_status == "running" and cur.started_at is None else cur.started_at,
+                    "ended_at": datetime.now(timezone.utc) if target_status in {"completed", "failed", "cancelled", "incomplete"} else cur.ended_at,
+                    "failure_reason": failure_reason if failure_reason is not None else cur.failure_reason,
+                }
+            )
+            self.records[experiment_id] = updated
+            return updated
+
+    orphan_id = uuid4()
+    orphan = ExperimentRecord(
+        id=orphan_id,
+        name="Orphaned prior run",
+        scenario_key="normal",
+        policy_mode="fixed",
+        status="running",
+        traffic_config={"users": 5, "spawnRate": 1, "durationSeconds": 60},
+        created_at=datetime.now(timezone.utc),
+    )
+    exp_repo = _StateRepo(orphan)
+    writer = _FakeMetricWriter()
+    runner = _StubRunner()
+
+    service_apps = {
+        key: create_service_app(DEFAULT_SERVICE_PROFILES[key], sleep_fn=_instant_sleep)
+        for key in DEFAULT_SERVICE_PROFILES
+    }
+    service_transports = {
+        key: httpx.ASGITransport(app=svc_app) for key, svc_app in service_apps.items()
+    }
+    port_to_key = {8001 + idx: key for idx, key in enumerate(DEFAULT_SERVICE_PROFILES)}
+
+    async def route_to_service(request: httpx.Request) -> httpx.Response:
+        key = port_to_key[request.url.port]
+        return await service_transports[key].handle_async_request(request)
+
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        http_transport=httpx.MockTransport(route_to_service),
+        metrics_http_transport=httpx.MockTransport(route_to_service),
+        metric_writer=writer,
+        experiment_repository=exp_repo,
+        locust_runner=runner,
+    )
+
+    with TestClient(app) as client:
+        # Startup recovery finalized the orphaned active DB run.
+        assert exp_repo.records[orphan_id].status == "failed"
+        assert exp_repo.records[orphan_id].failure_reason == "application_restarted_before_experiment_finalized"
+
+        created = client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "Shutdown cleanup test",
+                "scenarioKey": "normal",
+                "policyMode": "fixed",
+                "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 60},
+            },
+        ).json()
+        run_id = UUID(created["id"])
+
+        started = client.post(f"/api/v1/experiments/{run_id}/start")
+        assert started.status_code == 200
+        assert started.json()["status"] == "running"
+
+        assert client.post("/gateway/identity/verify", json={}).status_code == 200
+        assert app.state.recorder.list_records()[-1].experiment_id == str(run_id)
+        client.portal.call(app.state.monitoring_collector.run_cycle)
+
+    # Backend shutdown terminated child runner, stopped collector, marked run failed,
+    # and drained buffered samples into writer.
+    assert runner.procs[0].terminated is True
+    assert app.state.monitoring_collector.running is False
+    assert exp_repo.records[run_id].status == "failed"
+    assert exp_repo.records[run_id].failure_reason == "application_shutdown_before_experiment_finalized"
+    assert any(r.experiment_id == run_id for r in writer.written)

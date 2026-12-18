@@ -35,6 +35,11 @@ from .gateway.traffic_port import (
     TrafficManager,
 )
 from .monitoring.collector import MonitoringCollector
+from .monitoring.degradation import (
+    DegradationOrchestrator,
+    LoopbackServiceControlClient,
+)
+from .monitoring.lifecycle import ExperimentLifecycle
 from .monitoring.models import MetricPersistenceSink
 from .monitoring.persistence import (
     BufferedMetricPersistenceSink,
@@ -48,6 +53,7 @@ from .monitoring.repositories import (
 )
 from .monitoring.rolling_window import GatewayRollingWindow
 from .monitoring.router import MonitoringApiError, create_monitoring_router
+from .monitoring.runner import SubprocessLocustRunner, normalize_gateway_base_url
 from .monitoring.sources import (
     DEFAULT_TIMEOUT_SECONDS as DEFAULT_METRICS_TIMEOUT_SECONDS,
     GatewayMetricsSource,
@@ -113,6 +119,8 @@ def create_app(
     service_repository: Optional[Any] = None,
     experiment_repository: Optional[Any] = None,
     metric_repository: Optional[Any] = None,
+    locust_runner: Optional[Any] = None,
+    degradation_control_client: Optional[Any] = None,
 ) -> FastAPI:
     """Create the SentinelFlow FastAPI gateway application.
 
@@ -194,6 +202,48 @@ def create_app(
             sink=sink,
             targets_provider=reg.list,
         )
+        runner = locust_runner if locust_runner is not None else SubprocessLocustRunner()
+        control_client = degradation_control_client
+        if control_client is None and cfg.internal_control_secret is not None:
+            control_client = LoopbackServiceControlClient(
+                control_ports=cfg.service_control_ports,
+                control_secret=cfg.internal_control_secret,
+            )
+        degradation_orchestrator = DegradationOrchestrator(
+            control_client=control_client,
+            registry=reg,
+        )
+        gateway_base_url = normalize_gateway_base_url(cfg.host, cfg.port)
+        experiment_lifecycle: Optional[ExperimentLifecycle] = (
+            ExperimentLifecycle(
+                repository=exp_repo,
+                collector=collector,
+                persistence_sink=sink,
+                runner=runner,
+                degradation_orchestrator=degradation_orchestrator,
+                gateway_base_url=gateway_base_url,
+            )
+            if exp_repo is not None
+            else None
+        )
+        if experiment_lifecycle is not None:
+            try:
+                await experiment_lifecycle.recover_interrupted()
+            except Exception:
+                pass
+            try:
+                reconciliation_report = await experiment_lifecycle.reconcile_service_leases()
+            except Exception:
+                reconciliation_report = {"status": "reconciliation_error"}
+        else:
+            try:
+                reconciliation_report = (
+                    await degradation_orchestrator.reconcile_orphaned_leases(
+                        repository=None
+                    )
+                )
+            except Exception:
+                reconciliation_report = {"status": "reconciliation_error"}
 
         app.state.config = cfg
         app.state.registry = reg
@@ -211,14 +261,23 @@ def create_app(
         app.state.service_metrics_source = service_source
         app.state.gateway_metrics_source = gateway_source
         app.state.monitoring_collector = collector
+        app.state.locust_runner = runner
+        app.state.degradation_orchestrator = degradation_orchestrator
+        app.state.experiment_lifecycle = experiment_lifecycle
+        app.state.last_lease_reconciliation = reconciliation_report
         try:
             yield
         finally:
-            cleanup_steps = [
-                collector.stop,
-                sink.stop,
-                metrics_client.aclose,
-            ]
+            cleanup_steps = []
+            if experiment_lifecycle is not None:
+                cleanup_steps.append(experiment_lifecycle.shutdown)
+            cleanup_steps.extend(
+                [
+                    collector.stop,
+                    sink.stop,
+                    metrics_client.aclose,
+                ]
+            )
             if db_pool is not None:
                 cleanup_steps.append(db_pool.close)
             if manager is not None:

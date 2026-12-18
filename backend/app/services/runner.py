@@ -10,6 +10,7 @@ other processes. It only terminates the children it started.
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import time
 from pathlib import Path
 from typing import List, Optional, Sequence
 
+from .control import validate_control_secret
 from .profiles import CANONICAL_SERVICE_KEYS, ServiceProfile, load_all_service_profiles
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -56,12 +58,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     profiles = load_all_service_profiles()
+    try:
+        validate_control_secret(os.environ.get("SENTINELFLOW_INTERNAL_CONTROL_SECRET"))
+    except ValueError as exc:
+        print(
+            f"[runner] {exc} Generate one with: "
+            'python -c "import secrets; print(secrets.token_urlsafe(32))"',
+            file=sys.stderr,
+        )
+        return 1
+
     keys = list(CANONICAL_SERVICE_KEYS) if args.service == "all" else [args.service]
 
-    busy = [(k, profiles[k].port) for k in keys if port_in_use(profiles[k].host, profiles[k].port)]
+    busy = []
+    for k in keys:
+        prof = profiles[k]
+        if port_in_use(prof.host, prof.port):
+            busy.append((k, prof.port, "HTTP"))
+        if prof.control_port is None:
+            raise ValueError(f"Service '{k}' is missing control_port configuration.")
+        if port_in_use(prof.control_host, prof.control_port):
+            busy.append((k, prof.control_port, "internal control"))
     if busy:
-        for key, port in busy:
-            print(f"[runner] port {port} for '{key}' is already in use; not starting.", file=sys.stderr)
+        for key, port, kind in busy:
+            print(f"[runner] {kind} port {port} for '{key}' is already in use; not starting.", file=sys.stderr)
         return 1
 
     procs = []
@@ -69,7 +89,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for key in keys:
             proc = subprocess.Popen(build_service_command(profiles[key]))
             procs.append((key, proc))
-            print(f"[runner] started {key} on {profiles[key].host}:{profiles[key].port} (pid {proc.pid})")
+            print(
+                f"[runner] started {key} on {profiles[key].host}:{profiles[key].port} "
+                f"(control {profiles[key].control_host}:{profiles[key].control_port}, pid {proc.pid})"
+            )
         print("[runner] press Ctrl+C to stop")
         while True:
             time.sleep(1.0)

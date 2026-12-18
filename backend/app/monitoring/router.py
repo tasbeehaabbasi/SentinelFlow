@@ -1,7 +1,7 @@
-"""REST API routes for monitoring metrics and experiment management (M4).
+"""REST API routes for monitoring metrics and experiment management (M4/M5).
 
-Implements the unambiguously supported `BACKEND_SCHEMA.md` §4.2 and §4.3
-endpoints without inventing Locust runner start/stop behavior.
+Implements `BACKEND_SCHEMA.md` §4.2 and §4.3 endpoints, including runner-backed
+`/start` and `/stop` experiment lifecycle endpoints.
 """
 from __future__ import annotations
 
@@ -336,6 +336,71 @@ def create_monitoring_router() -> APIRouter:
             )
         return JSONResponse(status_code=200, content=_serialize_experiment(record))
 
+    @router.post("/experiments/{experimentId}/start")
+    async def start_experiment(request: Request, experimentId: str) -> JSONResponse:
+        lifecycle = _require_experiment_lifecycle(request)
+        exp_id = _parse_uuid(experimentId, "experimentId")
+        try:
+            started = await lifecycle.start(exp_id)
+        except ExperimentNotFoundError as exc:
+            raise MonitoringApiError(
+                404,
+                "EXPERIMENT_NOT_FOUND",
+                "Experiment not found.",
+                details={"experimentId": str(exp_id)},
+            ) from exc
+        except ActiveExperimentConflictError as exc:
+            raise MonitoringApiError(
+                409,
+                "EXPERIMENT_ALREADY_RUNNING",
+                "Another experiment is active.",
+                details={"experimentId": str(exp_id)},
+            ) from exc
+        except InvalidExperimentTransitionError as exc:
+            raise MonitoringApiError(
+                409,
+                "INVALID_STATE_TRANSITION",
+                "Experiment cannot be started from its current status.",
+                details={"experimentId": str(exp_id)},
+            ) from exc
+        except ExperimentLifecycleStartupError as exc:
+            raise MonitoringApiError(
+                500,
+                "INTERNAL_ERROR",
+                "Experiment runner failed to start.",
+                details={"experimentId": str(exp_id)},
+            ) from exc
+        return JSONResponse(status_code=200, content=_serialize_experiment(started))
+
+    @router.post("/experiments/{experimentId}/stop")
+    async def stop_experiment(request: Request, experimentId: str) -> JSONResponse:
+        lifecycle = _require_experiment_lifecycle(request)
+        exp_id = _parse_uuid(experimentId, "experimentId")
+        try:
+            stopped = await lifecycle.stop(exp_id)
+        except ExperimentNotFoundError as exc:
+            raise MonitoringApiError(
+                404,
+                "EXPERIMENT_NOT_FOUND",
+                "Experiment not found.",
+                details={"experimentId": str(exp_id)},
+            ) from exc
+        except InvalidExperimentTransitionError as exc:
+            raise MonitoringApiError(
+                409,
+                "INVALID_STATE_TRANSITION",
+                "Experiment cannot be stopped from its current status.",
+                details={"experimentId": str(exp_id)},
+            ) from exc
+        except ExperimentLifecycleStopError as exc:
+            raise MonitoringApiError(
+                500,
+                "INTERNAL_ERROR",
+                "Experiment runner failed to stop.",
+                details={"experimentId": str(exp_id)},
+            ) from exc
+        return JSONResponse(status_code=200, content=_serialize_experiment(stopped))
+
     @router.get("/experiments/{experimentId}/results")
     async def get_experiment_results(request: Request, experimentId: str) -> JSONResponse:
         exp_repo = _require_repo(request, "experiment_repository", "Experiment repository")
@@ -397,11 +462,25 @@ def create_monitoring_router() -> APIRouter:
             and total_samples > 0
         )
 
+        degradation_meta = (
+            summary_dict.get("degradation")
+            if isinstance(summary_dict.get("degradation"), dict)
+            else None
+        )
+        restoration_status = (
+            str(degradation_meta.get("restorationStatus", "not_required"))
+            if degradation_meta is not None
+            else "not_required"
+        )
+        if restoration_status == "failed":
+            warnings.append("Service degradation restoration failed and requires retry.")
+
         return JSONResponse(
             status_code=200,
             content={
                 "experiment": _serialize_experiment(exp),
                 "summary": exp.summary,
+                "restorationStatus": restoration_status,
                 "metricSummary": {
                     "totalSamples": total_samples,
                     "staleSampleCount": stale_samples,

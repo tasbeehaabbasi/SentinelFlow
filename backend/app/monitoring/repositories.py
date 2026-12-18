@@ -724,3 +724,34 @@ class ExperimentRepository:
                     json.dumps(merged_summary),
                 )
         return _row_to_experiment(updated_row)
+
+    async def merge_summary(
+        self,
+        experiment_id: UUID,
+        summary_patch: Dict[str, Any],
+    ) -> ExperimentRecord:
+        """Merge `summary_patch` into `summary` without altering experiment status or timestamps."""
+        checked_id = _validate_uuid(experiment_id, "experiment_id")
+        if not isinstance(summary_patch, dict):
+            raise ValueError("summary_patch must be a dictionary")
+        async with self._pool.acquire() as conn:
+            async with _conn_transaction(conn):
+                current_row = await conn.fetchrow(
+                    f"SELECT {_EXPERIMENT_COLUMNS} FROM public.experiments WHERE id = $1",
+                    checked_id,
+                )
+                if current_row is None:
+                    raise ExperimentNotFoundError(str(checked_id))
+                current = _row_to_experiment(current_row)
+                merged_summary = {**(current.summary or {}), **summary_patch}
+                update_sql = (
+                    "UPDATE public.experiments SET summary = $2::jsonb "
+                    "WHERE id = $1 "
+                    f"RETURNING {_EXPERIMENT_COLUMNS}"
+                )
+                updated_row = await conn.fetchrow(
+                    update_sql,
+                    checked_id,
+                    json.dumps(merged_summary),
+                )
+        return _row_to_experiment(updated_row)

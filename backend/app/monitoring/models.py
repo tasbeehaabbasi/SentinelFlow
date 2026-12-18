@@ -60,6 +60,9 @@ MAX_EXPERIMENT_NAME_LENGTH = 200
 MAX_TRAFFIC_USERS = 1000
 MAX_TRAFFIC_SPAWN_RATE = 500.0
 MAX_TRAFFIC_DURATION_SECONDS = 3600
+MIN_RECOVERY_DURATION_SECONDS = 20
+DEFAULT_DEGRADATION_TARGET_SERVICE = "heavy_compute"
+DEFAULT_DEGRADED_AFTER_SECONDS = 5.0
 MAX_CONFIG_KEYS = 20
 _FORBIDDEN_CONFIG_KEYS = frozenset(
     {
@@ -372,6 +375,61 @@ class ExperimentCreateInput(BaseModel):
         if len(stripped) > MAX_EXPERIMENT_NAME_LENGTH:
             raise ValueError(f"name must be <= {MAX_EXPERIMENT_NAME_LENGTH} characters")
         return stripped
+
+    @model_validator(mode="after")
+    def _validate_scenario_timing(self) -> "ExperimentCreateInput":
+        tc = self.traffic_config
+        duration = float(tc.duration_seconds)
+        if self.scenario_key not in {"degraded_service", "recovery"}:
+            if (
+                tc.degrade_after_seconds is not None
+                or tc.degrade_duration_seconds is not None
+            ):
+                raise ValueError(
+                    "degradeAfterSeconds and degradeDurationSeconds are supported only for "
+                    "'degraded_service' and 'recovery' scenarios."
+                )
+            return self
+
+        if self.scenario_key == "degraded_service":
+            effective_after = (
+                DEFAULT_DEGRADED_AFTER_SECONDS
+                if tc.degrade_after_seconds is None
+                else float(tc.degrade_after_seconds)
+            )
+            if effective_after >= duration:
+                raise ValueError(
+                    f"degradeAfterSeconds ({effective_after}s) must be < durationSeconds ({tc.duration_seconds}s) "
+                    "for 'degraded_service' experiments."
+                )
+            return self
+
+        # recovery scenario
+        if tc.duration_seconds < MIN_RECOVERY_DURATION_SECONDS:
+            raise ValueError(
+                f"recovery experiments require durationSeconds >= {MIN_RECOVERY_DURATION_SECONDS} "
+                "to capture meaningful baseline, degraded, and recovery observation windows."
+            )
+        effective_after = (
+            round(duration * 0.25, 3)
+            if tc.degrade_after_seconds is None
+            else float(tc.degrade_after_seconds)
+        )
+        effective_duration = (
+            round(duration * 0.55, 3)
+            if tc.degrade_duration_seconds is None
+            else float(tc.degrade_duration_seconds)
+        )
+        if effective_after <= 0.0:
+            raise ValueError(
+                "recovery experiments require degradeAfterSeconds > 0 so a baseline window precedes degradation."
+            )
+        if effective_after + effective_duration >= duration:
+            raise ValueError(
+                "recovery experiments require degradeAfterSeconds + degradeDurationSeconds < durationSeconds "
+                "so a post-degradation recovery observation window remains."
+            )
+        return self
 
     @field_validator("configuration", mode="after")
     @classmethod

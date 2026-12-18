@@ -12,6 +12,9 @@ from fastapi.testclient import TestClient
 from app.gateway.config import DEFAULT_SERVICE_PROFILES, GatewayConfig
 from app.main import create_app
 from app.monitoring.models import (
+    ACTIVE_EXPERIMENT_STATUSES,
+    TERMINAL_EXPERIMENT_STATUSES,
+    VALID_EXPERIMENT_TRANSITIONS,
     ExperimentCreateInput,
     ExperimentRecord,
     MetricSampleRecord,
@@ -19,6 +22,12 @@ from app.monitoring.models import (
     PersistenceStatus,
     service_id_for_key,
 )
+from app.monitoring.repositories import (
+    ActiveExperimentConflictError,
+    ExperimentNotFoundError,
+    InvalidExperimentTransitionError,
+)
+from app.monitoring.runner import LocustRunSpec, RunnerStartupError
 
 
 def _utc(offset_seconds: float = 0.0) -> datetime:
@@ -72,6 +81,70 @@ class _FakeExperimentRepo:
 
     async def get_by_id(self, experiment_id: UUID) -> Optional[ExperimentRecord]:
         return self.experiments.get(experiment_id)
+
+    async def get_active(self) -> Optional[ExperimentRecord]:
+        for exp in self.experiments.values():
+            if exp.status in ACTIVE_EXPERIMENT_STATUSES:
+                return exp
+        return None
+
+    async def transition_status(
+        self,
+        experiment_id: UUID,
+        target_status: str,
+        *,
+        runner_id: Optional[str] = None,
+        summary: Optional[Dict[str, Any]] = None,
+        failure_reason: Optional[str] = None,
+        evidence_incomplete: Optional[bool] = None,
+        dropped_count: int = 0,
+        rejected_count: int = 0,
+        last_error: Optional[str] = None,
+    ) -> ExperimentRecord:
+        current = self.experiments.get(experiment_id)
+        if current is None:
+            raise ExperimentNotFoundError(str(experiment_id))
+        incomplete = bool(evidence_incomplete) or dropped_count > 0 or rejected_count > 0
+        effective = (
+            "incomplete"
+            if (target_status == "completed" and incomplete)
+            else target_status
+        )
+        if effective not in VALID_EXPERIMENT_TRANSITIONS[current.status]:
+            raise InvalidExperimentTransitionError(
+                f"Cannot transition from {current.status} to {effective}"
+            )
+        if (
+            effective in ACTIVE_EXPERIMENT_STATUSES
+            and current.status not in ACTIVE_EXPERIMENT_STATUSES
+        ):
+            for other in self.experiments.values():
+                if other.id != experiment_id and other.status in ACTIVE_EXPERIMENT_STATUSES:
+                    raise ActiveExperimentConflictError("Another experiment is active.")
+        now = _utc(5)
+        merged_summary = dict(current.summary) if current.summary is not None else None
+        if summary is not None:
+            merged_summary = {**(merged_summary or {}), **summary}
+        if incomplete:
+            merged_summary = {
+                **(merged_summary or {}),
+                "evidenceIncomplete": True,
+                "droppedCount": dropped_count,
+                "rejectedCount": rejected_count,
+                "lastError": last_error,
+            }
+        updated = current.model_copy(
+            update={
+                "status": effective,
+                "runner_id": runner_id if runner_id is not None else current.runner_id,
+                "started_at": now if effective == "running" and current.started_at is None else current.started_at,
+                "ended_at": now if effective in TERMINAL_EXPERIMENT_STATUSES and current.ended_at is None else current.ended_at,
+                "summary": merged_summary,
+                "failure_reason": failure_reason if failure_reason is not None else current.failure_reason,
+            }
+        )
+        self.experiments[experiment_id] = updated
+        return updated
 
     async def list_experiments(
         self,
@@ -648,3 +721,172 @@ def test_collector_and_sink_incompleteness_is_isolated_between_experiments():
         assert metrics_a.json()["completeness"]["evidenceComplete"] is False
 
         client.portal.call(collector.stop)
+
+
+class _FakeApiProc:
+    def __init__(self, runner_id: str) -> None:
+        self.runner_id = runner_id
+        self.pid = 7777
+        self.returncode: Optional[int] = None
+        self._done = asyncio.Event()
+        self.terminated = False
+
+    def finish(self, code: int = 0) -> None:
+        self.returncode = code
+        self._done.set()
+
+    async def wait(self) -> int:
+        await self._done.wait()
+        assert self.returncode is not None
+        return self.returncode
+
+    async def terminate(self, timeout_seconds: float = 5.0) -> int:
+        self.terminated = True
+        if self.returncode is None:
+            self.finish(0)
+        return int(self.returncode or 0)
+
+
+class _FakeApiLocustRunner:
+    def __init__(self, *, fail_startup: bool = False) -> None:
+        self.fail_startup = fail_startup
+        self.specs: List[LocustRunSpec] = []
+        self.procs: List[_FakeApiProc] = []
+
+    async def start(self, spec: LocustRunSpec) -> _FakeApiProc:
+        self.specs.append(spec)
+        if self.fail_startup:
+            raise RunnerStartupError("simulated locust failure postgresql://secret@db/db")
+        proc = _FakeApiProc(runner_id=f"locust-{2000 + len(self.procs)}")
+        self.procs.append(proc)
+        return proc
+
+
+def test_experiment_start_stop_api_with_managed_runner():
+    svc_repo = _FakeServiceRepo()
+    exp_repo = _FakeExperimentRepo()
+    metric_repo = _FakeMetricRepo()
+    runner = _FakeApiLocustRunner()
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=metric_repo,
+        persistence_sink=_ConfigurableSink(),
+        locust_runner=runner,
+        http_transport=httpx.MockTransport(lambda _req: httpx.Response(200, json={"status": "ok"})),
+    )
+
+    with TestClient(app) as client:
+        assert app.state.experiment_lifecycle is not None
+
+        # Create two experiments.
+        exp1_resp = client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "Run 1",
+                "scenarioKey": "normal",
+                "policyMode": "fixed",
+                "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 60},
+            },
+        )
+        exp2_resp = client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "Run 2",
+                "scenarioKey": "burst",
+                "policyMode": "fixed",
+                "trafficConfig": {"users": 15, "spawnRate": 3, "durationSeconds": 60},
+            },
+        )
+        assert exp1_resp.status_code == 201 and exp2_resp.status_code == 201
+        exp1_id = exp1_resp.json()["id"]
+        exp2_id = exp2_resp.json()["id"]
+
+        # Start exp1 -> runner confirmed -> running with runnerId.
+        started = client.post(f"/api/v1/experiments/{exp1_id}/start")
+        assert started.status_code == 200
+        started_body = started.json()
+        assert started_body["status"] == "running"
+        assert started_body["runnerId"] == "locust-2000"
+        assert started_body["startedAt"] is not None
+        assert app.state.monitoring_collector.active_experiment_id == UUID(exp1_id)
+
+        # Gateway traffic during active run stamps experiment_id on LifecycleRecord.
+        gw = client.post("/gateway/identity/verify", json={})
+        assert gw.status_code == 200
+        assert app.state.recorder.list_records()[-1].experiment_id == exp1_id
+
+        # Concurrent start returns 409 EXPERIMENT_ALREADY_RUNNING with X-Request-ID.
+        conflict = client.post(f"/api/v1/experiments/{exp2_id}/start")
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "EXPERIMENT_ALREADY_RUNNING"
+        assert conflict.json()["error"]["requestId"] == conflict.headers["X-Request-ID"]
+
+        # Operator stop -> cancelled + terminated child + idempotent repeat stop.
+        stopped = client.post(f"/api/v1/experiments/{exp1_id}/stop")
+        assert stopped.status_code == 200
+        assert stopped.json()["status"] == "cancelled"
+        assert stopped.json()["endedAt"] is not None
+        assert runner.procs[0].terminated is True
+        assert app.state.monitoring_collector.active_experiment_id is None
+
+        stopped_again = client.post(f"/api/v1/experiments/{exp1_id}/stop")
+        assert stopped_again.status_code == 200
+        assert stopped_again.json()["status"] == "cancelled"
+
+        # Starting a terminal experiment returns 409 INVALID_STATE_TRANSITION.
+        restart = client.post(f"/api/v1/experiments/{exp1_id}/start")
+        assert restart.status_code == 409
+        assert restart.json()["error"]["code"] == "INVALID_STATE_TRANSITION"
+
+        # Missing & invalid UUID errors.
+        assert client.post(f"/api/v1/experiments/{uuid4()}/start").status_code == 404
+        assert client.post("/api/v1/experiments/not-a-uuid/stop").status_code == 400
+
+
+def test_experiment_start_failure_returns_sanitized_500_and_marks_failed():
+    svc_repo = _FakeServiceRepo()
+    exp_repo = _FakeExperimentRepo()
+    metric_repo = _FakeMetricRepo()
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=metric_repo,
+        persistence_sink=_ConfigurableSink(),
+        locust_runner=_FakeApiLocustRunner(fail_startup=True),
+    )
+
+    with TestClient(app) as client:
+        exp_id = client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "Fail start",
+                "scenarioKey": "normal",
+                "policyMode": "fixed",
+                "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 60},
+            },
+        ).json()["id"]
+
+        resp = client.post(f"/api/v1/experiments/{exp_id}/start")
+        assert resp.status_code == 500
+        assert resp.json()["error"]["code"] == "INTERNAL_ERROR"
+        assert "postgresql://" not in resp.text
+
+        fetched = client.get(f"/api/v1/experiments/{exp_id}")
+        assert fetched.status_code == 200
+        assert fetched.json()["status"] == "failed"
+        assert app.state.monitoring_collector.running is False
+
+
+def test_start_stop_return_503_when_persistence_unconfigured(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    app = create_app(config=GatewayConfig.from_env({}))
+    exp_id = uuid4()
+    with TestClient(app) as client:
+        assert app.state.experiment_lifecycle is None
+        for action in ("start", "stop"):
+            resp = client.post(f"/api/v1/experiments/{exp_id}/{action}")
+            assert resp.status_code == 503
+            assert resp.json()["error"]["code"] == "PERSISTENCE_UNAVAILABLE"
