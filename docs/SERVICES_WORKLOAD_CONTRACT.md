@@ -163,9 +163,13 @@ There is **no public HTTP degradation-control endpoint**. Degradation and satura
    - **One-shot (default, `DEGRADE_REPEAT=false`):** runs once per process, then stays `recovered`.
    - **Repeat (`DEGRADE_REPEAT=true`):** repeats with cycle period `N + M`.
 3. **Test-only runtime degradation hook:** `ServiceSimulator.set_runtime_degraded()` in `backend/app/services/simulation.py`. It is not exposed over HTTP.
-4. **Concurrency-based saturation:** triggered automatically when `in_flight > saturation_concurrency`.
-
-Experiment-specific activation, reset, and recovery orchestration remains **deferred to the Experiment Runner contract**.
+4. **Experiment-scoped internal loopback control channel (`M5.1`):**
+   - Each simulated service process starts an authenticated `InternalControlServer` (`backend/app/services/control.py`) bound exclusively to `127.0.0.1` inside its FastAPI lifespan (`18001`–`18005` by default, `service_port + 10000`, overrideable via `SENTINELFLOW_<KEY>_CONTROL_PORT`).
+   - Uses a versioned (`version: 1`) newline-delimited JSON protocol over loopback TCP with only three typed commands: `get_state`, `activate`, `restore`, authenticated via HMAC-SHA256 using the shared environment secret `SENTINELFLOW_INTERNAL_CONTROL_SECRET` (minimum 16 characters, non-placeholder, fail-closed when missing or invalid).
+   - `InternalControlServer` enforces bounded monotonic nonce replay protection (`REPLAY_DETECTED`, 300s default TTL, 4096-entry cap) and strict integer/boolean/schema validation; `LoopbackServiceControlClient` validates response schema, protocol version, `ok` boolean, and `action`/`serviceKey`/`experimentId` correlation.
+   - `ServiceSimulator` enforces single-holder experiment degradation leases (`activate_experiment_degradation`, `restore_experiment_degradation`, `get_degradation_lease_state`), preserving the exact pre-experiment runtime override and static/scheduled state (underlying scheduled degradation continues advancing in real time), rejecting conflicting experiment IDs (`LEASE_CONFLICT`), preventing wrong-experiment restoration, and making repeated activation/restoration idempotent.
+   - `DegradationOrchestrator` (`backend/app/monitoring/degradation.py`) and `ExperimentLifecycle` track `restorationStatus` (`not_required`, `pending`, `restored`, `failed`) independently from experiment outcome, retain unresolved leases for safe `retry_restoration()`, and run conservative Gateway startup orphan-lease reconciliation (`reconcile_orphaned_leases()`) across all five services without restarting service processes or exposing public HTTP degradation routes.
+5. **Concurrency-based saturation:** triggered automatically when `in_flight > saturation_concurrency`.
 
 ### 7.2 Behavior while degraded or saturated
 - **Degraded behavior:** adds `+degraded_extra_latency_ms` to request latency; effective base error probability becomes `max(base_error_rate, degraded_error_rate)`; simulated CPU floor becomes `degraded_cpu_floor`.
@@ -179,6 +183,7 @@ All numerical defaults below match `DEFAULT_SERVICE_PROFILES` in `backend/app/se
 | Parameter (`SENTINELFLOW_<KEY>_*`) | `identity` | `core_api` | `query` | `worker` | `heavy_compute` | `ServiceProfile` fallback |
 |---|---:|---:|---:|---:|---:|---:|
 | `PORT` | 8001 | 8002 | 8003 | 8004 | 8005 | — |
+| `CONTROL_PORT` | 18001 | 18002 | 18003 | 18004 | 18005 | `port + 10000` |
 | `RPS_LIMIT` | 80.0 | 60.0 | 100.0 | 30.0 | 20.0 | — |
 | `BASE_LATENCY_MS` | 12.0 | 25.0 | 18.0 | 65.0 | 110.0 | 20.0 |
 | `LATENCY_JITTER_MS` | 4.0 | 12.0 | 6.0 | 20.0 | 35.0 | 5.0 |
@@ -198,7 +203,7 @@ Common boolean/schedule defaults across all profiles: `HOST = "127.0.0.1"`, `ENA
 
 ## 8. Configuration Variables (`SENTINELFLOW_<KEY>_*`, `KEY` Uppercase)
 
-`URL`, `PORT`, `HOST`, `NAME`, `PRIORITY`, `RPS_LIMIT`, `ENABLED`, `READY`, `BASE_LATENCY_MS`, `LATENCY_JITTER_MS`, `BASE_ERROR_RATE`, `IDLE_CPU_PERCENT`, `CPU_PER_INFLIGHT`, `SATURATION_CONCURRENCY`, `SATURATION_LATENCY_MS_PER_REQ`, `SATURATION_ERROR_RATE_STEP`, `DEGRADED`, `DEGRADED_EXTRA_LATENCY_MS`, `DEGRADED_ERROR_RATE`, `DEGRADED_CPU_FLOOR`, `DEGRADE_AFTER_SECONDS`, `DEGRADE_DURATION_SECONDS`, `DEGRADE_REPEAT`, `SEED`. Global: `SENTINELFLOW_SEED`.
+`URL`, `PORT`, `CONTROL_PORT`, `HOST`, `NAME`, `PRIORITY`, `RPS_LIMIT`, `ENABLED`, `READY`, `BASE_LATENCY_MS`, `LATENCY_JITTER_MS`, `BASE_ERROR_RATE`, `IDLE_CPU_PERCENT`, `CPU_PER_INFLIGHT`, `SATURATION_CONCURRENCY`, `SATURATION_LATENCY_MS_PER_REQ`, `SATURATION_ERROR_RATE_STEP`, `DEGRADED`, `DEGRADED_EXTRA_LATENCY_MS`, `DEGRADED_ERROR_RATE`, `DEGRADED_CPU_FLOOR`, `DEGRADE_AFTER_SECONDS`, `DEGRADE_DURATION_SECONDS`, `DEGRADE_REPEAT`, `SEED`. Global: `SENTINELFLOW_SEED`, `SENTINELFLOW_INTERNAL_CONTROL_SECRET`.
 
 - If both `URL` and `PORT` are set and their ports differ, startup fails with `"Conflicting configuration"`.
 - `URL` is the address the Gateway calls (`base_url`). `PORT` and `HOST` are where the service binds.
@@ -215,7 +220,8 @@ Common boolean/schedule defaults across all profiles: `HOST = "127.0.0.1"`, `ENA
 ## 10. Startup (from `backend/`, Windows PowerShell)
 
 ```powershell
-..\.venv\Scripts\python.exe -m app.services.runner                    # all five on 8001-8005
+$env:SENTINELFLOW_INTERNAL_CONTROL_SECRET = (..\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))")
+..\.venv\Scripts\python.exe -m app.services.runner                    # all five on 8001-8005 (control 18001-18005)
 ..\.venv\Scripts\python.exe -m app.services.runner --service query    # one service
 ```
 

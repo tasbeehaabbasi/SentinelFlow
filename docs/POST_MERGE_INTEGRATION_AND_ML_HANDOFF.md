@@ -401,7 +401,7 @@ All defaults below were verified in `.env.example`, `backend/app/gateway/config.
 | `SENTINELFLOW_QUEUE_MAX_WAIT_SECONDS` | `2.0` | `2.0` | `GatewayConfig` | Optional |
 | `SENTINELFLOW_DOWNSTREAM_TIMEOUT_SECONDS` | `3.0` | `3.0` | `GatewayConfig` | Optional |
 | `SENTINELFLOW_DATA_PLANE_ENABLED` | `True` | `true` | `GatewayConfig` | Optional |
-| `SENTINELFLOW_DATA_PLANE_PREFIX` | `/gateway/` | `/gateway/` | `GatewayConfig` | Optional |
+| v1 Gateway data-plane prefix | `/gateway/` (fixed) | `/gateway/` (fixed) | `GatewayConfig` | Not configurable |
 | `SENTINELFLOW_REQUEST_ID_HEADER_ENABLED` | `True` | `true` | `GatewayConfig` | Optional |
 | `SENTINELFLOW_REQUEST_ID_HEADER` | `X-Request-ID` | `X-Request-ID` | `GatewayConfig` | Optional |
 | `SENTINELFLOW_MAX_PATH_LENGTH` | `2048` | `2048` | `GatewayConfig` | Optional |
