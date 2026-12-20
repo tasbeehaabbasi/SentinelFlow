@@ -19,6 +19,7 @@ from typing import (
     Optional,
     Protocol,
     Sequence,
+    Set,
     runtime_checkable,
 )
 from uuid import UUID
@@ -85,6 +86,8 @@ class CollectorStats:
     submit_errors: int
     last_cycle_at: Optional[datetime]
     last_error: Optional[str]
+    gateway_read_errors: int = 0
+    evidence_incomplete: bool = False
 
 
 class MonitoringCollector:
@@ -143,6 +146,9 @@ class MonitoringCollector:
         self._unavailable_rows: int = 0
         self._validation_rejections: int = 0
         self._submit_errors: int = 0
+        self._gateway_read_errors: int = 0
+        self._evidence_incomplete: bool = False
+        self._incomplete_experiments: Set[UUID] = set()
         self._last_cycle_at: Optional[datetime] = None
         self._last_error: Optional[str] = None
 
@@ -155,6 +161,11 @@ class MonitoringCollector:
             and not self._stopping
         )
 
+    @property
+    def active_experiment_id(self) -> Optional[UUID]:
+        """Return the active experiment UUID when running, otherwise None."""
+        return self._experiment_id
+
     def stats(self) -> CollectorStats:
         """Return a snapshot of collector counters and sanitized error status."""
         return CollectorStats(
@@ -165,7 +176,35 @@ class MonitoringCollector:
             submit_errors=self._submit_errors,
             last_cycle_at=self._last_cycle_at,
             last_error=self._last_error,
+            gateway_read_errors=self._gateway_read_errors,
+            evidence_incomplete=self._evidence_incomplete,
         )
+
+    def is_experiment_incomplete(self, experiment_id: UUID) -> bool:
+        """Return True if collection/validation/submission loss affected `experiment_id`."""
+        return experiment_id in self._incomplete_experiments
+
+    def _mark_incomplete(
+        self,
+        experiment_id: Optional[UUID],
+        reason: Optional[str] = None,
+    ) -> None:
+        self._evidence_incomplete = True
+        if experiment_id is not None:
+            self._incomplete_experiments.add(experiment_id)
+            mark_fn = getattr(self._sink, "mark_evidence_incomplete", None)
+            if callable(mark_fn):
+                try:
+                    mark_fn(experiment_id=experiment_id, reason=reason)
+                except TypeError:
+                    # Keep supporting persistence sinks that implemented the
+                    # pre-isolation, reason-only hook.
+                    try:
+                        mark_fn(reason=reason)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
 
     async def start(self, experiment_id: UUID) -> None:
         """Start the background collection loop for `experiment_id`."""
@@ -237,28 +276,36 @@ class MonitoringCollector:
                     if isinstance(item_key, str) and item_key not in results_by_key:
                         results_by_key[item_key] = item
 
+        validation_now_utc = _ensure_utc(self._clock(), "clock")
         rows: List[MetricSampleRecord] = []
 
         for target in enabled_targets:
             key = getattr(target, "key", None)
             if not isinstance(key, str) or not key.strip():
                 self._validation_rejections += 1
+                self._last_error = "invalid_service_key"
+                self._mark_incomplete(active_experiment_id, reason=self._last_error)
                 continue
 
             try:
                 service_id = self._service_id_resolver(key)
             except Exception as exc:
+                self._validation_rejections += 1
                 self._record_error("service_id_resolver_failed", exc)
+                self._mark_incomplete(active_experiment_id, reason=self._last_error)
                 continue
 
             if not isinstance(service_id, UUID):
                 self._validation_rejections += 1
+                self._last_error = "invalid_service_id"
+                self._mark_incomplete(active_experiment_id, reason=self._last_error)
                 continue
 
             service_row = self._collect_service_row(
                 service_id=service_id,
                 experiment_id=active_experiment_id,
                 now_utc=now_utc,
+                collected_at=validation_now_utc,
                 fetch_result=results_by_key.get(key),
             )
             rows.append(_with_cycle_at(service_row, cycle_at_iso))
@@ -277,6 +324,7 @@ class MonitoringCollector:
         except Exception as exc:
             self._submit_errors += 1
             self._record_error("sink_submit_failed", exc)
+            self._mark_incomplete(active_experiment_id, reason=self._last_error)
         else:
             self._rows_submitted += len(rows)
 
@@ -290,6 +338,7 @@ class MonitoringCollector:
         service_id: UUID,
         experiment_id: Optional[UUID],
         now_utc: datetime,
+        collected_at: Optional[datetime] = None,
         fetch_result: Optional[ServiceFetchResult],
     ) -> MetricSampleRecord:
         if fetch_result is None:
@@ -302,16 +351,18 @@ class MonitoringCollector:
             )
 
         if getattr(fetch_result, "ok", False) is True:
+            validation_clock = collected_at if collected_at is not None else now_utc
             try:
                 validation = validate_service_metrics(
                     getattr(fetch_result, "payload", None),
                     service_id=service_id,
                     experiment_id=experiment_id,
-                    collected_at=now_utc,
+                    collected_at=validation_clock,
                 )
             except Exception as exc:
                 self._record_error("service_validation_failed", exc)
                 self._validation_rejections += 1
+                self._mark_incomplete(experiment_id, reason=self._last_error)
                 return build_unavailable_service_record(
                     service_id=service_id,
                     experiment_id=experiment_id,
@@ -320,9 +371,20 @@ class MonitoringCollector:
                 )
 
             if validation.record is not None:
-                return validation.record
+                updated_metadata = {
+                    **validation.record.metadata,
+                    "service_observed_at": validation.record.observed_at.isoformat(),
+                }
+                return validation.record.model_copy(
+                    update={
+                        "observed_at": now_utc,
+                        "metadata": updated_metadata,
+                    }
+                )
 
             self._validation_rejections += 1
+            self._last_error = "service_validation_rejected"
+            self._mark_incomplete(experiment_id, reason=self._last_error)
             return build_unavailable_service_record(
                 service_id=service_id,
                 experiment_id=experiment_id,
@@ -355,8 +417,20 @@ class MonitoringCollector:
         try:
             reading = self._gateway_source.read(key, now_utc)
         except Exception as exc:
+            self._gateway_read_errors += 1
             self._record_error("gateway_read_failed", exc)
+            self._mark_incomplete(experiment_id, reason=self._last_error)
             return None
+
+        raw_reason = getattr(reading, "reason", None)
+        snapshot_value = getattr(reading, "snapshot", None)
+        if isinstance(raw_reason, str) and raw_reason.strip():
+            safe_reason = f"gateway_read_failed: {raw_reason.strip()[:80]}"
+            self._gateway_read_errors += 1
+            self._last_error = safe_reason
+            self._mark_incomplete(experiment_id, reason=safe_reason)
+            if snapshot_value is None:
+                return None
 
         raw_observed_at = getattr(reading, "observed_at", None)
         observed_at = (
@@ -365,7 +439,7 @@ class MonitoringCollector:
 
         try:
             validation = build_gateway_record(
-                getattr(reading, "snapshot", None),
+                snapshot_value,
                 service_id=service_id,
                 experiment_id=experiment_id,
                 observed_at=observed_at,
@@ -374,10 +448,13 @@ class MonitoringCollector:
         except Exception as exc:
             self._record_error("gateway_validation_failed", exc)
             self._validation_rejections += 1
+            self._mark_incomplete(experiment_id, reason=self._last_error)
             return None
 
         if validation.record is None:
             self._validation_rejections += 1
+            self._last_error = "gateway_validation_rejected"
+            self._mark_incomplete(experiment_id, reason=self._last_error)
             return None
 
         return validation.record
@@ -391,6 +468,7 @@ class MonitoringCollector:
                 raise
             except Exception as exc:
                 self._record_error("collector_cycle_error", exc)
+                self._mark_incomplete(self._experiment_id, reason=self._last_error)
 
             if self._stopping:
                 break

@@ -238,7 +238,7 @@ def test_real_http_rate_limit_queue_timeout_and_queue_full_against_running_servi
                     assert first.status_code == 200
 
                     # Requests 2 & 3 hit an empty bucket concurrently:
-                    # one enters the cap=1 queue and expires (429 RATE_LIMITED);
+                    # one enters the cap=1 queue and expires (429 QUEUE_TIMEOUT);
                     # the other overflows the cap=1 queue immediately (503 QUEUE_FULL).
                     r2, r3 = await asyncio.gather(
                         client.post("/gateway/identity/verify", json={}),
@@ -248,7 +248,7 @@ def test_real_http_rate_limit_queue_timeout_and_queue_full_against_running_servi
                 statuses = sorted((r2.status_code, r3.status_code))
                 assert statuses == [429, 503]
                 by_status = {r2.status_code: r2, r3.status_code: r3}
-                assert by_status[429].json()["error"]["code"] == "RATE_LIMITED"
+                assert by_status[429].json()["error"]["code"] == "QUEUE_TIMEOUT"
                 assert by_status[503].json()["error"]["code"] == "QUEUE_FULL"
 
             asyncio.run(scenario())

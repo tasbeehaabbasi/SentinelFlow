@@ -3,18 +3,23 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import os
 from typing import Any, AsyncIterator, Optional
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route, request_response
 
+from .common.db import DatabaseConfig, DatabasePool, sanitize_db_error
 from .gateway.config import GatewayConfig
 from .gateway.errors import (
+    INTERNAL_ERROR,
     METHOD_NOT_ALLOWED,
-    ROUTE_NOT_FOUND,
+    INVALID_ROUTE,
+    INVALID_REQUEST,
     GatewayError,
     error_envelope,
     map_exception_to_gateway_error,
@@ -28,6 +33,31 @@ from .gateway.request_id import resolve_request_id
 from .gateway.traffic_port import (
     TRAFFIC_PACKAGE_AVAILABLE,
     TrafficManager,
+)
+from .monitoring.collector import MonitoringCollector
+from .monitoring.degradation import (
+    DegradationOrchestrator,
+    LoopbackServiceControlClient,
+)
+from .monitoring.lifecycle import ExperimentLifecycle
+from .monitoring.models import MetricPersistenceSink
+from .monitoring.persistence import (
+    BufferedMetricPersistenceSink,
+    MetricSampleWriter,
+    UnavailablePersistenceSink,
+)
+from .monitoring.repositories import (
+    ExperimentRepository,
+    MetricSampleRepository,
+    ServiceRepository,
+)
+from .monitoring.rolling_window import GatewayRollingWindow
+from .monitoring.router import MonitoringApiError, create_monitoring_router
+from .monitoring.runner import SubprocessLocustRunner, normalize_gateway_base_url
+from .monitoring.sources import (
+    DEFAULT_TIMEOUT_SECONDS as DEFAULT_METRICS_TIMEOUT_SECONDS,
+    GatewayMetricsSource,
+    ServiceMetricsSource,
 )
 
 
@@ -70,6 +100,10 @@ class _MethodAgnosticRouteEndpoint:
         await self._app(scope, receive, send)
 
 
+def _unavailable_queue_depth(_service_key: str) -> int:
+    raise RuntimeError("TrafficManager is unavailable")
+
+
 def create_app(
     *,
     config: Optional[GatewayConfig] = None,
@@ -78,11 +112,21 @@ def create_app(
     recorder: Optional[LifecycleRecorder] = None,
     traffic_manager: Optional[Any] = None,
     http_transport: Optional[httpx.AsyncBaseTransport] = None,
+    metric_writer: Optional[MetricSampleWriter] = None,
+    persistence_sink: Optional[MetricPersistenceSink] = None,
+    metrics_http_transport: Optional[httpx.AsyncBaseTransport] = None,
+    db_config: Optional[DatabaseConfig] = None,
+    service_repository: Optional[Any] = None,
+    experiment_repository: Optional[Any] = None,
+    metric_repository: Optional[Any] = None,
+    locust_runner: Optional[Any] = None,
+    degradation_control_client: Optional[Any] = None,
 ) -> FastAPI:
     """Create the SentinelFlow FastAPI gateway application.
 
     Mounts the approved data-plane route (`/gateway/{serviceKey}/{downstreamPath}`)
-    when `config.data_plane_enabled` is True, alongside control-plane `/api/v1/health`.
+    when `config.data_plane_enabled` is True, alongside control-plane `/api/v1/health`
+    and monitoring/persistence lifecycle components.
     """
     cfg = config or GatewayConfig.from_env()
     if registry is not None:
@@ -93,32 +137,197 @@ def create_app(
         reg = ServiceRegistry.from_config(cfg)
     rec = recorder or InMemoryLifecycleRecorder()
     policy_tracker = PolicyVersionTracker()
+    rolling_window = GatewayRollingWindow()
+    add_consumer = getattr(rec, "add_consumer", None)
+    if callable(add_consumer):
+        add_consumer(rolling_window.on_record)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        db_pool: Optional[DatabasePool] = None
+        repo: Optional[Any] = metric_repository
+        svc_repo: Optional[Any] = service_repository
+        exp_repo: Optional[Any] = experiment_repository
+        sink: MetricPersistenceSink
+        persistence_reason = "Persistence unavailable: DATABASE_URL is not configured"
+
+        if persistence_sink is not None:
+            sink = persistence_sink
+        elif metric_writer is not None:
+            sink = BufferedMetricPersistenceSink(metric_writer)
+        else:
+            has_db_env = bool(os.environ.get("DATABASE_URL", "").strip())
+            if db_config is not None or has_db_env:
+                try:
+                    resolved_db_cfg = db_config or DatabaseConfig.from_env()
+                    candidate_pool = DatabasePool(resolved_db_cfg)
+                    await candidate_pool.create()
+                    db_pool = candidate_pool
+                except Exception as exc:
+                    persistence_reason = sanitize_db_error(exc)
+                    db_pool = None
+            if db_pool is not None:
+                if repo is None:
+                    repo = MetricSampleRepository(db_pool.pool)
+                if svc_repo is None:
+                    svc_repo = ServiceRepository(db_pool.pool)
+                if exp_repo is None:
+                    exp_repo = ExperimentRepository(db_pool.pool)
+                sink = BufferedMetricPersistenceSink(repo)
+            else:
+                sink = UnavailablePersistenceSink(reason=persistence_reason)
+
+        await sink.start()
+
         client = create_async_client(
             timeout_seconds=cfg.downstream_timeout_seconds,
             transport=http_transport,
         )
+        metrics_client = create_async_client(
+            timeout_seconds=DEFAULT_METRICS_TIMEOUT_SECONDS,
+            transport=metrics_http_transport,
+        )
         manager = _init_traffic_manager(cfg, reg, traffic_manager)
+        service_source = ServiceMetricsSource(
+            metrics_client,
+            timeout_seconds=DEFAULT_METRICS_TIMEOUT_SECONDS,
+        )
+        queue_depth_fn = (
+            manager.queue_depth if manager is not None else _unavailable_queue_depth
+        )
+        gateway_source = GatewayMetricsSource(rolling_window, queue_depth_fn)
+        collector = MonitoringCollector(
+            service_source=service_source,
+            gateway_source=gateway_source,
+            sink=sink,
+            targets_provider=reg.list,
+        )
+        runner = locust_runner if locust_runner is not None else SubprocessLocustRunner()
+        control_client = degradation_control_client
+        if control_client is None and cfg.internal_control_secret is not None:
+            control_client = LoopbackServiceControlClient(
+                control_ports=cfg.service_control_ports,
+                control_secret=cfg.internal_control_secret,
+            )
+        degradation_orchestrator = DegradationOrchestrator(
+            control_client=control_client,
+            registry=reg,
+        )
+        gateway_base_url = normalize_gateway_base_url(cfg.host, cfg.port)
+        experiment_lifecycle: Optional[ExperimentLifecycle] = (
+            ExperimentLifecycle(
+                repository=exp_repo,
+                collector=collector,
+                persistence_sink=sink,
+                runner=runner,
+                degradation_orchestrator=degradation_orchestrator,
+                gateway_base_url=gateway_base_url,
+            )
+            if exp_repo is not None
+            else None
+        )
+        if experiment_lifecycle is not None:
+            try:
+                await experiment_lifecycle.recover_interrupted()
+            except Exception:
+                pass
+            try:
+                reconciliation_report = await experiment_lifecycle.reconcile_service_leases()
+            except Exception:
+                reconciliation_report = {"status": "reconciliation_error"}
+        else:
+            try:
+                reconciliation_report = (
+                    await degradation_orchestrator.reconcile_orphaned_leases(
+                        repository=None
+                    )
+                )
+            except Exception:
+                reconciliation_report = {"status": "reconciliation_error"}
+
         app.state.config = cfg
         app.state.registry = reg
         app.state.recorder = rec
         app.state.http_client = client
         app.state.traffic_manager = manager
         app.state.policy_version_tracker = policy_tracker
+        app.state.db_pool = db_pool
+        app.state.metric_repository = repo
+        app.state.service_repository = svc_repo
+        app.state.experiment_repository = exp_repo
+        app.state.persistence_sink = sink
+        app.state.rolling_window = rolling_window
+        app.state.metrics_http_client = metrics_client
+        app.state.service_metrics_source = service_source
+        app.state.gateway_metrics_source = gateway_source
+        app.state.monitoring_collector = collector
+        app.state.locust_runner = runner
+        app.state.degradation_orchestrator = degradation_orchestrator
+        app.state.experiment_lifecycle = experiment_lifecycle
+        app.state.last_lease_reconciliation = reconciliation_report
         try:
             yield
         finally:
+            cleanup_steps = []
+            if experiment_lifecycle is not None:
+                cleanup_steps.append(experiment_lifecycle.shutdown)
+            cleanup_steps.extend(
+                [
+                    collector.stop,
+                    sink.stop,
+                    metrics_client.aclose,
+                ]
+            )
+            if db_pool is not None:
+                cleanup_steps.append(db_pool.close)
             if manager is not None:
-                await manager.close()
-            await client.aclose()
+                cleanup_steps.append(manager.close)
+            cleanup_steps.append(client.aclose)
+
+            for step in cleanup_steps:
+                try:
+                    await step()
+                except Exception:
+                    pass
 
     app = FastAPI(
         title="SentinelFlow Gateway",
         version="0.1.0",
         lifespan=lifespan,
     )
+
+    @app.exception_handler(MonitoringApiError)
+    async def _handle_monitoring_api_error(
+        request: Request, exc: MonitoringApiError
+    ) -> JSONResponse:
+        request_id = _extract_request_id(request, cfg)
+        headers = (
+            {cfg.request_id_header: request_id} if cfg.request_id_header_enabled else None
+        )
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=error_envelope(exc.code, exc.message, request_id, exc.details),
+            headers=headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_request_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        request_id = _extract_request_id(request, cfg)
+        headers = (
+            {cfg.request_id_header: request_id} if cfg.request_id_header_enabled else None
+        )
+        return JSONResponse(
+            status_code=400,
+            content=error_envelope(
+                "VALIDATION_ERROR",
+                "Invalid request parameters or payload.",
+                request_id,
+                {"errors": len(exc.errors())},
+            ),
+            headers=headers,
+        )
 
     @app.exception_handler(GatewayError)
     async def _handle_gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
@@ -137,20 +346,25 @@ def create_app(
         request: Request, exc: StarletteHTTPException
     ) -> JSONResponse:
         request_id = _extract_request_id(request, cfg)
+        status_code = exc.status_code
         if exc.status_code == 404:
-            code = ROUTE_NOT_FOUND
+            code = INVALID_ROUTE
             message = "Route not found."
         elif exc.status_code == 405:
             code = METHOD_NOT_ALLOWED
             message = GatewayError(METHOD_NOT_ALLOWED).message
+        elif exc.status_code == 400:
+            code = INVALID_REQUEST
+            message = GatewayError(INVALID_REQUEST).message
         else:
-            code = "HTTP_ERROR"
-            message = "Request failed."
+            code = INTERNAL_ERROR
+            message = GatewayError(INTERNAL_ERROR).message
+            status_code = 500
         headers = (
             {cfg.request_id_header: request_id} if cfg.request_id_header_enabled else None
         )
         return JSONResponse(
-            status_code=exc.status_code,
+            status_code=status_code,
             content=error_envelope(code, message, request_id),
             headers=headers,
         )
@@ -172,6 +386,20 @@ def create_app(
     async def get_health(request: Request) -> JSONResponse:
         manager = getattr(request.app.state, "traffic_manager", None)
         traffic_ready = manager is not None
+        collector = getattr(request.app.state, "monitoring_collector", None)
+        rw = getattr(request.app.state, "rolling_window", None)
+        monitoring_status = (
+            "healthy" if (collector is not None and rw is not None) else "unavailable"
+        )
+        sink = getattr(request.app.state, "persistence_sink", None)
+        if sink is None or isinstance(sink, UnavailablePersistenceSink):
+            persistence_status = "unavailable"
+        else:
+            p_status = sink.status()
+            if p_status.evidence_incomplete or p_status.last_error is not None:
+                persistence_status = "degraded"
+            else:
+                persistence_status = "healthy"
         payload = {
             "status": "healthy" if traffic_ready else "degraded",
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -179,11 +407,15 @@ def create_app(
                 "gateway": "healthy",
                 "registry": "healthy",
                 "trafficManager": "healthy" if traffic_ready else "unavailable",
+                "monitoring": monitoring_status,
+                "persistence": persistence_status,
             },
             "serviceCount": len(reg.list()),
             "dataPlaneRouteMounted": cfg.data_plane_enabled,
         }
         return JSONResponse(status_code=200, content=payload)
+
+    app.include_router(create_monitoring_router())
 
     if cfg.data_plane_enabled:
         prefix_base = cfg.data_plane_prefix.rstrip("/")
@@ -208,6 +440,13 @@ def create_app(
                 (k.decode("latin-1"), v.decode("latin-1")) for k, v in raw_headers
             ]
 
+            active_collector = getattr(request.app.state, "monitoring_collector", None)
+            active_exp_id = (
+                active_collector.active_experiment_id
+                if active_collector is not None
+                else None
+            )
+
             try:
                 forwarded = await execute_gateway_request(
                     method=request.method,
@@ -221,6 +460,7 @@ def create_app(
                     traffic_manager=getattr(request.app.state, "traffic_manager", None),
                     http_client=request.app.state.http_client,
                     recorder=rec,
+                    experiment_id=str(active_exp_id) if active_exp_id is not None else None,
                 )
             except GatewayError as exc:
                 headers = (

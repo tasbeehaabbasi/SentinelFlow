@@ -20,6 +20,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Deque, Dict, List, Optional
+from uuid import UUID
 
 from .profiles import ServiceProfile
 
@@ -91,6 +92,17 @@ class DegradationEvaluation:
     cycle_index: Optional[int] = None
 
 
+@dataclass(frozen=True)
+class ExperimentDegradationLease:
+    """Tracks one active experiment-scoped degradation lease on a simulator."""
+
+    experiment_id: str
+    previous_runtime_override: Optional[bool]
+    previous_degraded_active: bool
+    schedule_state_at_acquire: str
+    acquired_at_monotonic: float
+
+
 class ServiceSimulator:
     """Thread- and async-safe simulation state for one microservice profile."""
 
@@ -113,6 +125,7 @@ class ServiceSimulator:
         self._total_errors = 0
         self._observations: Deque[RequestObservation] = deque()
         self._runtime_degraded_override: Optional[bool] = None
+        self._degradation_lease: Optional[ExperimentDegradationLease] = None
 
     def set_runtime_degraded(self, degraded: Optional[bool]) -> None:
         """Structured internal hook for tests or future approved control hooks.
@@ -121,6 +134,122 @@ class ServiceSimulator:
         """
         with self._lock:
             self._runtime_degraded_override = degraded
+
+    def _normalize_lease_experiment_id(self, experiment_id: str | UUID) -> str:
+        raw = str(experiment_id).strip() if experiment_id is not None else ""
+        if not raw:
+            raise ValueError("experiment_id must be a valid UUID")
+        return str(UUID(raw))
+
+    def get_degradation_lease_state(self) -> Dict[str, object]:
+        """Return thread-safe snapshot of runtime degradation and any active lease."""
+        with self._lock:
+            now_mono = self._monotonic()
+            deg = self._evaluate_degradation_locked(now_mono)
+            lease = self._degradation_lease
+            return {
+                "serviceKey": self.profile.key,
+                "degradationActive": deg.active,
+                "configuredDegraded": self.profile.degraded,
+                "runtimeOverride": self._runtime_degraded_override,
+                "scheduleState": deg.schedule_state,
+                "activeExperimentId": lease.experiment_id if lease is not None else None,
+                "previousDegradedActive": (
+                    lease.previous_degraded_active if lease is not None else deg.active
+                ),
+            }
+
+    def activate_experiment_degradation(
+        self, experiment_id: str | UUID
+    ) -> Dict[str, object]:
+        """Acquire or idempotently re-confirm an experiment degradation lease."""
+        exp_id = self._normalize_lease_experiment_id(experiment_id)
+        with self._lock:
+            now_mono = self._monotonic()
+            current_lease = self._degradation_lease
+            if current_lease is not None:
+                if current_lease.experiment_id == exp_id:
+                    deg = self._evaluate_degradation_locked(now_mono)
+                    return {
+                        "ok": True,
+                        "action": "activate",
+                        "serviceKey": self.profile.key,
+                        "experimentId": exp_id,
+                        "alreadyActive": True,
+                        "degradationActive": deg.active,
+                        "previousDegradedActive": current_lease.previous_degraded_active,
+                    }
+                return {
+                    "ok": False,
+                    "action": "activate",
+                    "code": "LEASE_CONFLICT",
+                    "error": "Another experiment already holds the degradation lease.",
+                    "serviceKey": self.profile.key,
+                    "experimentId": exp_id,
+                    "activeExperimentId": current_lease.experiment_id,
+                }
+
+            deg = self._evaluate_degradation_locked(now_mono)
+            self._degradation_lease = ExperimentDegradationLease(
+                experiment_id=exp_id,
+                previous_runtime_override=self._runtime_degraded_override,
+                previous_degraded_active=deg.active,
+                schedule_state_at_acquire=deg.schedule_state,
+                acquired_at_monotonic=now_mono,
+            )
+            self._runtime_degraded_override = True
+            return {
+                "ok": True,
+                "action": "activate",
+                "serviceKey": self.profile.key,
+                "experimentId": exp_id,
+                "alreadyActive": False,
+                "degradationActive": True,
+                "previousDegradedActive": deg.active,
+            }
+
+    def restore_experiment_degradation(
+        self, experiment_id: str | UUID
+    ) -> Dict[str, object]:
+        """Restore exact pre-experiment degradation state if held by `experiment_id`."""
+        exp_id = self._normalize_lease_experiment_id(experiment_id)
+        with self._lock:
+            now_mono = self._monotonic()
+            current_lease = self._degradation_lease
+            if current_lease is None:
+                deg = self._evaluate_degradation_locked(now_mono)
+                return {
+                    "ok": True,
+                    "action": "restore",
+                    "serviceKey": self.profile.key,
+                    "experimentId": exp_id,
+                    "alreadyRestored": True,
+                    "degradationActive": deg.active,
+                }
+
+            if current_lease.experiment_id != exp_id:
+                return {
+                    "ok": False,
+                    "action": "restore",
+                    "code": "LEASE_CONFLICT",
+                    "error": "Experiment does not own the active degradation lease.",
+                    "serviceKey": self.profile.key,
+                    "experimentId": exp_id,
+                    "activeExperimentId": current_lease.experiment_id,
+                }
+
+            self._degradation_lease = None
+            self._runtime_degraded_override = current_lease.previous_runtime_override
+            deg = self._evaluate_degradation_locked(now_mono)
+            return {
+                "ok": True,
+                "action": "restore",
+                "serviceKey": self.profile.key,
+                "experimentId": exp_id,
+                "alreadyRestored": False,
+                "degradationActive": deg.active,
+                "restoredPreviousDegradedActive": current_lease.previous_degraded_active,
+            }
 
     def _evaluate_degradation_locked(self, now_mono: float) -> DegradationEvaluation:
         after = self.profile.degrade_after_seconds

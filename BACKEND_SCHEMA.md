@@ -246,8 +246,8 @@ Comparison creation payload: `name`, `fixedExperimentId`, `adaptiveExperimentId`
 
 Control-plane REST endpoints live under `/api/v1/*` (Sections 4.1–4.5). Proxied data-plane traffic and simulated service endpoints are defined in `GATEWAY_ROUTE_CONTRACT.md` and `docs/SERVICES_WORKLOAD_CONTRACT.md`:
 
-- **Gateway data-plane route:** `{METHOD} http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}[?query]`, supporting `GET`, `POST`, `PUT`, `PATCH`, and `DELETE` (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, and other methods return `405 METHOD_NOT_ALLOWED`). Missing downstream path or trailing slash resolves to `/`. Downstream path max length is 2,048 characters; traversal (`..`), `%2f`, `%5c`, `%00`, `\`, and malformed percent escapes return `404 ROUTE_NOT_FOUND`. Paths `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private` are preserved verbatim in v1 without normalization or additional rejection (double-encoded traversal is a known limitation). Internal service destinations use `http://127.0.0.1:8001` through `http://127.0.0.1:8005`.
-- **`X-Request-ID` HTTP header:** If the client supplies a valid UUID in `X-Request-ID`, the Gateway preserves it; if missing or invalid, the Gateway generates a UUID v4. The Gateway forwards the canonical `X-Request-ID` to the downstream service, returns it in the Gateway response header, and sets `error.requestId` in Gateway-generated error envelopes. Downstream services echo the Gateway-provided ID.
+- **Gateway data-plane route:** `{METHOD} http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}[?query]`, supporting `GET`, `POST`, `PUT`, `PATCH`, and `DELETE` (`HEAD`, `OPTIONS`, `TRACE`, `CONNECT`, and other methods return `405 METHOD_NOT_ALLOWED`). Missing downstream path or trailing slash resolves to `/`. Downstream path max length is 2,048 characters; traversal (`..`), `%2f`, `%5c`, `%00`, `\`, and malformed percent escapes return `404 INVALID_ROUTE`. Paths `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private` are preserved verbatim in v1 without normalization or additional rejection (double-encoded traversal is a known limitation). Internal service destinations use `http://127.0.0.1:8001` through `http://127.0.0.1:8005`.
+- **Approved `X-Request-ID` HTTP header:** Accept an incoming value only if it is a valid UUID and normalize it; if missing or invalid, generate a UUID v4. Use the same ID throughout the request lifecycle, forward it downstream, return it in the Gateway response header, and set it in Gateway-generated error envelopes as `error.requestId`. This ID is correlation metadata, never an authentication or authorization credential. Downstream services echo the Gateway-provided ID as specified by their workload contract.
 - **Simulated service diagnostic endpoints (all five services):** `GET /health` (readiness), `GET /metrics` (trailing 10s performance observations), and `GET /status` (operational diagnostics). These are probed directly and excluded from workload traffic.
 - **Approved simulated workload operations:** `identity` (`POST /verify`), `core_api` (`POST /process`, `GET /items`), `query` (`GET /search`), `worker` (`POST /jobs`), and `heavy_compute` (`POST /compute`). `GET` operations require no body; `POST` operations accept an optional JSON body. Generic `/work` routes must not be used for v1 Locust scenarios.
 
@@ -348,21 +348,44 @@ The numeric value above is an example only. If status is `unavailable` or `faile
 
 Do not expose stack traces, secrets, or raw internal exception details to clients. Log sanitized diagnostic context on the server.
 
-Approved Gateway data-plane error mappings (`GATEWAY_ROUTE_CONTRACT.md` §8.2; all use the exact envelope above with `requestId` matching the canonical `X-Request-ID` header):
+Gateway data-plane error mappings specified by `GATEWAY_ROUTE_CONTRACT.md` §8.2 (all use the exact envelope above with `requestId` matching the documented `X-Request-ID` header):
+
+`BACKEND_SCHEMA.md` remains authoritative for the error-envelope shape and API fields. The 2026-12-17 decision record, including its supplemental approval section, records approval of the `X-Request-ID` correlation rules and Gateway error-code catalogue. This approval does not approve other Gateway details. The mappings below use the exact envelope above; downstream HTTP responses are forwarded without that envelope.
 
 | Situation | HTTP | `error.code` | Outcome |
 |---|---:|---|---|
-| Unknown service | 404 | `ROUTE_NOT_FOUND` | `rejected` |
-| Invalid path | 404 | `ROUTE_NOT_FOUND` | `rejected` |
+| Invalid request | 400 | `INVALID_REQUEST` | `rejected` |
+| Unknown service or invalid path | 404 | `INVALID_ROUTE` | `rejected` |
 | Unsupported method | 405 | `METHOD_NOT_ALLOWED` | `rejected` |
+| Explicit rate-limit rejection | 429 | `RATE_LIMITED` | `throttled` |
 | Disabled/unavailable service | 503 | `SERVICE_UNAVAILABLE` | `rejected` |
 | Queue full | 503 | `QUEUE_FULL` | `rejected` |
-| Queue wait expired | 429 | `RATE_LIMITED` | `throttled` |
-| Downstream connection failure | 502 | `DOWNSTREAM_UNREACHABLE` | `failed` |
-| Downstream timeout | 504 | `DOWNSTREAM_TIMEOUT` | `failed` |
+| Queue wait expired | 429 | `QUEUE_TIMEOUT` | `throttled` |
+| Upstream connection failure | 502 | `UPSTREAM_CONNECTION_FAILED` | `failed` |
+| Upstream timeout | 504 | `UPSTREAM_TIMEOUT` | `failed` |
 | Unexpected internal gateway error | 500 | `INTERNAL_ERROR` | `failed` |
 
 The Gateway must **not** wrap downstream HTTP responses in this error envelope; downstream statuses and bodies are forwarded unchanged.
+
+*(Note: In v1 bounded-queue admission per `docs/TRAFFIC_MANAGEMENT_CONTRACT.md` §5, token-exhausted requests wait in the bounded queue rather than failing immediately with `429 RATE_LIMITED`; thus `RATE_LIMITED` remains catalogue-reserved in v1 queue mode while actual over-limit failures emit `503 QUEUE_FULL` or `429 QUEUE_TIMEOUT`.)*
+
+### 5.5.1 Control-plane REST error codes (`PROPOSED` — see `docs/decisions/M0_DECISION_REGISTER.md` `M0-DEC-03`)
+
+All `/api/v1/*` management endpoints also use the Section 5.5 error envelope above. Unlike the approved Gateway `/gateway/*` data-plane catalogue above (which remains strictly separate), the control-plane error-code list below documents currently implemented codes alongside planned M5/M7 codes and **requires formal team/project authorization** before M0 closure:
+
+| Situation | HTTP | `error.code` | Status | Source / Scope |
+|---|---:|---|---|---|
+| FastAPI/Pydantic query, path, or JSON payload validation failure | 400 | `VALIDATION_ERROR` | Proposed (implemented) | `backend/app/main.py`, `backend/app/monitoring/router.py` |
+| Unhandled Starlette HTTP 400 on non-gateway routes | 400 | `INVALID_REQUEST` | Proposed (implemented) | `backend/app/main.py` exception handler |
+| Unhandled Starlette HTTP 404 on non-gateway routes | 404 | `INVALID_ROUTE` | Proposed (implemented) | `backend/app/main.py` exception handler |
+| Unhandled Starlette HTTP 405 on non-gateway routes | 405 | `METHOD_NOT_ALLOWED` | Proposed (implemented) | `backend/app/main.py` exception handler |
+| Experiment UUID does not exist | 404 | `EXPERIMENT_NOT_FOUND` | Proposed (implemented) | `backend/app/monitoring/router.py` |
+| Service UUID does not exist | 404 | `SERVICE_NOT_FOUND` | Proposed (implemented) | `backend/app/monitoring/router.py` |
+| Attempt to start an experiment while another is active | 409 | `EXPERIMENT_ALREADY_RUNNING` | Proposed (schema §4.3/§5.5; M5 runner) | `BACKEND_SCHEMA.md` §4.3 & §5.5 |
+| Illegal experiment lifecycle state transition | 409 | `INVALID_STATE_TRANSITION` | Proposed (for M5 runner) | `backend/app/monitoring/repositories.py` |
+| Invalid or out-of-bounds adaptive policy proposal | 400 | `INVALID_POLICY_PROPOSAL` | Proposed (for M7 / `/api/v1/policies/validate`) | `backend/app/gateway/policy.py` |
+| Persistence repository or database unavailable | 503 | `PERSISTENCE_UNAVAILABLE` | Proposed (implemented) | `backend/app/monitoring/router.py` |
+| Unexpected internal backend error | 500 | `INTERNAL_ERROR` | Proposed (implemented) | `backend/app/main.py` |
 
 ### 5.6 Simulated service workload response (separate contract)
 
@@ -426,7 +449,7 @@ Initial event types: `system.status`, `service.updated`, `metric.updated`, `expe
 - Only rate limits change adaptively; queue bounds/priority remain fixed in v1.
 - Degradation label: next 5 seconds, error ratio ≥0.05 for 3 consecutive samples or p95 latency ≥1000 ms for 3 consecutive samples.
 - Controller defaults and bounds are specified in `PRD.md` and `TRD.md`; update all documents together if calibrated.
-- Gateway data-plane route `/gateway/{serviceKey}/{downstreamPath}` on `http://127.0.0.1:8000` with internal service URLs `http://127.0.0.1:8001`–`8005`, `X-Request-ID` header propagation/UUID v4 generation, 2,048-char downstream path validation (preserving `/items/./details`, `/items//details`, `/%252e%252e/private`, and `/items/%252e%252e/private` verbatim in v1, with double-encoded traversal as a known limitation), `405 METHOD_NOT_ALLOWED` and approved Gateway error codes (including `INTERNAL_ERROR` HTTP 500), downstream 4xx (excluded from `errorRate`) vs 5xx (included in `errorRate`) semantics, and no automatic retries or redirect following (`GATEWAY_ROUTE_CONTRACT.md`).
+- Gateway data-plane route `/gateway/{serviceKey}/{downstreamPath}` on `http://127.0.0.1:8000`; the fixed prefix, five workload paths, canonical `X-Request-ID` correlation rules, and Gateway error catalogue are approved as recorded in `docs/decisions/2026-12-17-gateway-workload-contract.md`. Other Gateway technical details in `GATEWAY_ROUTE_CONTRACT.md` retain their separately documented approval status. This schema remains authoritative for API and error-envelope shapes.
 - Bounded global priority queue (200 global, 50 per-service, 2s max wait) has no priority aging, no dynamic queue-capacity changes, and no queue enable/disable toggle in v1.
 - Five services expose diagnostic endpoints (`GET /health`, `GET /metrics`, `GET /status`) and the six approved workload operations (`POST /verify`, `POST /process`, `GET /items`, `GET /search`, `POST /jobs`, `POST /compute`) with path-only `route` values; generic `/work` is not used for v1 Locust scenarios (`docs/SERVICES_WORKLOAD_CONTRACT.md`).
 

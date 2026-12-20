@@ -16,7 +16,7 @@ from .config import (
     DEFAULT_DATA_PLANE_PREFIX,
     DEFAULT_MAX_PATH_LENGTH as _CONFIG_MAX_PATH_LENGTH,
 )
-from .errors import GatewayError, METHOD_NOT_ALLOWED, ROUTE_NOT_FOUND, SERVICE_UNAVAILABLE
+from .errors import GatewayError, INVALID_ROUTE, METHOD_NOT_ALLOWED, SERVICE_UNAVAILABLE
 from .registry import ServiceRecord, ServiceRegistry
 
 GATEWAY_PREFIX = DEFAULT_DATA_PLANE_PREFIX
@@ -60,14 +60,14 @@ def resolve_route(
     """Apply resolution rules 1-6 in contract order; raise GatewayError on failure."""
     # 1. Namespace.
     if not raw_path.startswith(prefix):
-        raise GatewayError(ROUTE_NOT_FOUND)
+        raise GatewayError(INVALID_ROUTE)
     # 2. Extract serviceKey (exact, case-sensitive).
     key, sep, tail = raw_path[len(prefix) :].partition("/")
     downstream = "/" + tail if sep else "/"
     service: Optional[ServiceRecord] = registry.get(key) if key else None
     # 3. Unknown key.
     if service is None:
-        raise GatewayError(ROUTE_NOT_FOUND)
+        raise GatewayError(INVALID_ROUTE)
     # 4. Disabled service.
     if not service.enabled:
         raise GatewayError(SERVICE_UNAVAILABLE, service_key=service.key)
@@ -76,7 +76,7 @@ def resolve_route(
         raise GatewayError(METHOD_NOT_ALLOWED, service_key=service.key)
     # 6. Downstream path.
     if not _path_is_valid(downstream, max_path_length):
-        raise GatewayError(ROUTE_NOT_FOUND, service_key=service.key)
+        raise GatewayError(INVALID_ROUTE, service_key=service.key)
     return ResolvedRoute(service=service, downstream_path=downstream)
 
 

@@ -10,6 +10,10 @@ import math
 import os
 from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional
+from urllib.parse import urlparse
+
+from app.services.control import validate_control_secret
+from app.services.profiles import default_control_port_for
 
 # Canonical service seed definitions: key -> (display name, priority, baseline RPS, default port).
 # Configurable prototype defaults, not measured capacities (PRD section 4.2).
@@ -29,7 +33,7 @@ DEFAULT_QUEUE_MAX_WAIT_SECONDS = 2.0
 DEFAULT_DOWNSTREAM_TIMEOUT_SECONDS = 3.0
 
 # Approved data-plane defaults (GATEWAY_ROUTE_CONTRACT.md).
-# Backward-compatible PENDING_* aliases are retained for existing imports.
+# Backward-compatible aliases are retained for existing imports.
 DEFAULT_DATA_PLANE_ENABLED = True
 DEFAULT_DATA_PLANE_PREFIX = "/gateway/"
 DEFAULT_REQUEST_ID_HEADER_ENABLED = True
@@ -38,8 +42,6 @@ DEFAULT_MAX_PATH_LENGTH = 2048
 
 PENDING_DATA_PLANE_ENABLED = DEFAULT_DATA_PLANE_ENABLED
 PENDING_DATA_PLANE_PREFIX = DEFAULT_DATA_PLANE_PREFIX
-PENDING_REQUEST_ID_HEADER_ENABLED = DEFAULT_REQUEST_ID_HEADER_ENABLED
-PENDING_REQUEST_ID_HEADER = DEFAULT_REQUEST_ID_HEADER
 PENDING_MAX_PATH_LENGTH = DEFAULT_MAX_PATH_LENGTH
 
 
@@ -92,6 +94,24 @@ def _default_service_rps_limits() -> Dict[str, float]:
     }
 
 
+def _url_port_or_default(url: str, fallback_port: int) -> int:
+    parsed = urlparse(url)
+    if parsed.port is not None:
+        return parsed.port
+    if parsed.scheme == "https":
+        return 443
+    if parsed.scheme == "http":
+        return 80
+    return fallback_port
+
+
+def _default_service_control_ports() -> Dict[str, int]:
+    return {
+        key: default_control_port_for(port)
+        for key, (_name, _prio, _rps, port) in DEFAULT_SERVICE_PROFILES.items()
+    }
+
+
 @dataclass(frozen=True)
 class GatewayConfig:
     host: str = DEFAULT_HOST
@@ -107,6 +127,8 @@ class GatewayConfig:
     max_path_length: int = DEFAULT_MAX_PATH_LENGTH
     service_urls: Dict[str, str] = field(default_factory=_default_service_urls)
     service_rps_limits: Dict[str, float] = field(default_factory=_default_service_rps_limits)
+    service_control_ports: Dict[str, int] = field(default_factory=_default_service_control_ports)
+    internal_control_secret: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not self.host:
@@ -125,10 +147,12 @@ class GatewayConfig:
             raise ValueError("downstream_timeout_seconds must be finite and > 0")
         if self.max_path_length <= 0:
             raise ValueError("max_path_length must be > 0")
-        if not self.data_plane_prefix.startswith("/") or not self.data_plane_prefix.endswith("/"):
-            raise ValueError("data_plane_prefix must start and end with '/'")
-        if not self.request_id_header:
-            raise ValueError("request_id_header must be non-empty")
+        if self.data_plane_prefix != DEFAULT_DATA_PLANE_PREFIX:
+            raise ValueError("data_plane_prefix is fixed at '/gateway/'")
+        if not self.request_id_header_enabled:
+            raise ValueError("X-Request-ID correlation is required")
+        if self.request_id_header != DEFAULT_REQUEST_ID_HEADER:
+            raise ValueError("request_id_header is fixed at 'X-Request-ID'")
         for key, url in self.service_urls.items():
             if not url.startswith(("http://", "https://")):
                 raise ValueError("invalid base URL for %s: %r" % (key, url))
@@ -136,22 +160,56 @@ class GatewayConfig:
             if not math.isfinite(rps) or rps <= 0:
                 raise ValueError("invalid RPS limit for %s: %r" % (key, rps))
 
+        used_ports: Dict[int, str] = {self.port: "gateway.port"}
+        for key, url in self.service_urls.items():
+            default_port = DEFAULT_SERVICE_PROFILES[key][3] if key in DEFAULT_SERVICE_PROFILES else 0
+            svc_port = _url_port_or_default(url, default_port)
+            used_ports.setdefault(svc_port, f"{key}.http_port")
+
+        for key, cport in self.service_control_ports.items():
+            if isinstance(cport, bool) or not isinstance(cport, int) or not (1 <= cport <= 65535):
+                raise ValueError(f"invalid control port for {key}: {cport!r}")
+            if cport in used_ports:
+                raise ValueError(
+                    f"control port collision for {key}: port {cport} conflicts with {used_ports[cport]}"
+                )
+            used_ports[cport] = f"{key}.control_port"
+
+        if self.internal_control_secret is not None:
+            object.__setattr__(
+                self,
+                "internal_control_secret",
+                validate_control_secret(self.internal_control_secret),
+            )
+
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "GatewayConfig":
         source = os.environ if env is None else env
         urls: Dict[str, str] = {}
         limits: Dict[str, float] = {}
+        control_ports: Dict[str, int] = {}
         for key, (_name, _prio, default_rps, default_port) in DEFAULT_SERVICE_PROFILES.items():
             upper = key.upper()
             raw_url = source.get("SENTINELFLOW_%s_URL" % upper, "http://127.0.0.1:%d" % default_port)
-            urls[key] = raw_url.rstrip("/")
+            clean_url = raw_url.rstrip("/")
+            urls[key] = clean_url
             limits[key] = _parse_float(
                 source, "SENTINELFLOW_%s_RPS_LIMIT" % upper, default_rps
             )
+            url_port = _url_port_or_default(clean_url, default_port)
+            control_ports[key] = _parse_int(
+                source,
+                "SENTINELFLOW_%s_CONTROL_PORT" % upper,
+                default_control_port_for(url_port),
+            )
 
-        prefix = source.get("SENTINELFLOW_DATA_PLANE_PREFIX", PENDING_DATA_PLANE_PREFIX)
-        if not prefix:
-            prefix = PENDING_DATA_PLANE_PREFIX
+        prefix = source.get("SENTINELFLOW_DATA_PLANE_PREFIX")
+        if prefix is not None and prefix != DEFAULT_DATA_PLANE_PREFIX:
+            raise ValueError("SENTINELFLOW_DATA_PLANE_PREFIX is fixed at '/gateway/'")
+
+        raw_secret = source.get("SENTINELFLOW_INTERNAL_CONTROL_SECRET")
+        if raw_secret is not None:
+            validate_control_secret(raw_secret)
 
         return cls(
             host=source.get("SENTINELFLOW_HOST", DEFAULT_HOST) or DEFAULT_HOST,
@@ -171,17 +229,19 @@ class GatewayConfig:
             data_plane_enabled=_parse_bool(
                 source, "SENTINELFLOW_DATA_PLANE_ENABLED", PENDING_DATA_PLANE_ENABLED
             ),
-            data_plane_prefix=prefix,
+            data_plane_prefix=DEFAULT_DATA_PLANE_PREFIX,
             request_id_header_enabled=_parse_bool(
-                source, "SENTINELFLOW_REQUEST_ID_HEADER_ENABLED", PENDING_REQUEST_ID_HEADER_ENABLED
+                source, "SENTINELFLOW_REQUEST_ID_HEADER_ENABLED", DEFAULT_REQUEST_ID_HEADER_ENABLED
             ),
             request_id_header=source.get(
-                "SENTINELFLOW_REQUEST_ID_HEADER", PENDING_REQUEST_ID_HEADER
+                "SENTINELFLOW_REQUEST_ID_HEADER", DEFAULT_REQUEST_ID_HEADER
             )
-            or PENDING_REQUEST_ID_HEADER,
+            or DEFAULT_REQUEST_ID_HEADER,
             max_path_length=_parse_int(
                 source, "SENTINELFLOW_MAX_PATH_LENGTH", PENDING_MAX_PATH_LENGTH
             ),
             service_urls=urls,
             service_rps_limits=limits,
+            service_control_ports=control_ports,
+            internal_control_secret=raw_secret.strip() if raw_secret is not None else None,
         )
