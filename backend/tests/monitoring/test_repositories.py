@@ -151,7 +151,7 @@ def test_database_config_and_error_sanitization():
     )
     assert cfg.min_size == 1
     assert cfg.max_size == 5
-    assert cfg.command_timeout == 10.0
+    assert cfg.command_timeout == 20.0
     assert cfg.statement_cache_size == 0
     assert cfg.ssl == "require"
     assert "supersecret" not in repr(cfg)
@@ -182,7 +182,7 @@ async def test_database_pool_lifecycle_and_ping():
     assert db.is_initialized is True
     assert captured_kwargs["min_size"] == 1
     assert captured_kwargs["max_size"] == 5
-    assert captured_kwargs["command_timeout"] == 10.0
+    assert captured_kwargs["command_timeout"] == 20.0
     assert captured_kwargs["statement_cache_size"] == 0
     assert captured_kwargs["ssl"] == "require"
 

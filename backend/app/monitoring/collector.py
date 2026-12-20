@@ -276,6 +276,7 @@ class MonitoringCollector:
                     if isinstance(item_key, str) and item_key not in results_by_key:
                         results_by_key[item_key] = item
 
+        validation_now_utc = _ensure_utc(self._clock(), "clock")
         rows: List[MetricSampleRecord] = []
 
         for target in enabled_targets:
@@ -304,6 +305,7 @@ class MonitoringCollector:
                 service_id=service_id,
                 experiment_id=active_experiment_id,
                 now_utc=now_utc,
+                collected_at=validation_now_utc,
                 fetch_result=results_by_key.get(key),
             )
             rows.append(_with_cycle_at(service_row, cycle_at_iso))
@@ -336,6 +338,7 @@ class MonitoringCollector:
         service_id: UUID,
         experiment_id: Optional[UUID],
         now_utc: datetime,
+        collected_at: Optional[datetime] = None,
         fetch_result: Optional[ServiceFetchResult],
     ) -> MetricSampleRecord:
         if fetch_result is None:
@@ -348,12 +351,13 @@ class MonitoringCollector:
             )
 
         if getattr(fetch_result, "ok", False) is True:
+            validation_clock = collected_at if collected_at is not None else now_utc
             try:
                 validation = validate_service_metrics(
                     getattr(fetch_result, "payload", None),
                     service_id=service_id,
                     experiment_id=experiment_id,
-                    collected_at=now_utc,
+                    collected_at=validation_clock,
                 )
             except Exception as exc:
                 self._record_error("service_validation_failed", exc)

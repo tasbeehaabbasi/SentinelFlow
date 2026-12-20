@@ -359,3 +359,185 @@ async def test_single_active_enforcement_recovery_and_backend_shutdown_cleanup()
     assert recovered is not None and recovered.id == orphan.id
     assert recovered.status == "failed"
     assert recovered.failure_reason == "application_restarted_before_experiment_finalized"
+
+
+@pytest.mark.asyncio
+async def test_start_running_transition_timeout_retries_once_when_still_starting():
+    repo = _FakeExperimentRepo()
+    collector = _FakeCollector()
+    sink = _FakeSink()
+    runner = _FakeRunner()
+    exp = repo.seed(status="queued", name="RetryOnce")
+
+    orig_transition = repo.transition_status
+    running_attempts = 0
+
+    async def timeout_once_on_running(experiment_id: UUID, target_status: str, **kwargs: Any) -> ExperimentRecord:
+        nonlocal running_attempts
+        if target_status == "running":
+            running_attempts += 1
+            if running_attempts == 1:
+                raise TimeoutError("asyncpg command timeout")
+        return await orig_transition(experiment_id, target_status, **kwargs)
+
+    repo.transition_status = timeout_once_on_running  # type: ignore[method-assign]
+    lifecycle = ExperimentLifecycle(
+        repository=repo, collector=collector, persistence_sink=sink, runner=runner
+    )
+
+    started = await lifecycle.start(exp.id)
+    assert running_attempts == 2
+    assert len(runner.procs) == 1
+    assert started.status == "running"
+    assert started.runner_id == runner.procs[0].runner_id
+    assert collector.running is True
+    await lifecycle.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_start_running_transition_timeout_succeeds_when_readback_already_running_with_same_runner():
+    repo = _FakeExperimentRepo()
+    collector = _FakeCollector()
+    sink = _FakeSink()
+    runner = _FakeRunner()
+    exp = repo.seed(status="queued", name="AlreadyCommitted")
+
+    orig_transition = repo.transition_status
+    running_attempts = 0
+
+    async def commit_then_timeout(experiment_id: UUID, target_status: str, **kwargs: Any) -> ExperimentRecord:
+        nonlocal running_attempts
+        if target_status == "running":
+            running_attempts += 1
+            await orig_transition(experiment_id, target_status, **kwargs)
+            raise TimeoutError("response lost after commit")
+        return await orig_transition(experiment_id, target_status, **kwargs)
+
+    repo.transition_status = commit_then_timeout  # type: ignore[method-assign]
+    lifecycle = ExperimentLifecycle(
+        repository=repo, collector=collector, persistence_sink=sink, runner=runner
+    )
+
+    started = await lifecycle.start(exp.id)
+    assert running_attempts == 1
+    assert len(runner.procs) == 1
+    assert started.status == "running"
+    assert started.runner_id == runner.procs[0].runner_id
+    assert collector.running is True
+    await lifecycle.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_start_running_transition_timeout_rejects_unexpected_runner_or_incompatible_status():
+    for scenario in ("wrong_runner", "incompatible_status"):
+        repo = _FakeExperimentRepo()
+        collector = _FakeCollector()
+        sink = _FakeSink()
+        runner = _FakeRunner()
+        exp = repo.seed(status="queued", name=scenario)
+
+        orig_transition = repo.transition_status
+        running_attempts = 0
+
+        async def bad_state_after_timeout(
+            experiment_id: UUID, target_status: str, **kwargs: Any
+        ) -> ExperimentRecord:
+            nonlocal running_attempts
+            if target_status == "running":
+                running_attempts += 1
+                if scenario == "wrong_runner":
+                    await orig_transition(experiment_id, "running", runner_id="other-runner-999")
+                else:
+                    await orig_transition(experiment_id, "failed", failure_reason="external_abort")
+                raise TimeoutError("timeout after state divergence")
+            return await orig_transition(experiment_id, target_status, **kwargs)
+
+        repo.transition_status = bad_state_after_timeout  # type: ignore[method-assign]
+        lifecycle = ExperimentLifecycle(
+            repository=repo, collector=collector, persistence_sink=sink, runner=runner
+        )
+
+        with pytest.raises(ExperimentLifecycleStartupError):
+            await lifecycle.start(exp.id)
+        assert running_attempts == 1
+        assert len(runner.procs) == 1
+        assert runner.procs[0].terminated is True
+        assert collector.running is False
+
+
+@pytest.mark.asyncio
+async def test_start_running_transition_timeout_does_not_retry_on_readback_failure():
+    repo = _FakeExperimentRepo()
+    collector = _FakeCollector()
+    sink = _FakeSink()
+    runner = _FakeRunner()
+    exp = repo.seed(status="queued", name="ReadbackFailure")
+
+    orig_transition = repo.transition_status
+    running_attempts = 0
+
+    async def timeout_running(experiment_id: UUID, target_status: str, **kwargs: Any) -> ExperimentRecord:
+        nonlocal running_attempts
+        if target_status == "running":
+            running_attempts += 1
+            raise TimeoutError("timeout on running")
+        return await orig_transition(experiment_id, target_status, **kwargs)
+
+    orig_get_by_id = repo.get_by_id
+    read_calls = 0
+
+    async def fail_readback(experiment_id: UUID) -> Optional[ExperimentRecord]:
+        nonlocal read_calls
+        read_calls += 1
+        if read_calls >= 2:
+            raise TimeoutError("timeout on readback")
+        return await orig_get_by_id(experiment_id)
+
+    repo.transition_status = timeout_running  # type: ignore[method-assign]
+    repo.get_by_id = fail_readback  # type: ignore[method-assign]
+    lifecycle = ExperimentLifecycle(
+        repository=repo, collector=collector, persistence_sink=sink, runner=runner
+    )
+
+    with pytest.raises(ExperimentLifecycleStartupError):
+        await lifecycle.start(exp.id)
+    assert running_attempts == 1
+    assert len(runner.procs) == 1
+    assert runner.procs[0].terminated is True
+    assert collector.running is False
+
+
+@pytest.mark.asyncio
+async def test_start_running_transition_retry_exhaustion_cleans_up_process_and_collector():
+    repo = _FakeExperimentRepo()
+    collector = _FakeCollector()
+    sink = _FakeSink()
+    runner = _FakeRunner()
+    exp = repo.seed(status="queued", name="RetryExhausted")
+
+    orig_transition = repo.transition_status
+    running_attempts = 0
+
+    async def always_timeout_running(
+        experiment_id: UUID, target_status: str, **kwargs: Any
+    ) -> ExperimentRecord:
+        nonlocal running_attempts
+        if target_status == "running":
+            running_attempts += 1
+            raise TimeoutError("persistent timeout")
+        return await orig_transition(experiment_id, target_status, **kwargs)
+
+    repo.transition_status = always_timeout_running  # type: ignore[method-assign]
+    lifecycle = ExperimentLifecycle(
+        repository=repo, collector=collector, persistence_sink=sink, runner=runner
+    )
+
+    with pytest.raises(ExperimentLifecycleStartupError):
+        await lifecycle.start(exp.id)
+    assert running_attempts == 2
+    assert len(runner.procs) == 1
+    assert runner.procs[0].terminated is True
+    assert collector.running is False
+    rec = await repo.get_by_id(exp.id)
+    assert rec is not None and rec.status == "failed"
+    assert rec.failure_reason == "experiment_start_failed: TimeoutError"

@@ -1093,3 +1093,101 @@ async def test_validation_rejection_and_submit_failure_persist_incomplete_after_
     assert sub_stats.submit_errors == 1
     assert sub_stats.evidence_incomplete is True
     assert sub_collector.is_experiment_incomplete(exp2_id) is True
+
+
+@pytest.mark.asyncio
+async def test_post_fetch_validation_accepts_service_timestamp_plus_2s_when_current_at_validation():
+    exp_id = uuid4()
+    cycle_start = _utc(100.0)
+    validation_time = cycle_start + timedelta(seconds=2.5)
+    service_obs = cycle_start + timedelta(seconds=2.0)
+
+    clock_ticks = iter([cycle_start, validation_time])
+
+    def service_handler(target: ServiceTarget) -> ServiceFetchResult:
+        return ServiceFetchResult(
+            service_key=target.key,
+            ok=True,
+            payload=_make_service_payload(target.key, observed_at=service_obs),
+            reason=None,
+            duration_ms=2500.0,
+        )
+
+    collector = _make_collector(
+        service_source=FakeServiceSource(service_handler),
+        sink=FakeSink(),
+        clock=lambda: next(clock_ticks),
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    assert collector.stats().validation_rejections == 0
+    assert collector.stats().last_cycle_at == cycle_start
+
+    for r in rows:
+        assert r.observed_at == cycle_start
+        assert r.metadata["cycle_at"] == cycle_start.isoformat()
+        if r.source == "service":
+            assert r.is_stale is False
+            assert r.metadata["service_observed_at"] == service_obs.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_post_fetch_validation_rejects_future_beyond_1s_and_marks_stale_beyond_3s():
+    exp_id = uuid4()
+    cycle_start = _utc(200.0)
+    validation_time = cycle_start + timedelta(seconds=2.0)
+    future_obs = validation_time + timedelta(seconds=1.5)  # +1.5s ahead of validation (> 1s tolerance)
+    stale_obs = validation_time - timedelta(seconds=3.5)   # 3.5s old at validation (> 3s threshold)
+    current_obs = validation_time
+
+    clock_ticks = iter([cycle_start, validation_time])
+
+    def service_handler(target: ServiceTarget) -> ServiceFetchResult:
+        if target.key == "identity":
+            obs = future_obs
+        elif target.key == "worker":
+            obs = stale_obs
+        else:
+            obs = current_obs
+        return ServiceFetchResult(
+            service_key=target.key,
+            ok=True,
+            payload=_make_service_payload(target.key, observed_at=obs),
+            reason=None,
+            duration_ms=2000.0,
+        )
+
+    collector = _make_collector(
+        service_source=FakeServiceSource(service_handler),
+        sink=FakeSink(),
+        clock=lambda: next(clock_ticks),
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    assert collector.stats().validation_rejections == 1
+    assert collector.stats().last_cycle_at == cycle_start
+
+    identity_svc = next(
+        r for r in rows if r.service_id == service_id_for_key("identity") and r.source == "service"
+    )
+    assert identity_svc.is_stale is True
+    assert identity_svc.cpu is None
+    assert identity_svc.observed_at == cycle_start
+    assert identity_svc.metadata["unavailable_reason"] == "invalid_payload"
+    assert identity_svc.metadata["cycle_at"] == cycle_start.isoformat()
+
+    worker_svc = next(
+        r for r in rows if r.service_id == service_id_for_key("worker") and r.source == "service"
+    )
+    assert worker_svc.is_stale is True
+    assert worker_svc.observed_at == cycle_start
+    assert worker_svc.metadata["service_observed_at"] == stale_obs.isoformat()
+    assert worker_svc.metadata["cycle_at"] == cycle_start.isoformat()
+
+    worker_gw = next(
+        r for r in rows if r.service_id == service_id_for_key("worker") and r.source == "gateway"
+    )
+    assert worker_gw.observed_at == cycle_start
+    assert worker_gw.metadata["cycle_at"] == cycle_start.isoformat()

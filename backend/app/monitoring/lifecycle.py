@@ -177,10 +177,9 @@ class ExperimentLifecycle:
                         start_monotonic=epoch,
                     )
 
-                updated = await self._repository.transition_status(
+                updated = await self._transition_to_running_with_timeout_recovery(
                     experiment_id,
-                    "running",
-                    runner_id=proc.runner_id,
+                    proc,
                 )
                 self._stop_requested_ids.discard(experiment_id)
                 self._active_experiment_id = experiment_id
@@ -509,6 +508,33 @@ class ExperimentLifecycle:
             active.id,
             "application_restarted_before_experiment_finalized",
         )
+
+    async def _transition_to_running_with_timeout_recovery(
+        self,
+        experiment_id: UUID,
+        proc: ManagedRunnerProcess,
+    ) -> Any:
+        try:
+            return await self._repository.transition_status(
+                experiment_id,
+                "running",
+                runner_id=proc.runner_id,
+            )
+        except TimeoutError:
+            persisted = await self._repository.get_by_id(experiment_id)
+            if persisted is None:
+                raise RuntimeError("Experiment record missing after running transition timeout.")
+            if persisted.status == "running" and getattr(persisted, "runner_id", None) == proc.runner_id:
+                return persisted
+            if persisted.status == "starting":
+                return await self._repository.transition_status(
+                    experiment_id,
+                    "running",
+                    runner_id=proc.runner_id,
+                )
+            raise RuntimeError(
+                f"Cannot retry running transition from persisted status {persisted.status!r}."
+            )
 
     def _clear_active_state(self, experiment_id: UUID) -> None:
         if self._active_experiment_id == experiment_id:
