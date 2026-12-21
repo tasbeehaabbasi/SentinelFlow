@@ -118,15 +118,17 @@ def test_negative_when_only_two_consecutive_or_streak_completes_after_5s() -> No
     assert labeled.iloc[1]["label_reason"] == "positive_latency_ms"
 
 
-def test_missing_second_gap_and_stale_or_null_reset_streak() -> None:
-    # Gap test: samples at 0, 1, 2, [missing 3], 4, 5, 6 -> 1,2,4 are high latency (NOT consecutive!).
+def test_gap_stale_or_null_future_evidence_is_unknown_not_healthy() -> None:
+    # A gap, stale sample, or null metric makes a negative horizon unknowable;
+    # no future condition is allowed to default it to label 0.
     gap_rows = _make_series(
         offsets_sec=[0, 1, 2, 4, 5, 6],
         latencies=[20.0, 1200.0, 1200.0, 1200.0, 20.0, 20.0],
     )
     joined_gap = join_monitoring_samples(gap_rows)
     labeled_gap = generate_degradation_labels(joined_gap.frame)
-    assert labeled_gap.iloc[0]["label"] == 0
+    assert pd.isna(labeled_gap.iloc[0]["label"])
+    assert labeled_gap.iloc[0]["label_reason"] == "future_gap"
 
     # Stale sample at t=3 breaks streak across t=2,3,4
     stale_rows = _make_series(
@@ -136,7 +138,8 @@ def test_missing_second_gap_and_stale_or_null_reset_streak() -> None:
     )
     joined_stale = join_monitoring_samples(stale_rows)
     labeled_stale = generate_degradation_labels(joined_stale.frame)
-    assert labeled_stale.iloc[0]["label"] == 0
+    assert pd.isna(labeled_stale.iloc[0]["label"])
+    assert labeled_stale.iloc[0]["label_reason"] == "future_stale"
 
     # Null error_rate at t=3 breaks streak across t=2,3,4
     null_rows = _make_series(
@@ -145,7 +148,8 @@ def test_missing_second_gap_and_stale_or_null_reset_streak() -> None:
     )
     joined_null = join_monitoring_samples(null_rows)
     labeled_null = generate_degradation_labels(joined_null.frame)
-    assert labeled_null.iloc[0]["label"] == 0
+    assert pd.isna(labeled_null.iloc[0]["label"])
+    assert labeled_null.iloc[0]["label_reason"] == "future_missing_metric"
 
 
 def test_experiment_and_service_isolation_and_missing_experiment_id() -> None:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import UUID
 
 import numpy as np
@@ -18,7 +17,7 @@ from ml.evaluation.metrics import (
 )
 from ml.training.dataset import build_dataset
 from ml.training.models import APPROVED_CANDIDATES
-from ml.training.train import TrainingConfig, load_artifact_manifest, run_training_pipeline
+from ml.training.train import TrainingConfig, run_training_pipeline
 
 
 def _synthetic_multi_run_dataset(n_runs: int = 6):
@@ -105,75 +104,26 @@ def test_classification_metrics_and_validation_threshold_separation() -> None:
     # Threshold <= 0.35 catches all 3 positives (recall=1.0, fp=1 at 0.35 vs fp=0? at 0.35 0.40 is fp=1).
     assert sel.selected_threshold <= 0.35
     assert sel.controller_risk_bands == CONTROLLER_RISK_BANDS == (0.30, 0.45, 0.70)
+    assert sel.selection_rule == "maximize_f2_then_recall_then_f1_on_validation"
+    assert "committed validation partition" in sel.note
 
     agg = aggregate_fold_metrics([m, m])
     assert agg["recall"]["mean"] == pytest.approx(2 / 3)
     assert agg["recall"]["std"] == pytest.approx(0.0)
 
 
-def test_end_to_end_training_pipeline_and_artifact_export(tmp_path: Path) -> None:
+def test_training_pipeline_rejects_unprovenanced_synthetic_data_before_any_fit() -> None:
     dataset = _synthetic_multi_run_dataset(n_runs=6)
-    artifact_dir = tmp_path / "artifacts" / "run-v1"
-
-    cfg = TrainingConfig(
-        n_cv_splits=4,
-        held_out_fraction=0.33,
-        random_seed=42,
-        data_origin="synthetic_fixture",
-    )
-    res = run_training_pipeline(dataset, config=cfg, artifact_dir=artifact_dir)
-
-    assert set(res.candidate_results.keys()) == set(APPROVED_CANDIDATES)
-    assert res.selected_candidate in APPROVED_CANDIDATES
-    assert set(res.held_out_partition.dev_experiment_ids).isdisjoint(
-        set(res.held_out_partition.held_out_experiment_ids)
-    )
-    assert res.controller_risk_bands == (0.30, 0.45, 0.70)
-    assert any("synthetic_fixture" in lim for lim in res.limitations)
-
-    for name, c_res in res.candidate_results.items():
-        assert len(c_res.fold_metrics) == res.cv_plan.n_splits
-        assert c_res.pooled_oof_metrics.total_samples == len(res.held_out_partition.dev_indices)
-        if name == "svc":
-            assert c_res.calibration_metadata.calibration_method == "sigmoid_group_cv"
-
-    assert res.held_out_metrics.total_samples == len(res.held_out_partition.held_out_indices)
-
-    # Verify exported artifact files and reproducible manifest contents.
-    assert (artifact_dir / "model.joblib").exists()
-    assert (artifact_dir / "manifest.json").exists()
-    assert (artifact_dir / "evaluation_report.json").exists()
-    assert (artifact_dir / "evaluation_report.md").exists()
-
-    manifest = load_artifact_manifest(artifact_dir)
-    assert manifest["model_version"] == res.model_version
-    assert manifest["dataset_version"] == dataset.quality_report.dataset_version
-    assert manifest["feature_columns"] == ["cpu", "latency_ms", "rps", "error_rate", "queue_depth"]
-    assert manifest["api_feature_columns"] == ["cpu", "latencyMs", "rps", "errorRate", "queueDepth"]
-    assert manifest["classification_threshold"] == res.classification_threshold
-    assert manifest["controller_risk_bands"] == [0.30, 0.45, 0.70]
-    assert manifest["random_seed"] == 42
-    assert manifest["data_origin"] == "synthetic_fixture"
-    assert set(manifest["library_versions"].keys()) >= {"python", "numpy", "pandas", "scikit-learn", "joblib"}
+    with pytest.raises(ValueError, match="validated Core dataset"):
+        run_training_pipeline(dataset, config=TrainingConfig(n_cv_splits=4))
 
 
-def test_training_config_explicit_held_out_and_candidate_override(tmp_path: Path) -> None:
-    dataset = _synthetic_multi_run_dataset(n_runs=6)
+def test_training_config_rejects_random_or_caller_selected_held_out_partitions() -> None:
     explicit_ho = (
         "00000000-0000-4000-8000-000000000005",
         "00000000-0000-4000-8000-000000000006",
     )
-    cfg = TrainingConfig(
-        n_cv_splits=4,
-        held_out_experiment_ids=explicit_ho,
-        selected_candidate_override="logistic_regression",
-        random_seed=42,
-    )
-    res = run_training_pipeline(dataset, config=cfg, artifact_dir=tmp_path / "override_bundle")
-
-    assert res.held_out_partition.strategy == "explicit_experiment_ids"
-    assert res.held_out_partition.held_out_experiment_ids == explicit_ho
-    assert set(explicit_ho).isdisjoint(set(res.held_out_partition.dev_experiment_ids))
-    assert set(res.candidate_results.keys()) == set(APPROVED_CANDIDATES)
-    assert res.selected_candidate == "logistic_regression"
-    assert "override" in res.selection_rationale
+    with pytest.raises(ValueError, match="random or caller-selected"):
+        TrainingConfig(n_cv_splits=4, held_out_experiment_ids=explicit_ho)
+    with pytest.raises(ValueError, match="random or caller-selected"):
+        TrainingConfig(n_cv_splits=4, held_out_fraction=0.2)

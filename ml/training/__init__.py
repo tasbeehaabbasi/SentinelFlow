@@ -6,7 +6,10 @@ from ml.training.dataset import (
     DatasetBuildResult,
     DatasetQualityReport,
     ExperimentRunSummary,
+    CoreDatasetLoad,
     build_dataset,
+    build_committed_core_dataset,
+    load_committed_core_dataset,
     split_feature_target_groups,
 )
 from ml.training.features import (
@@ -43,7 +46,9 @@ from ml.training.splits import (
     GroupCVFold,
     GroupCVPlan,
     HeldOutPartition,
+    CommittedCorePartition,
     create_group_cv_splits,
+    partition_committed_core_splits,
     partition_held_out_runs,
 )
 from ml.training.train import (
@@ -62,6 +67,8 @@ __all__ = [
     "CANONICAL_FEATURE_COLUMNS",
     "CandidateEvaluationResult",
     "CandidateSpec",
+    "CommittedCorePartition",
+    "CoreDatasetLoad",
     "DEFAULT_CANDIDATE_SPECS",
     "DEFAULT_CONSECUTIVE_SAMPLES",
     "DEFAULT_ERROR_RATE_THRESHOLD",
@@ -84,6 +91,7 @@ __all__ = [
     "TrainingRunResult",
     "build_base_pipeline",
     "build_dataset",
+    "build_committed_core_dataset",
     "create_group_cv_splits",
     "export_artifact_bundle",
     "extract_feature_matrix",
@@ -91,6 +99,8 @@ __all__ = [
     "generate_degradation_labels",
     "join_monitoring_samples",
     "load_artifact_manifest",
+    "load_committed_core_dataset",
+    "partition_committed_core_splits",
     "partition_held_out_runs",
     "run_training_pipeline",
     "samples_to_dataframe",
