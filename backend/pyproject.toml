@@ -23,6 +23,7 @@ dev = [
 ml = [
     "numpy>=1.26,<3.0",
     "pandas>=2.1,<4.0",
+    "pyarrow>=14.0,<24.0",
     "scikit-learn>=1.4,<2.0",
 ]
 

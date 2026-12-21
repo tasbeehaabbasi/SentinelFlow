@@ -90,25 +90,26 @@ def test_build_dataset_filters_unusable_rows_without_zero_filling_and_reports_qu
     report = result.quality_report
 
     assert report.total_joined_rows == 24
-    # Run 1 usable: t=0, 3, 4, 5, 6 -> 5 rows (t=1 stale, t=2 null latency, t=7..11 trailing)
+    # Run 1 usable: t=3, 4, 5, 6 -> 4 rows. t=0 has stale/null future
+    # evidence and is unknown rather than being silently labelled healthy.
     # Run 2 usable: t=1, 2, 3, 4, 5, 6 -> 6 rows (t=0 unpaired, t=7..11 trailing)
-    assert report.usable_rows == 11
+    assert report.usable_rows == 10
     assert report.excluded_counts["insufficient_horizon"] == 10
     assert report.excluded_counts["stale"] == 1
     assert report.excluded_counts["unpaired"] == 1
     assert report.feature_missing_counts["cpu"] == 1
     assert report.feature_missing_counts["latency_ms"] == 2  # 1 null latency + 1 unpaired gateway
 
-    # Run 2 t=1..6 all see degradation at 4,5,6.. within 5s -> 6 positive rows; Run 1 has 5 negative rows.
+    # Run 2 t=1..6 all see degradation at 4,5,6.. within 5s -> 6 positive rows; Run 1 has 4 negative rows.
     assert report.class_distribution["positive"] == 6
-    assert report.class_distribution["negative"] == 5
-    assert report.class_distribution["positive_rate"] == pytest.approx(6 / 11)
+    assert report.class_distribution["negative"] == 4
+    assert report.class_distribution["positive_rate"] == pytest.approx(6 / 10)
     assert len(report.per_experiment_summary) == 2
-    assert report.dataset_version.startswith("fixture-features-v1+degradation-5s-v1-")
+    assert report.dataset_version.startswith("fixture-features-v1+degradation-5s-v2-")
 
     X, y, groups = split_feature_target_groups(result.training_df)
     assert tuple(X.columns) == CANONICAL_FEATURE_COLUMNS
-    assert len(X) == len(y) == len(groups) == 11
+    assert len(X) == len(y) == len(groups) == 10
     assert not X.isna().any().any()
     assert set(groups.unique()) == {str(EXP_1), str(EXP_2)}
 
