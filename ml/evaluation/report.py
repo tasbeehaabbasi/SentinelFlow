@@ -25,6 +25,14 @@ def build_evaluation_report_dict(training_result: Any) -> dict[str, Any]:
             ),
             "warnings": list(training_result.held_out_partition.warnings),
         },
+        "committed_core_partition": {
+            "strategy": training_result.committed_partition.strategy,
+            "train_experiment_ids": list(training_result.committed_partition.train_experiment_ids),
+            "validation_experiment_ids": list(
+                training_result.committed_partition.validation_experiment_ids
+            ),
+            "test_experiment_ids": list(training_result.committed_partition.test_experiment_ids),
+        },
         "cv_plan": {
             "strategy": training_result.cv_plan.strategy,
             "n_splits": training_result.cv_plan.n_splits,
@@ -54,7 +62,7 @@ def _format_markdown_report(report: dict[str, Any]) -> str:
         f"- **Selected Candidate:** `{report['selected_candidate']}` (threshold `{report['classification_threshold']}`)",
         f"- **Controller Risk Bands (separate):** `{report['controller_risk_bands']}`",
         "",
-        "## Candidate Comparison (Dev Pooled Out-of-Fold)",
+        "## Candidate Comparison (Train-only CV diagnostics)",
         "",
         "| Candidate | Accuracy | Precision | Recall | F1 | FN | Brier | Latency (ms/sample) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -71,7 +79,7 @@ def _format_markdown_report(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## Final Untouched Held-Out Evaluation",
+            "## Final Untouched Committed Test Evaluation",
             "",
             f"- **Accuracy:** {ho['accuracy']:.4f}",
             f"- **Precision:** {ho['precision']:.4f}",

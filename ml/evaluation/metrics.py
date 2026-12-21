@@ -237,12 +237,12 @@ def select_validation_threshold(
 
     return ThresholdSelectionResult(
         selected_threshold=best_threshold,
-        selection_rule="maximize_f2_then_recall_then_f1_on_validation_oof",
+        selection_rule="maximize_f2_then_recall_then_f1_on_validation",
         candidate_scores=tuple(scored),
         controller_risk_bands=CONTROLLER_RISK_BANDS,
         note=(
-            "Classification threshold was tuned strictly on cross-validation out-of-fold "
-            "probabilities and is separate from Adaptive Controller risk bands (0.30, 0.45, 0.70)."
+            "Classification threshold was tuned strictly on the committed validation "
+            "partition and is separate from Adaptive Controller risk bands (0.30, 0.45, 0.70)."
         ),
     )
 

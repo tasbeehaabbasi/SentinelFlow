@@ -10,6 +10,10 @@ import pandas as pd
 from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
 
 
+CORE_CAMPAIGN = "core"
+COMMITTED_CORE_SPLITS: frozenset[str] = frozenset({"train", "validation", "test"})
+
+
 @dataclass(frozen=True)
 class HeldOutPartition:
     """Disjoint development vs. untouched held-out split grouped by `experiment_id`."""
@@ -20,6 +24,19 @@ class HeldOutPartition:
     held_out_experiment_ids: tuple[str, ...]
     strategy: str
     warnings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CommittedCorePartition:
+    """Exact, experiment-isolated committed Core partitions."""
+
+    train_indices: np.ndarray
+    validation_indices: np.ndarray
+    test_indices: np.ndarray
+    train_experiment_ids: tuple[str, ...]
+    validation_experiment_ids: tuple[str, ...]
+    test_experiment_ids: tuple[str, ...]
+    strategy: str = "committed_core_experiment_split"
 
 
 @dataclass(frozen=True)
@@ -58,6 +75,70 @@ def _validate_inputs(
     if pd.isna(g_arr).any():
         raise ValueError("groups must not contain missing experiment_id values")
     return y_arr, np.asarray([str(g) for g in g_arr], dtype=object)
+
+
+def partition_committed_core_splits(training_df: pd.DataFrame) -> CommittedCorePartition:
+    """Use only pre-committed Core train/validation/test experiment assignments.
+
+    This intentionally has no randomization or held-out fraction parameter. A
+    malformed provenance/split mapping is rejected before any model fitting or
+    cross-validation can begin.
+    """
+    required = {"campaign", "split", "experiment_id", "label"}
+    missing = sorted(required.difference(training_df.columns))
+    if missing:
+        raise ValueError(f"training_df is missing committed Core split columns: {missing}")
+    if training_df.empty:
+        raise ValueError("Cannot partition an empty Core training DataFrame")
+    if training_df["experiment_id"].isna().any() or training_df["split"].isna().any():
+        raise ValueError("Committed Core partition requires non-null experiment_id and split values")
+
+    campaigns = set(training_df["campaign"].dropna().astype(str))
+    if training_df["campaign"].isna().any() or campaigns != {CORE_CAMPAIGN}:
+        raise ValueError(
+            "Only campaign='core' is authorized for Core model development; "
+            f"got {sorted(campaigns)!r}"
+        )
+    split_values = set(training_df["split"].astype(str))
+    if split_values != COMMITTED_CORE_SPLITS:
+        raise ValueError(
+            f"Core training data must retain all committed splits {sorted(COMMITTED_CORE_SPLITS)!r}; "
+            f"got {sorted(split_values)!r}"
+        )
+
+    exp_split = training_df[["experiment_id", "split"]].astype(str).drop_duplicates()
+    ambiguous = exp_split["experiment_id"].duplicated(keep=False)
+    if ambiguous.any():
+        examples = sorted(exp_split.loc[ambiguous, "experiment_id"].unique().tolist())[:5]
+        raise ValueError(f"Experiment(s) cross committed split boundaries: {examples}")
+
+    indices = {
+        split: np.flatnonzero(training_df["split"].astype(str).to_numpy() == split).astype(np.int64)
+        for split in ("train", "validation", "test")
+    }
+    experiments = {
+        split: tuple(
+            sorted(training_df.iloc[indices[split]]["experiment_id"].astype(str).unique().tolist())
+        )
+        for split in ("train", "validation", "test")
+    }
+    if any(len(experiments[split]) == 0 for split in experiments):
+        raise ValueError("Each committed Core partition must retain at least one experiment")
+    if not (
+        set(experiments["train"]).isdisjoint(experiments["validation"])
+        and set(experiments["train"]).isdisjoint(experiments["test"])
+        and set(experiments["validation"]).isdisjoint(experiments["test"])
+    ):
+        raise AssertionError("Experiment leakage detected across committed Core split boundaries")
+
+    return CommittedCorePartition(
+        train_indices=indices["train"],
+        validation_indices=indices["validation"],
+        test_indices=indices["test"],
+        train_experiment_ids=experiments["train"],
+        validation_experiment_ids=experiments["validation"],
+        test_experiment_ids=experiments["test"],
+    )
 
 
 def partition_held_out_runs(

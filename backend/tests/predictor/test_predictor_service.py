@@ -16,7 +16,7 @@ from app.predictor import (
     PredictionResult,
     PredictorService,
 )
-from tests.predictor.test_evaluation_metrics import _synthetic_multi_run_dataset
+from ml.training.dataset import CORE_SPLITS, build_dataset, load_committed_core_dataset
 from ml.training.train import TrainingConfig, run_training_pipeline
 
 EXP_ID = UUID("11111111-1111-4111-8111-111111111111")
@@ -46,13 +46,39 @@ class _FixedScoreModel:
         return [[1.0 - self._score, self._score]]
 
 
+def _committed_core_fixture_dataset():
+    """Build a compact, deterministic slice of the validated Core dataset.
+
+    This keeps the artifact fixture on authorized Core evidence while avoiding
+    full-data retraining for predictor-service unit tests. The selected runs
+    include the committed train, validation, and test partitions and enough
+    train runs for run-aware SVC calibration.
+    """
+    core = load_committed_core_dataset()
+    run_table = core.run_table.sort_values("run_order", kind="mergesort")
+    counts = {"train": 6, "validation": 2, "test": 2}
+    experiment_ids: list[str] = []
+    for split, count in counts.items():
+        experiment_ids.extend(
+            run_table.loc[run_table["split"] == split, "experiment_id"].head(count).tolist()
+        )
+
+    return build_dataset(
+        core.long_samples.loc[core.long_samples["experiment_id"].isin(experiment_ids)],
+        dataset_tag="core-predictor-fixture",
+        expected_campaign="core",
+        allowed_splits=CORE_SPLITS,
+        on_duplicate="raise",
+    )
+
+
 @pytest.fixture(scope="module")
 def exported_bundle(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
-    dataset = _synthetic_multi_run_dataset(n_runs=6)
+    dataset = _committed_core_fixture_dataset()
     artifact_dir = tmp_path_factory.mktemp("predictor_bundle")
     train_res = run_training_pipeline(
         dataset,
-        config=TrainingConfig(n_cv_splits=4, held_out_fraction=0.33, random_seed=42),
+        config=TrainingConfig(n_cv_splits=3, random_seed=42),
         artifact_dir=artifact_dir,
     )
     return artifact_dir, train_res.model_version
