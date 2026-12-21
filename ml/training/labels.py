@@ -7,9 +7,10 @@ if, within `(t, t + horizon_seconds]`, either:
   - `latency_ms >= 1000.0` for 3 consecutive 1-second valid samples.
 
 Trailing observations lacking the full 5-second future horizon (`t + 5s > run_end`)
-are excluded (`label = pd.NA`). Missing cycles (gaps > expected step + tolerance),
-null metric values, and stale samples (`is_stale == True`) reset streaks and are
-never bridged or zero-filled.
+are excluded (`label = pd.NA`). Warm-up observations, monitoring gaps, null
+future label metrics, and stale future samples are never treated as evidence that
+a horizon is healthy. They reset degradation streaks and leave the label unknown
+unless an independently observed, contiguous positive streak establishes label 1.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from typing import Any
 
 import pandas as pd
 
-LABEL_SPEC_VERSION: str = "degradation-5s-v1"
+LABEL_SPEC_VERSION: str = "degradation-5s-v2"
 DEFAULT_HORIZON_SECONDS: float = 5.0
 DEFAULT_ERROR_RATE_THRESHOLD: float = 0.05
 DEFAULT_LATENCY_MS_THRESHOLD: float = 1000.0
@@ -70,31 +71,6 @@ class LabelConfig:
         }
 
 
-def _check_consecutive_condition(
-    future_times_ns: list[int],
-    future_triggered: list[bool],
-    *,
-    required_consecutive: int,
-    min_step_ns: int,
-    max_step_ns: int,
-) -> bool:
-    streak = 0
-    prev_ns: int | None = None
-    for ts_ns, ok in zip(future_times_ns, future_triggered):
-        if not ok:
-            streak = 0
-            prev_ns = None
-            continue
-        if prev_ns is not None and (min_step_ns <= (ts_ns - prev_ns) <= max_step_ns):
-            streak += 1
-        else:
-            streak = 1
-        prev_ns = ts_ns
-        if streak >= required_consecutive:
-            return True
-    return False
-
-
 def generate_degradation_labels(
     joined_df: pd.DataFrame,
     config: LabelConfig | None = None,
@@ -108,15 +84,26 @@ def generate_degradation_labels(
         raise ValueError(f"Joined DataFrame is missing required labeling columns: {missing}")
 
     out = joined_df.copy()
+    # These fields are emitted by the joiner. Defaults retain compatibility for
+    # callers providing a legacy pre-joined frame, while the Core loader always
+    # supplies the cleaner-authored values.
+    if "in_warmup" not in out.columns:
+        out["in_warmup"] = False
+    if "after_gap" not in out.columns:
+        out["after_gap"] = False
     if out.empty:
         out["label"] = pd.Series(dtype="Int64")
         out["has_sufficient_horizon"] = pd.Series(dtype="bool")
+        out["future_evidence_complete"] = pd.Series(dtype="bool")
+        out["future_evidence_issue"] = pd.Series(dtype="object")
         out["label_reason"] = pd.Series(dtype="object")
         out["label_version"] = pd.Series(dtype="object")
         return out
 
     labels: list[Any] = [pd.NA] * len(out)
     has_horizon: list[bool] = [False] * len(out)
+    future_complete: list[bool] = [False] * len(out)
+    future_issues: list[str | None] = [None] * len(out)
     reasons: list[str] = ["unprocessed"] * len(out)
 
     horizon_ns = int(round(cfg.horizon_seconds * 1_000_000_000))
@@ -151,25 +138,23 @@ def generate_degradation_labels(
         run_end_ns = max(times_ns)
 
         is_stale_vals = ordered["is_stale"].fillna(True).astype(bool).tolist()
+        warmup_vals = ordered["in_warmup"].fillna(False).astype(bool).tolist()
+        after_gap_vals = ordered["after_gap"].fillna(False).astype(bool).tolist()
         err_series = ordered["error_rate"].tolist()
         lat_series = ordered["latency_ms"].tolist()
-
-        err_triggered = [
-            (not (cfg.respect_stale and stale))
-            and (val is not None and not pd.isna(val) and float(val) >= cfg.error_rate_threshold)
-            for stale, val in zip(is_stale_vals, err_series)
-        ]
-        lat_triggered = [
-            (not (cfg.respect_stale and stale))
-            and (val is not None and not pd.isna(val) and float(val) >= cfg.latency_ms_threshold)
-            for stale, val in zip(is_stale_vals, lat_series)
-        ]
 
         n = len(pos_indices)
         for i in range(n):
             out_pos = pos_indices[i]
             t_i = times_ns[i]
             horizon_end = t_i + horizon_ns
+            if warmup_vals[i]:
+                labels[out_pos] = pd.NA
+                has_horizon[out_pos] = False
+                future_complete[out_pos] = False
+                future_issues[out_pos] = "current_warmup"
+                reasons[out_pos] = "current_in_warmup"
+                continue
             if horizon_end > run_end_ns:
                 has_horizon[out_pos] = False
                 labels[out_pos] = pd.NA
@@ -177,50 +162,99 @@ def generate_degradation_labels(
                 continue
 
             has_horizon[out_pos] = True
-
-            future_times: list[int] = []
-            future_err: list[bool] = []
-            future_lat: list[bool] = []
+            err_streak = 0
+            lat_streak = 0
+            prev_valid_ns: int | None = None
+            err_positive = False
+            lat_positive = False
+            first_issue: str | None = None
             for j in range(i + 1, n):
                 t_j = times_ns[j]
                 if t_j <= t_i:
                     continue
                 if t_j > horizon_end:
+                    # A cleaner flag or a discontinuity crossing the end of the
+                    # requested horizon means the last in-window sample did not
+                    # establish complete coverage. The unchanged 1.25s tolerance
+                    # defines this continuity check.
+                    if after_gap_vals[j] or (
+                        prev_valid_ns is None
+                        or not (min_step_ns <= (t_j - prev_valid_ns) <= max_step_ns)
+                    ):
+                        first_issue = first_issue or "gap"
                     break
-                future_times.append(t_j)
-                future_err.append(err_triggered[j])
-                future_lat.append(lat_triggered[j])
 
-            err_pos = _check_consecutive_condition(
-                future_times,
-                future_err,
-                required_consecutive=cfg.consecutive_samples,
-                min_step_ns=min_step_ns,
-                max_step_ns=max_step_ns,
-            )
-            lat_pos = _check_consecutive_condition(
-                future_times,
-                future_lat,
-                required_consecutive=cfg.consecutive_samples,
-                min_step_ns=min_step_ns,
-                max_step_ns=max_step_ns,
-            )
+                issue: str | None = None
+                if after_gap_vals[j]:
+                    issue = "gap"
+                elif prev_valid_ns is not None and not (
+                    min_step_ns <= (t_j - prev_valid_ns) <= max_step_ns
+                ):
+                    issue = "gap"
+                elif warmup_vals[j]:
+                    issue = "warmup"
+                elif is_stale_vals[j]:
+                    issue = "stale"
+                elif pd.isna(err_series[j]) or pd.isna(lat_series[j]):
+                    issue = "missing_metric"
 
-            if err_pos and lat_pos:
+                if issue is not None:
+                    first_issue = first_issue or issue
+                    err_streak = 0
+                    lat_streak = 0
+                    prev_valid_ns = None
+                    continue
+
+                contiguous = (
+                    prev_valid_ns is not None
+                    and min_step_ns <= (t_j - prev_valid_ns) <= max_step_ns
+                )
+                err_streak = (
+                    err_streak + 1
+                    if contiguous and float(err_series[j]) >= cfg.error_rate_threshold
+                    else (1 if float(err_series[j]) >= cfg.error_rate_threshold else 0)
+                )
+                lat_streak = (
+                    lat_streak + 1
+                    if contiguous and float(lat_series[j]) >= cfg.latency_ms_threshold
+                    else (1 if float(lat_series[j]) >= cfg.latency_ms_threshold else 0)
+                )
+                err_positive = err_positive or err_streak >= cfg.consecutive_samples
+                lat_positive = lat_positive or lat_streak >= cfg.consecutive_samples
+                prev_valid_ns = t_j
+
+            future_complete[out_pos] = first_issue is None
+            future_issues[out_pos] = first_issue
+            if err_positive and lat_positive:
                 labels[out_pos] = 1
-                reasons[out_pos] = "positive_both"
-            elif err_pos:
+                reasons[out_pos] = "positive_both" if first_issue is None else f"positive_both_with_future_{first_issue}"
+            elif err_positive:
                 labels[out_pos] = 1
-                reasons[out_pos] = "positive_error_rate"
-            elif lat_pos:
+                reasons[out_pos] = (
+                    "positive_error_rate"
+                    if first_issue is None
+                    else f"positive_error_rate_with_future_{first_issue}"
+                )
+            elif lat_positive:
                 labels[out_pos] = 1
-                reasons[out_pos] = "positive_latency_ms"
+                reasons[out_pos] = (
+                    "positive_latency_ms"
+                    if first_issue is None
+                    else f"positive_latency_ms_with_future_{first_issue}"
+                )
+            elif first_issue is not None:
+                labels[out_pos] = pd.NA
+                reasons[out_pos] = f"future_{first_issue}"
             else:
                 labels[out_pos] = 0
                 reasons[out_pos] = "negative"
 
     out["label"] = pd.Series(labels, index=out.index, dtype="Int64")
     out["has_sufficient_horizon"] = pd.Series(has_horizon, index=out.index, dtype="bool")
+    out["future_evidence_complete"] = pd.Series(
+        future_complete, index=out.index, dtype="bool"
+    )
+    out["future_evidence_issue"] = pd.Series(future_issues, index=out.index, dtype="object")
     out["label_reason"] = pd.Series(reasons, index=out.index, dtype="object")
     out["label_version"] = cfg.label_version
     return out

@@ -182,6 +182,37 @@ def _extract_attr_or_key(sample: Any, snake: str, camel: str | None = None) -> A
     return None
 
 
+def _parse_optional_bool(value: Any, field_name: str, *, default: bool | None = None) -> bool | None:
+    """Parse the limited boolean wire formats accepted by the data contract.
+
+    In particular, this deliberately does not use ``bool(value)``: Python would
+    treat the string ``"False"`` as truthy and silently invert cleaner metadata.
+    """
+    if value is None or value is pd.NA or value is pd.NaT:
+        return default
+    if isinstance(value, (float, np.floating)) and math.isnan(value):
+        return default
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized == "true":
+            return True
+        if normalized == "false":
+            return False
+        raise ValueError(
+            f"{field_name} must be a boolean, 'true'/'false', 1, 0, or missing; got {value!r}"
+        )
+    if isinstance(value, (int, np.integer, float, np.floating)) and not isinstance(value, bool):
+        if value == 1:
+            return True
+        if value == 0:
+            return False
+    raise ValueError(
+        f"{field_name} must be a boolean, 'true'/'false', 1, 0, or missing; got {value!r}"
+    )
+
+
 def _empty_raw_dataframe() -> pd.DataFrame:
     return pd.DataFrame(
         {
@@ -200,6 +231,16 @@ def _empty_raw_dataframe() -> pd.DataFrame:
             "queue_depth": pd.Series(dtype="Int64"),
             "sample_count": pd.Series(dtype="Int64"),
             "is_stale": pd.Series(dtype="bool"),
+            "in_warmup": pd.Series(dtype="bool"),
+            "after_gap": pd.Series(dtype="bool"),
+            "campaign": pd.Series(dtype="object"),
+            "run_id": pd.Series(dtype="object"),
+            "split": pd.Series(dtype="object"),
+            "latency_status": pd.Series(dtype="object"),
+            "error_rate_status": pd.Series(dtype="object"),
+            "cpu_applicable": pd.Series(dtype="boolean"),
+            "queue_applicable": pd.Series(dtype="boolean"),
+            "has_requests": pd.Series(dtype="boolean"),
             "unavailable_reason": pd.Series(dtype="object"),
         }
     )
@@ -228,6 +269,30 @@ def _empty_joined_dataframe() -> pd.DataFrame:
             "service_is_stale": pd.Series(dtype="boolean"),
             "gateway_is_stale": pd.Series(dtype="boolean"),
             "is_stale": pd.Series(dtype="bool"),
+            "service_in_warmup": pd.Series(dtype="boolean"),
+            "gateway_in_warmup": pd.Series(dtype="boolean"),
+            "in_warmup": pd.Series(dtype="bool"),
+            "service_after_gap": pd.Series(dtype="boolean"),
+            "gateway_after_gap": pd.Series(dtype="boolean"),
+            "after_gap": pd.Series(dtype="bool"),
+            "campaign": pd.Series(dtype="object"),
+            "run_id": pd.Series(dtype="object"),
+            "split": pd.Series(dtype="object"),
+            "service_latency_status": pd.Series(dtype="object"),
+            "gateway_latency_status": pd.Series(dtype="object"),
+            "latency_status": pd.Series(dtype="object"),
+            "service_error_rate_status": pd.Series(dtype="object"),
+            "gateway_error_rate_status": pd.Series(dtype="object"),
+            "error_rate_status": pd.Series(dtype="object"),
+            "service_cpu_applicable": pd.Series(dtype="boolean"),
+            "gateway_cpu_applicable": pd.Series(dtype="boolean"),
+            "cpu_applicable": pd.Series(dtype="boolean"),
+            "service_queue_applicable": pd.Series(dtype="boolean"),
+            "gateway_queue_applicable": pd.Series(dtype="boolean"),
+            "queue_applicable": pd.Series(dtype="boolean"),
+            "service_has_requests": pd.Series(dtype="boolean"),
+            "gateway_has_requests": pd.Series(dtype="boolean"),
+            "has_requests": pd.Series(dtype="boolean"),
             "has_service_row": pd.Series(dtype="bool"),
             "has_gateway_row": pd.Series(dtype="bool"),
             "is_paired": pd.Series(dtype="bool"),
@@ -275,16 +340,22 @@ def samples_to_dataframe(samples: Iterable[Any] | pd.DataFrame) -> pd.DataFrame:
         )
         metadata = _parse_metadata(_extract_attr_or_key(item, "metadata"))
 
-        raw_cycle_at = metadata.get("cycle_at")
+        explicit_cycle_at = _extract_attr_or_key(item, "cycle_at", "cycleAt")
+        raw_cycle_at = explicit_cycle_at if explicit_cycle_at is not None else metadata.get("cycle_at")
         if raw_cycle_at is not None and str(raw_cycle_at).strip() != "":
             cycle_at = _parse_utc_timestamp(raw_cycle_at, "metadata.cycle_at", required=True)
-            cycle_at_source = "metadata_cycle_at"
+            cycle_at_source = (
+                "row_cycle_at" if explicit_cycle_at is not None else "metadata_cycle_at"
+            )
         else:
             cycle_at = observed_at
             cycle_at_source = "observed_at_fallback"
 
-        raw_is_stale = _extract_attr_or_key(item, "is_stale", "isStale")
-        is_stale = False if raw_is_stale is None or pd.isna(raw_is_stale) else bool(raw_is_stale)
+        is_stale = _parse_optional_bool(
+            _extract_attr_or_key(item, "is_stale", "isStale"),
+            "is_stale",
+            default=False,
+        )
 
         unavailable_reason = metadata.get("unavailable_reason")
         if unavailable_reason is not None:
@@ -319,6 +390,38 @@ def samples_to_dataframe(samples: Iterable[Any] | pd.DataFrame) -> pd.DataFrame:
                     _extract_attr_or_key(item, "sample_count", "sampleCount"), "sample_count"
                 ),
                 "is_stale": is_stale,
+                "in_warmup": _parse_optional_bool(
+                    _extract_attr_or_key(item, "in_warmup", "inWarmup"),
+                    "in_warmup",
+                    default=False,
+                ),
+                "after_gap": _parse_optional_bool(
+                    _extract_attr_or_key(item, "after_gap", "afterGap"),
+                    "after_gap",
+                    default=False,
+                ),
+                "campaign": _extract_attr_or_key(item, "campaign"),
+                "run_id": _extract_attr_or_key(item, "run_id", "runId"),
+                "split": _extract_attr_or_key(item, "split"),
+                "latency_status": _extract_attr_or_key(item, "latency_status", "latencyStatus"),
+                "error_rate_status": _extract_attr_or_key(
+                    item, "error_rate_status", "errorRateStatus"
+                ),
+                "cpu_applicable": _parse_optional_bool(
+                    _extract_attr_or_key(item, "cpu_applicable", "cpuApplicable"),
+                    "cpu_applicable",
+                    default=None,
+                ),
+                "queue_applicable": _parse_optional_bool(
+                    _extract_attr_or_key(item, "queue_applicable", "queueApplicable"),
+                    "queue_applicable",
+                    default=None,
+                ),
+                "has_requests": _parse_optional_bool(
+                    _extract_attr_or_key(item, "has_requests", "hasRequests"),
+                    "has_requests",
+                    default=None,
+                ),
                 "unavailable_reason": unavailable_reason,
             }
         )
@@ -330,6 +433,10 @@ def samples_to_dataframe(samples: Iterable[Any] | pd.DataFrame) -> pd.DataFrame:
     df["queue_depth"] = df["queue_depth"].astype("Int64")
     df["sample_count"] = df["sample_count"].astype("Int64")
     df["is_stale"] = df["is_stale"].astype("bool")
+    df["in_warmup"] = df["in_warmup"].astype("bool")
+    df["after_gap"] = df["after_gap"].astype("bool")
+    for col in ("cpu_applicable", "queue_applicable", "has_requests"):
+        df[col] = df[col].astype("boolean")
     return df
 
 
@@ -359,6 +466,32 @@ def _combine_cycle_source(row: pd.Series) -> str:
     if has_svc:
         return str(svc_src)
     return str(gw_src)
+
+
+def _coalesce_provenance(
+    frame: pd.DataFrame,
+    *,
+    field_name: str,
+) -> None:
+    """Coalesce matching source provenance and reject a mixed two-row cycle."""
+    service_col = f"service_{field_name}"
+    gateway_col = f"gateway_{field_name}"
+    both_present = frame[service_col].notna() & frame[gateway_col].notna()
+    mismatch = both_present & (
+        frame[service_col].astype("string") != frame[gateway_col].astype("string")
+    )
+    if mismatch.any():
+        raise ValueError(
+            f"Inconsistent {field_name} values across service/gateway rows for "
+            f"{int(mismatch.sum())} join key(s)"
+        )
+    frame[field_name] = frame[service_col].combine_first(frame[gateway_col])
+
+
+def _combine_bool_columns(frame: pd.DataFrame, left: str, right: str, output: str) -> None:
+    frame[output] = (
+        frame[left].fillna(False).astype("bool") | frame[right].fillna(False).astype("bool")
+    ).astype("bool")
 
 
 def join_monitoring_samples(
@@ -416,6 +549,16 @@ def join_monitoring_samples(
             "cpu",
             "sample_count",
             "is_stale",
+            "in_warmup",
+            "after_gap",
+            "campaign",
+            "run_id",
+            "split",
+            "latency_status",
+            "error_rate_status",
+            "cpu_applicable",
+            "queue_applicable",
+            "has_requests",
             "unavailable_reason",
         ]
     ].rename(
@@ -426,6 +569,16 @@ def join_monitoring_samples(
             "window_end": "service_window_end",
             "sample_count": "service_sample_count",
             "is_stale": "service_is_stale",
+            "in_warmup": "service_in_warmup",
+            "after_gap": "service_after_gap",
+            "campaign": "service_campaign",
+            "run_id": "service_run_id",
+            "split": "service_split",
+            "latency_status": "service_latency_status",
+            "error_rate_status": "service_error_rate_status",
+            "cpu_applicable": "service_cpu_applicable",
+            "queue_applicable": "service_queue_applicable",
+            "has_requests": "service_has_requests",
         }
     )
     svc_side["has_service_row"] = True
@@ -445,6 +598,16 @@ def join_monitoring_samples(
             "queue_depth",
             "sample_count",
             "is_stale",
+            "in_warmup",
+            "after_gap",
+            "campaign",
+            "run_id",
+            "split",
+            "latency_status",
+            "error_rate_status",
+            "cpu_applicable",
+            "queue_applicable",
+            "has_requests",
         ]
     ].rename(
         columns={
@@ -454,6 +617,16 @@ def join_monitoring_samples(
             "window_end": "gateway_window_end",
             "sample_count": "gateway_sample_count",
             "is_stale": "gateway_is_stale",
+            "in_warmup": "gateway_in_warmup",
+            "after_gap": "gateway_after_gap",
+            "campaign": "gateway_campaign",
+            "run_id": "gateway_run_id",
+            "split": "gateway_split",
+            "latency_status": "gateway_latency_status",
+            "error_rate_status": "gateway_error_rate_status",
+            "cpu_applicable": "gateway_cpu_applicable",
+            "queue_applicable": "gateway_queue_applicable",
+            "has_requests": "gateway_has_requests",
         }
     )
     gw_side["has_gateway_row"] = True
@@ -476,6 +649,46 @@ def join_monitoring_samples(
         merged["service_is_stale"].fillna(False).astype("bool")
         | merged["gateway_is_stale"].fillna(False).astype("bool")
     ).astype("bool")
+
+    for field_name in ("campaign", "run_id", "split"):
+        _coalesce_provenance(merged, field_name=field_name)
+
+    for source_col in (
+        "service_in_warmup",
+        "gateway_in_warmup",
+        "service_after_gap",
+        "gateway_after_gap",
+        "service_cpu_applicable",
+        "gateway_cpu_applicable",
+        "service_queue_applicable",
+        "gateway_queue_applicable",
+        "service_has_requests",
+        "gateway_has_requests",
+    ):
+        merged[source_col] = merged[source_col].astype("boolean")
+
+    _combine_bool_columns(
+        merged, "service_in_warmup", "gateway_in_warmup", "in_warmup"
+    )
+    _combine_bool_columns(merged, "service_after_gap", "gateway_after_gap", "after_gap")
+
+    # The canonical status/applicability represents the source owning that metric,
+    # while the source-specific columns above retain the full cleaner metadata.
+    merged["latency_status"] = merged["gateway_latency_status"].combine_first(
+        merged["service_latency_status"]
+    )
+    merged["error_rate_status"] = merged["gateway_error_rate_status"].combine_first(
+        merged["service_error_rate_status"]
+    )
+    merged["cpu_applicable"] = merged["service_cpu_applicable"].combine_first(
+        merged["gateway_cpu_applicable"]
+    ).astype("boolean")
+    merged["queue_applicable"] = merged["gateway_queue_applicable"].combine_first(
+        merged["service_queue_applicable"]
+    ).astype("boolean")
+    merged["has_requests"] = merged["gateway_has_requests"].combine_first(
+        merged["service_has_requests"]
+    ).astype("boolean")
 
     merged["cycle_at_source"] = merged.apply(_combine_cycle_source, axis=1)
     merged = merged.drop(columns=["svc_cycle_at_source", "gw_cycle_at_source"])

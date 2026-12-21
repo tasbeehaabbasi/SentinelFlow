@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,10 +38,11 @@ from ml.training.models import (
     validate_candidate_name,
 )
 from ml.training.splits import (
+    CommittedCorePartition,
     GroupCVPlan,
     HeldOutPartition,
     create_group_cv_splits,
-    partition_held_out_runs,
+    partition_committed_core_splits,
 )
 
 
@@ -50,16 +51,21 @@ class TrainingConfig:
     """Configuration for reproducible run-aware ML training and evaluation."""
 
     n_cv_splits: int = 5
-    held_out_fraction: float = 0.2
+    held_out_fraction: float | None = None
     held_out_experiment_ids: tuple[str, ...] | None = None
     random_seed: int = 42
     model_version_prefix: str = "sf-degradation"
-    data_origin: str = "synthetic_fixture"
+    data_origin: str = "committed_core_experiment_runs"
     selected_candidate_override: str | None = None
 
     def __post_init__(self) -> None:
         if self.n_cv_splits < 2:
             raise ValueError("n_cv_splits must be >= 2")
+        if self.held_out_fraction is not None or self.held_out_experiment_ids is not None:
+            raise ValueError(
+                "Core training uses committed train/validation/test assignments; "
+                "random or caller-selected held-out partitions are not permitted."
+            )
         if self.selected_candidate_override is not None:
             validate_candidate_name(self.selected_candidate_override)
 
@@ -73,11 +79,12 @@ class CandidateEvaluationResult:
     requires_scaling: bool
     best_params: dict[str, Any]
     calibration_metadata: FittedModelMetadata
-    threshold_selection: ThresholdSelectionResult
+    threshold_selection: ThresholdSelectionResult | None
     fold_metrics: tuple[ClassificationMetrics, ...]
     fold_summary: dict[str, dict[str, float]]
     pooled_oof_metrics: ClassificationMetrics
     tuning_history: tuple[dict[str, Any], ...]
+    validation_metrics: ClassificationMetrics | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,11 +97,20 @@ class CandidateEvaluationResult:
                 "calibration_cv_strategy": self.calibration_metadata.calibration_cv_strategy,
                 "calibration_n_splits": self.calibration_metadata.calibration_n_splits,
             },
-            "threshold_selection": self.threshold_selection.to_dict(),
+            "threshold_selection": (
+                self.threshold_selection.to_dict()
+                if self.threshold_selection is not None
+                else None
+            ),
             "fold_metrics": [m.to_dict() for m in self.fold_metrics],
             "fold_summary": dict(self.fold_summary),
             "pooled_oof_metrics": self.pooled_oof_metrics.to_dict(),
             "tuning_history": list(self.tuning_history),
+            "validation_metrics": (
+                self.validation_metrics.to_dict()
+                if self.validation_metrics is not None
+                else None
+            ),
         }
 
 
@@ -110,6 +126,7 @@ class TrainingRunResult:
     random_seed: int
     library_versions: dict[str, str]
     held_out_partition: HeldOutPartition
+    committed_partition: CommittedCorePartition
     cv_plan: GroupCVPlan
     candidate_results: dict[str, CandidateEvaluationResult]
     selected_candidate: str
@@ -199,8 +216,9 @@ def _evaluate_candidate_cv(
             best_fold_probs = fold_probs
             best_calib_meta = last_calib_meta
 
-    threshold_sel = select_validation_threshold(y_arr, best_oof_probs)
-    thr = threshold_sel.selected_threshold
+    # Training CV selects hyperparameters only. Classification threshold selection
+    # is deliberately deferred to the committed validation partition.
+    cv_threshold = 0.5
 
     fold_metrics: list[ClassificationMetrics] = []
     total_oof_latency = 0.0
@@ -211,7 +229,7 @@ def _evaluate_candidate_cv(
             compute_classification_metrics(
                 y_arr[fold.val_indices],
                 val_probs,
-                threshold=thr,
+                threshold=cv_threshold,
                 inference_latency_ms_total=val_latency_ms,
             )
         )
@@ -219,7 +237,7 @@ def _evaluate_candidate_cv(
     pooled_oof = compute_classification_metrics(
         y_arr,
         best_oof_probs,
-        threshold=thr,
+        threshold=cv_threshold,
         inference_latency_ms_total=total_oof_latency,
     )
     fold_summary = aggregate_fold_metrics(fold_metrics)
@@ -230,11 +248,48 @@ def _evaluate_candidate_cv(
         requires_scaling=spec.requires_scaling,
         best_params=best_params,
         calibration_metadata=best_calib_meta,
-        threshold_selection=threshold_sel,
+        threshold_selection=None,
         fold_metrics=tuple(fold_metrics),
         fold_summary=fold_summary,
         pooled_oof_metrics=pooled_oof,
         tuning_history=tuple(tuning_history),
+    )
+
+
+def _evaluate_candidate_on_committed_validation(
+    candidate_result: CandidateEvaluationResult,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    groups_train: pd.Series,
+    X_validation: pd.DataFrame,
+    y_validation: pd.Series,
+    *,
+    random_seed: int,
+) -> CandidateEvaluationResult:
+    """Fit on committed train only, then choose a threshold on validation only."""
+    estimator, calibration = fit_candidate_pipeline(
+        candidate_result.candidate_name,
+        X_train,
+        y_train.to_numpy(dtype=np.int64),
+        groups_train.to_numpy(dtype=object),
+        params=candidate_result.best_params,
+        random_state=random_seed,
+    )
+    val_probs, val_latency_ms = measure_predict_proba(estimator, X_validation)
+    threshold_selection = select_validation_threshold(
+        y_validation.to_numpy(dtype=np.int64), val_probs
+    )
+    validation_metrics = compute_classification_metrics(
+        y_validation.to_numpy(dtype=np.int64),
+        val_probs,
+        threshold=threshold_selection.selected_threshold,
+        inference_latency_ms_total=val_latency_ms,
+    )
+    return replace(
+        candidate_result,
+        calibration_metadata=calibration,
+        threshold_selection=threshold_selection,
+        validation_metrics=validation_metrics,
     )
 
 
@@ -250,11 +305,13 @@ def _select_candidate(
             f"Candidate {override!r} explicitly selected via configuration override after comparing all 5 approved candidates.",
         )
 
-    # Prioritize recall & false-negative review, then F1, calibration (lower Brier),
-    # precision, and faster inference latency (never blind highest accuracy).
+    # Prioritize validation recall & false-negative review, then F1, calibration
+    # (lower Brier), precision, and faster inference latency.
     def _rank_key(item: tuple[str, CandidateEvaluationResult]) -> tuple[float, float, float, float, float]:
         _name, res = item
-        m = res.pooled_oof_metrics
+        if res.validation_metrics is None:
+            raise ValueError("Candidate selection requires committed validation metrics")
+        m = res.validation_metrics
         return (
             round(m.recall, 6),
             round(m.f1, 6),
@@ -264,9 +321,11 @@ def _select_candidate(
         )
 
     selected_name, selected_res = max(candidate_results.items(), key=_rank_key)
-    m = selected_res.pooled_oof_metrics
+    if selected_res.validation_metrics is None:
+        raise ValueError("Candidate selection requires committed validation metrics")
+    m = selected_res.validation_metrics
     rationale = (
-        f"Selected {selected_name!r} on development CV evidence prioritizing recall/FN review "
+        f"Selected {selected_name!r} on committed validation evidence prioritizing recall/FN review "
         f"(recall={m.recall:.4f}, fn={m.false_negatives}, precision={m.precision:.4f}, "
         f"f1={m.f1:.4f}, brier={m.brier_score:.4f}, accuracy={m.accuracy:.4f})."
     )
@@ -309,6 +368,18 @@ def export_artifact_bundle(
         "library_versions": dict(training_result.library_versions),
         "cv_summary": selected_eval.fold_summary,
         "pooled_oof_metrics": selected_eval.pooled_oof_metrics.to_dict(),
+        "validation_metrics": (
+            selected_eval.validation_metrics.to_dict()
+            if selected_eval.validation_metrics is not None
+            else None
+        ),
+        "committed_core_partition": {
+            "train_experiment_ids": list(training_result.committed_partition.train_experiment_ids),
+            "validation_experiment_ids": list(
+                training_result.committed_partition.validation_experiment_ids
+            ),
+            "test_experiment_ids": list(training_result.committed_partition.test_experiment_ids),
+        },
         "held_out_metrics": training_result.held_out_metrics.to_dict(),
         "selection_rationale": training_result.selection_rationale,
         "limitations": list(training_result.limitations),
@@ -330,88 +401,108 @@ def run_training_pipeline(
     config: TrainingConfig | None = None,
     artifact_dir: Path | None = None,
 ) -> TrainingRunResult:
-    """Execute the full leak-free run-aware CV, threshold selection, and held-out evaluation."""
+    """Train only on committed Core train runs and evaluate its fixed partitions."""
     cfg = config or TrainingConfig()
+    if dataset_result.quality_report.dataset_provenance != "core":
+        raise ValueError(
+            "run_training_pipeline accepts only a validated Core dataset; "
+            "Qualification or unprovenanced data is not authorized."
+        )
     X_all, y_all, groups_all = split_feature_target_groups(dataset_result.training_df)
     if X_all.empty:
         raise ValueError("Cannot train ML models on an empty training DataFrame")
 
-    # Step 1: Reserve untouched held-out runs BEFORE any CV, scaling, calibration, or thresholding.
-    held_out_part = partition_held_out_runs(
-        X_all,
-        y_all,
-        groups_all,
-        held_out_fraction=cfg.held_out_fraction,
-        held_out_experiment_ids=cfg.held_out_experiment_ids,
-        random_state=cfg.random_seed,
+    committed_part = partition_committed_core_splits(dataset_result.training_df)
+    # Keep the existing result/report field as a backwards-compatible alias for
+    # the committed train-vs-test boundary. It is never randomly generated.
+    held_out_part = HeldOutPartition(
+        dev_indices=committed_part.train_indices,
+        held_out_indices=committed_part.test_indices,
+        dev_experiment_ids=committed_part.train_experiment_ids,
+        held_out_experiment_ids=committed_part.test_experiment_ids,
+        strategy="committed_core_train_test",
+        warnings=(),
     )
 
-    X_dev = X_all.iloc[held_out_part.dev_indices].reset_index(drop=True)
-    y_dev = y_all.iloc[held_out_part.dev_indices].reset_index(drop=True)
-    g_dev = groups_all.iloc[held_out_part.dev_indices].reset_index(drop=True)
+    X_train = X_all.iloc[committed_part.train_indices].reset_index(drop=True)
+    y_train = y_all.iloc[committed_part.train_indices].reset_index(drop=True)
+    g_train = groups_all.iloc[committed_part.train_indices].reset_index(drop=True)
+    X_validation = X_all.iloc[committed_part.validation_indices].reset_index(drop=True)
+    y_validation = y_all.iloc[committed_part.validation_indices].reset_index(drop=True)
+    X_test = X_all.iloc[committed_part.test_indices].reset_index(drop=True)
+    y_test = y_all.iloc[committed_part.test_indices].reset_index(drop=True)
 
-    X_ho = X_all.iloc[held_out_part.held_out_indices].reset_index(drop=True)
-    y_ho = y_all.iloc[held_out_part.held_out_indices].reset_index(drop=True)
-
-    # Step 2: Run-aware CV plan strictly inside development runs.
+    # Grouped CV has access to committed train experiments only.
     cv_plan = create_group_cv_splits(
-        X_dev,
-        y_dev,
-        g_dev,
+        X_train,
+        y_train,
+        g_train,
         n_splits=cfg.n_cv_splits,
         random_state=cfg.random_seed,
     )
 
-    # Step 3: Evaluate all five approved candidates on identical folds and budgets.
+    # Candidate parameters are tuned with training-only CV, then selection and
+    # thresholding are performed on the fixed validation experiments.
     candidate_results: dict[str, CandidateEvaluationResult] = {}
     for candidate_name in APPROVED_CANDIDATES:
-        candidate_results[candidate_name] = _evaluate_candidate_cv(
+        cv_result = _evaluate_candidate_cv(
             candidate_name,
-            X_dev,
-            y_dev,
-            g_dev,
+            X_train,
+            y_train,
+            g_train,
             cv_plan,
             random_seed=cfg.random_seed,
         )
+        candidate_results[candidate_name] = _evaluate_candidate_on_committed_validation(
+            cv_result,
+            X_train,
+            y_train,
+            g_train,
+            X_validation,
+            y_validation,
+            random_seed=cfg.random_seed,
+        )
 
-    # Step 4: Select final candidate from dev CV evidence.
+    # Select on validation only; test data has not been accessed so far.
     selected_name, rationale = _select_candidate(
         candidate_results,
         override=cfg.selected_candidate_override,
     )
     selected_eval = candidate_results[selected_name]
+    if selected_eval.threshold_selection is None:
+        raise AssertionError("Selected candidate is missing validation threshold selection")
     locked_threshold = selected_eval.threshold_selection.selected_threshold
 
-    # Step 5: Fit final pipeline on full dev runs ONLY (never touching held-out runs).
+    # Final fit remains train-only. Validation was used exclusively for selection,
+    # so it is not incorporated into fitting under the approved policy.
     final_pipeline, final_calib_meta = fit_candidate_pipeline(
         selected_name,
-        X_dev,
-        y_dev,
-        g_dev,
+        X_train,
+        y_train,
+        g_train,
         params=selected_eval.best_params,
         random_state=cfg.random_seed,
     )
 
-    # Step 6: Single-pass final evaluation on untouched held-out runs.
-    ho_probs, ho_latency_ms = measure_predict_proba(final_pipeline, X_ho)
+    # Single-pass final evaluation on untouched committed test runs.
+    ho_probs, ho_latency_ms = measure_predict_proba(final_pipeline, X_test)
     held_out_metrics = compute_classification_metrics(
-        y_ho.to_numpy(dtype=np.int64),
+        y_test.to_numpy(dtype=np.int64),
         ho_probs,
         threshold=locked_threshold,
         inference_latency_ms_total=ho_latency_ms,
     )
 
     limitations: list[str] = list(dataset_result.quality_report.warnings)
-    limitations.extend(held_out_part.warnings)
     if cv_plan.fallback_reason:
         limitations.append(cv_plan.fallback_reason)
-    if cfg.data_origin != "collected_experiments":
+    if cfg.data_origin != "committed_core_experiment_runs":
         limitations.append(
-            f"Trained on {cfg.data_origin!r} rather than live collected experiment runs; do not claim real-world performance."
+            f"Training data origin was recorded as {cfg.data_origin!r}; only committed Core experiment runs are authorized."
         )
-    if len(held_out_part.held_out_experiment_ids) < 2:
+    if len(committed_part.test_experiment_ids) < 2:
         limitations.append(
-            "Held-out evaluation contains only 1 experiment run; collect more independent runs for stronger generalization evidence."
+            "Committed test evaluation contains only 1 experiment run; collect more independent runs for stronger generalization evidence."
         )
 
     short_ds = dataset_result.quality_report.dataset_version.split("-")[-1]
@@ -426,6 +517,7 @@ def run_training_pipeline(
         random_seed=cfg.random_seed,
         library_versions=_library_versions(),
         held_out_partition=held_out_part,
+        committed_partition=committed_part,
         cv_plan=cv_plan,
         candidate_results=candidate_results,
         selected_candidate=selected_name,

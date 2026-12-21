@@ -6,7 +6,9 @@ import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pandas as pd
 
@@ -19,6 +21,41 @@ from ml.training.features import (
     join_monitoring_samples,
 )
 from ml.training.labels import LabelConfig, generate_degradation_labels
+
+
+CORE_CAMPAIGN = "core"
+CORE_SPLITS: frozenset[str] = frozenset({"train", "validation", "test"})
+DEFAULT_CORE_DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "core"
+
+_CORE_LONG_REQUIRED_COLUMNS = frozenset(
+    {
+        "campaign", "run_id", "experiment_id", "split", "source", "service_id",
+        "observed_at", "cycle_at", "cpu", "latency_ms", "rps", "error_rate",
+        "queue_depth", "sample_count", "is_stale", "has_requests", "latency_status",
+        "error_rate_status", "cpu_applicable", "queue_applicable", "after_gap", "in_warmup",
+    }
+)
+_CORE_PAIRED_REQUIRED_COLUMNS = frozenset(
+    {
+        "campaign", "run_id", "experiment_id", "split", "service_id", "cycle_at",
+        "after_gap", "in_warmup", "cpu_svc", "latency_ms_gw", "rps_gw",
+        "error_rate_gw", "queue_depth_gw", "is_stale_svc", "is_stale_gw",
+        "observed_at_svc", "observed_at_gw",
+    }
+)
+_CORE_RUN_TABLE_REQUIRED_COLUMNS = frozenset(
+    {"run_id", "campaign", "experiment_id", "split", "started_at", "completed_at"}
+)
+
+
+@dataclass(frozen=True)
+class CoreDatasetLoad:
+    """Validated, unmodified frames from the committed Core dataset files."""
+
+    data_dir: Path
+    long_samples: pd.DataFrame
+    paired_samples: pd.DataFrame
+    run_table: pd.DataFrame
 
 
 @dataclass(frozen=True)
@@ -57,10 +94,12 @@ class DatasetQualityReport:
     feature_columns: tuple[str, ...]
     api_feature_columns: tuple[str, ...]
     label_config: dict[str, Any]
+    dataset_provenance: str | None
     join_diagnostics: JoinDiagnostics
     total_joined_rows: int
     usable_rows: int
     excluded_counts: dict[str, int]
+    label_reason_counts: dict[str, int]
     feature_missing_counts: dict[str, int]
     feature_missing_rates: dict[str, float]
     class_distribution: dict[str, Any]
@@ -75,10 +114,12 @@ class DatasetQualityReport:
             "feature_columns": list(self.feature_columns),
             "api_feature_columns": list(self.api_feature_columns),
             "label_config": dict(self.label_config),
+            "dataset_provenance": self.dataset_provenance,
             "join_diagnostics": self.join_diagnostics.to_dict(),
             "total_joined_rows": self.total_joined_rows,
             "usable_rows": self.usable_rows,
             "excluded_counts": dict(self.excluded_counts),
+            "label_reason_counts": dict(self.label_reason_counts),
             "feature_missing_counts": dict(self.feature_missing_counts),
             "feature_missing_rates": dict(self.feature_missing_rates),
             "class_distribution": dict(self.class_distribution),
@@ -123,21 +164,202 @@ def _compute_dataset_version(
     return f"{prefix}{feature_spec_version}+{label_cfg.label_version}-{digest}"
 
 
+def _require_columns(frame: pd.DataFrame, required: frozenset[str], *, file_name: str) -> None:
+    missing = sorted(required.difference(frame.columns))
+    if missing:
+        raise ValueError(f"{file_name} is missing required columns: {missing}")
+
+
+def _require_non_null(frame: pd.DataFrame, columns: tuple[str, ...], *, file_name: str) -> None:
+    missing_counts = {column: int(frame[column].isna().sum()) for column in columns}
+    invalid = {column: count for column, count in missing_counts.items() if count > 0}
+    if invalid:
+        raise ValueError(f"{file_name} has null required identifiers/timestamps: {invalid}")
+
+
+def _validate_uuid_column(frame: pd.DataFrame, column: str, *, file_name: str) -> None:
+    invalid: list[str] = []
+    for value in frame[column].dropna().astype(str):
+        try:
+            UUID(value)
+        except (TypeError, ValueError, AttributeError):
+            invalid.append(value)
+            if len(invalid) >= 3:
+                break
+    if invalid:
+        raise ValueError(f"{file_name}.{column} contains non-UUID value(s): {invalid}")
+
+
+def _validate_utc_timestamp_column(frame: pd.DataFrame, column: str, *, file_name: str) -> None:
+    dtype = frame[column].dtype
+    if not isinstance(dtype, pd.DatetimeTZDtype):
+        raise ValueError(f"{file_name}.{column} must be a timezone-aware timestamp column, got {dtype}")
+    if str(dtype.tz).upper() != "UTC":
+        raise ValueError(f"{file_name}.{column} must be UTC, got {dtype.tz}")
+
+
+def _validate_core_provenance(frame: pd.DataFrame, *, file_name: str) -> None:
+    campaign_values = set(frame["campaign"].dropna().astype(str))
+    if frame["campaign"].isna().any() or campaign_values != {CORE_CAMPAIGN}:
+        raise ValueError(
+            f"{file_name} is not an authorized Core-only dataset; expected campaign={{'core'}}, "
+            f"got {sorted(campaign_values)!r}"
+        )
+    split_values = set(frame["split"].dropna().astype(str))
+    if frame["split"].isna().any() or not split_values.issubset(CORE_SPLITS):
+        raise ValueError(
+            f"{file_name} has invalid committed split values {sorted(split_values)!r}; "
+            f"expected a subset of {sorted(CORE_SPLITS)!r}"
+        )
+
+
+def _validate_experiment_split_mapping(
+    frame: pd.DataFrame,
+    *,
+    file_name: str,
+) -> pd.DataFrame:
+    mapping = frame[["experiment_id", "split"]].drop_duplicates()
+    duplicates = mapping["experiment_id"].duplicated(keep=False)
+    if duplicates.any():
+        bad_ids = sorted(mapping.loc[duplicates, "experiment_id"].astype(str).unique().tolist())[:5]
+        raise ValueError(
+            f"{file_name} assigns experiment(s) to more than one committed split: {bad_ids}"
+        )
+    return mapping.sort_values("experiment_id", kind="mergesort").reset_index(drop=True)
+
+
+def load_committed_core_dataset(data_dir: Path | str | None = None) -> CoreDatasetLoad:
+    """Read and validate committed Core Parquet/CSV files without altering their values.
+
+    Missing metrics are deliberately permitted and left nullable. Only structural,
+    identifier, timestamp, provenance, and split invariants are enforced here.
+    """
+    root = Path(data_dir) if data_dir is not None else DEFAULT_CORE_DATA_DIR
+    long_path = root / "core_long_clean.parquet"
+    paired_path = root / "core_paired.parquet"
+    runs_path = root / "core_run_table.csv"
+    absent = [str(path) for path in (long_path, paired_path, runs_path) if not path.is_file()]
+    if absent:
+        raise FileNotFoundError(f"Committed Core dataset file(s) not found: {absent}")
+
+    try:
+        long_samples = pd.read_parquet(long_path, engine="pyarrow")
+        paired_samples = pd.read_parquet(paired_path, engine="pyarrow")
+    except ImportError as exc:
+        raise RuntimeError(
+            "Core Parquet loading requires pyarrow; install the project's ML dependency extra."
+        ) from exc
+    run_table = pd.read_csv(runs_path)
+
+    _require_columns(long_samples, _CORE_LONG_REQUIRED_COLUMNS, file_name=long_path.name)
+    _require_columns(paired_samples, _CORE_PAIRED_REQUIRED_COLUMNS, file_name=paired_path.name)
+    _require_columns(run_table, _CORE_RUN_TABLE_REQUIRED_COLUMNS, file_name=runs_path.name)
+    if long_samples.empty or paired_samples.empty or run_table.empty:
+        raise ValueError("Committed Core dataset files must not be empty")
+
+    for frame, file_name in (
+        (long_samples, long_path.name),
+        (paired_samples, paired_path.name),
+        (run_table, runs_path.name),
+    ):
+        _validate_core_provenance(frame, file_name=file_name)
+        _require_non_null(frame, ("run_id", "experiment_id", "split"), file_name=file_name)
+        _validate_uuid_column(frame, "experiment_id", file_name=file_name)
+
+    _require_non_null(
+        long_samples, ("service_id", "observed_at", "cycle_at", "source"), file_name=long_path.name
+    )
+    _require_non_null(
+        paired_samples, ("service_id", "cycle_at", "observed_at_svc", "observed_at_gw"), file_name=paired_path.name
+    )
+    _validate_uuid_column(long_samples, "service_id", file_name=long_path.name)
+    _validate_uuid_column(paired_samples, "service_id", file_name=paired_path.name)
+    for frame, file_name, columns in (
+        (long_samples, long_path.name, ("observed_at", "cycle_at")),
+        (paired_samples, paired_path.name, ("cycle_at", "observed_at_svc", "observed_at_gw")),
+    ):
+        for column in columns:
+            _validate_utc_timestamp_column(frame, column, file_name=file_name)
+
+    source_values = set(long_samples["source"].dropna().astype(str))
+    if source_values != {"service", "gateway"}:
+        raise ValueError(
+            f"{long_path.name}.source must contain exactly service and gateway rows, got {sorted(source_values)!r}"
+        )
+    for frame, file_name, columns in (
+        (long_samples, long_path.name, ("is_stale", "after_gap", "in_warmup")),
+        (paired_samples, paired_path.name, ("after_gap", "in_warmup", "is_stale_svc", "is_stale_gw")),
+    ):
+        non_boolean = [column for column in columns if not pd.api.types.is_bool_dtype(frame[column])]
+        if non_boolean:
+            raise ValueError(f"{file_name} has non-boolean cleaner metadata columns: {non_boolean}")
+
+    long_dupes = long_samples.duplicated(
+        subset=["experiment_id", "service_id", "source", "cycle_at"]
+    )
+    paired_dupes = paired_samples.duplicated(subset=["experiment_id", "service_id", "cycle_at"])
+    if long_dupes.any() or paired_dupes.any():
+        raise ValueError(
+            "Committed Core data contains duplicate monitoring join keys: "
+            f"long={int(long_dupes.sum())}, paired={int(paired_dupes.sum())}"
+        )
+
+    mappings = [
+        _validate_experiment_split_mapping(long_samples, file_name=long_path.name),
+        _validate_experiment_split_mapping(paired_samples, file_name=paired_path.name),
+        _validate_experiment_split_mapping(run_table, file_name=runs_path.name),
+    ]
+    reference = mappings[0]
+    for mapping, file_name in zip(mappings[1:], (paired_path.name, runs_path.name), strict=True):
+        if not reference.equals(mapping):
+            raise ValueError(
+                f"Committed split/provenance mapping in {file_name} does not match {long_path.name}"
+            )
+
+    return CoreDatasetLoad(
+        data_dir=root,
+        long_samples=long_samples,
+        paired_samples=paired_samples,
+        run_table=run_table,
+    )
+
+
 def build_dataset(
     samples: Iterable[Any] | pd.DataFrame,
     *,
     label_config: LabelConfig | None = None,
     dataset_tag: str | None = None,
     on_duplicate: str = "keep_last",
+    expected_campaign: str | None = None,
+    allowed_splits: frozenset[str] | None = None,
 ) -> DatasetBuildResult:
     """Join monitoring samples, compute 5s labels, filter usable rows, and audit quality."""
     cfg = label_config or LabelConfig()
     joined = join_monitoring_samples(samples, on_duplicate=on_duplicate)
     labeled_df = generate_degradation_labels(joined.frame, config=cfg)
 
+    if expected_campaign is not None:
+        if "campaign" not in labeled_df.columns:
+            raise ValueError("Dataset is missing required campaign provenance")
+        campaigns = set(labeled_df["campaign"].dropna().astype(str))
+        if labeled_df["campaign"].isna().any() or campaigns != {expected_campaign}:
+            raise ValueError(
+                f"Dataset provenance must be exactly {expected_campaign!r}; got {sorted(campaigns)!r}"
+            )
+    if allowed_splits is not None:
+        if "split" not in labeled_df.columns:
+            raise ValueError("Dataset is missing committed split assignments")
+        split_values = set(labeled_df["split"].dropna().astype(str))
+        if labeled_df["split"].isna().any() or not split_values.issubset(allowed_splits):
+            raise ValueError(
+                f"Dataset has invalid split assignments {sorted(split_values)!r}; "
+                f"expected a subset of {sorted(allowed_splits)!r}"
+            )
+
     has_keys = labeled_df["experiment_id"].notna() & labeled_df["service_id"].notna()
-    has_label = labeled_df["has_sufficient_horizon"] & labeled_df["label"].notna()
-    usable_mask = has_keys & has_label & labeled_df["features_complete"]
+    has_label = labeled_df["label"].notna()
+    is_warmup = labeled_df["in_warmup"].fillna(False).astype("bool")
+    usable_mask = has_keys & has_label & labeled_df["features_complete"] & ~is_warmup
 
     labeled_df["usable_for_training"] = usable_mask.astype("bool")
     training_df = labeled_df.loc[usable_mask].copy().reset_index(drop=True)
@@ -147,7 +369,11 @@ def build_dataset(
 
     excluded_counts = {
         "missing_keys": int((~has_keys).sum()),
+        "warmup": int(is_warmup.sum()),
         "insufficient_horizon": int((has_keys & ~labeled_df["has_sufficient_horizon"]).sum()),
+        "incomplete_future_evidence": int(
+            (has_keys & labeled_df["has_sufficient_horizon"] & ~has_label).sum()
+        ),
         "unpaired": int((~labeled_df["is_paired"]).sum()),
         "stale": int(labeled_df["is_stale"].sum()),
         "missing_features": int(
@@ -160,6 +386,10 @@ def build_dataset(
             ).sum()
         ),
         "total_excluded": total_rows - usable_rows,
+    }
+    label_reason_counts = {
+        str(reason): int(count)
+        for reason, count in labeled_df["label_reason"].value_counts(dropna=False).items()
     }
 
     missing_counts = {
@@ -232,10 +462,12 @@ def build_dataset(
         feature_columns=CANONICAL_FEATURE_COLUMNS,
         api_feature_columns=CANONICAL_API_FEATURE_NAMES,
         label_config=cfg.to_dict(),
+        dataset_provenance=expected_campaign,
         join_diagnostics=joined.diagnostics,
         total_joined_rows=total_rows,
         usable_rows=usable_rows,
         excluded_counts=excluded_counts,
+        label_reason_counts=label_reason_counts,
         feature_missing_counts=missing_counts,
         feature_missing_rates=missing_rates,
         class_distribution=class_distribution,
@@ -246,6 +478,29 @@ def build_dataset(
         all_rows=labeled_df,
         training_df=training_df,
         quality_report=report,
+    )
+
+
+def build_committed_core_dataset(
+    data_dir: Path | str | None = None,
+    *,
+    label_config: LabelConfig | None = None,
+) -> DatasetBuildResult:
+    """Build a Core-only supervised dataset from validated committed files.
+
+    The paired Parquet is validated by ``load_committed_core_dataset`` as a
+    cross-check. The long table is then passed through the normal service/gateway
+    joiner using its preserved ``cycle_at`` column; it is never mistaken for a
+    long table or zero-filled.
+    """
+    core = load_committed_core_dataset(data_dir)
+    return build_dataset(
+        core.long_samples,
+        label_config=label_config,
+        dataset_tag=CORE_CAMPAIGN,
+        expected_campaign=CORE_CAMPAIGN,
+        allowed_splits=CORE_SPLITS,
+        on_duplicate="raise",
     )
 
 
