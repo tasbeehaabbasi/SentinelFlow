@@ -154,6 +154,14 @@ The final held-out experiment runs must remain untouched until the candidate, hy
 
 Inference returns `riskScore` from 0 to 1, selected model version, observation window, status, and reason when unavailable/failed. Use a calibrated probability output suitable for the controller's risk thresholds. Missing/stale features yield an unavailable result, not a fabricated score. Persist the selected model version, training-data and label versions, ordered feature list, preprocessing/calibration artifacts, classification threshold, candidate comparison report, held-out metrics, and known limitations.
 
+### 8.4 Live Monitoring-to-Predictor boundary
+
+The backend's active-experiment collector may submit completed metric cycles to a bounded, asynchronous prediction coordinator. Pair service and Gateway samples only when their experiment ID, canonical service UUID, collector `cycle_at`, and observation timestamps agree. Build the predictor input in the fixed order `cpu`, `latency_ms`, `rps`, `error_rate`, `queue_depth`: CPU comes from the service row; the remaining features come from the Gateway row. Require fresh, non-null, validated values and matching trailing 10-second windows. Otherwise persist an explicit `unavailable` result with `riskScore = null`; inference or artifact-version errors produce `failed` with no score.
+
+The default runtime artifact is `ml/artifacts/core-calibrated-20261222/`; `PREDICTOR_ARTIFACT_DIR` may override its path, with relative values resolved from the repository root. Only the pinned calibrated model version may yield an available score. Predictor dependencies or artifact loading may be unavailable without preventing Gateway startup; prediction persistence failures and dropped cycles mark experiment evidence incomplete. `GET /api/v1/predictions/latest` and experiment prediction history expose the public §5.3 shape; feature snapshots remain persistence-only.
+
+This boundary does not activate adaptive control. The predictor never forwards requests or changes policy, and the Gateway continues to enforce its existing in-memory policy unchanged. Controller consumption of prediction results requires its separately specified validation, cooldown, bounds, and gateway-acknowledgement behavior.
+
 ## 9. Adaptive Controller
 
 Evaluate at most once per second per service. Only the rate limit changes dynamically in the first version; queue capacity and priority remain fixed across fixed/adaptive runs. Initial controller defaults:

@@ -147,6 +147,30 @@ Start Locust with the Web UI pointing at the Gateway (`http://127.0.0.1:8000`):
 
 ---
 
+## D2. Automated Phase 5 Experiment Execution
+
+Use the isolated local harness when no live Supabase database is available:
+
+```powershell
+$env:SENTINELFLOW_PHASE5_STATE_FILE = "..\reports\phase5\phase5_state.json"
+$env:SENTINELFLOW_LOCUST_CSV_DIR = "..\reports\phase5\locust"
+$env:SENTINELFLOW_INTERNAL_CONTROL_SECRET = (..\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))")
+..\.venv\Scripts\python.exe -m uvicorn scripts.phase5_gateway_harness:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+In a second terminal, start the five services, then run the complete six-experiment orchestrator:
+
+```powershell
+Set-Location backend
+..\.venv\Scripts\python.exe scripts\run_phase5_experiments.py --gateway-url http://127.0.0.1:8000 --output-dir ..\reports\phase5
+```
+
+The harness keeps metrics, predictions, and control events in process and the experiment state in the selected JSON file. It does not apply live database migrations or enable automatic policy enforcement.
+
+Managed Locust runs write `--csv` and `--csv-full-history` files under `SENTINELFLOW_LOCUST_CSV_DIR`, named by experiment UUID. The orchestrator saves each experiment and a consolidated `phase5_report.json` under `reports/phase5/<UTC timestamp>/`.
+
+---
+
 ## E. Canonical Scenarios & Initial Experiments
 
 ### Canonical scenarios (`SENTINELFLOW_SCENARIO_KEY`)

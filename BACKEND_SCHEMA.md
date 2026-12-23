@@ -233,6 +233,8 @@ The example values are illustrative; the implementation must validate hard bound
 
 No manual policy-apply endpoint is required in v1. If later added, it requires explicit authorization and an audit trail.
 
+Prediction retrieval supports `limit` and `offset` (bounded by the backend list limits). `GET /predictions/latest` also accepts an optional `experimentId` and returns the latest row per service. Experiment history accepts optional UTC `from`/`to` timestamps and `serviceId`, filtering on the prediction observation-window end. The latest response uses `{experimentId, count, limit, offset, predictions}`; experiment history uses `{experimentId, serviceId, from, to, count, limit, offset, predictions}`. Individual `predictions` use the exact §5.3 shape. The internal `input_features` snapshot is persisted for evidence and is not included in the public response.
+
 ### 4.5 Comparisons
 | Method | Path | Purpose |
 |---|---|---|
