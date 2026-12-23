@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -28,13 +29,14 @@ def _make_record(
     duration_ms: float = 10.0,
     completed_at: datetime | None = None,
     admission_outcome: str = "immediate",
+    experiment_id=None,
 ) -> LifecycleRecord:
     end = completed_at or _utc(0.0)
     start = end - timedelta(milliseconds=duration_ms)
     return LifecycleRecord(
         request_id="11111111-1111-4111-8111-111111111111",
         service_key=service_key,
-        experiment_id=None,
+        experiment_id=experiment_id,
         admission_outcome=admission_outcome,
         final_outcome=final_outcome,
         status_code=status_code,
@@ -56,6 +58,58 @@ def test_empty_window_and_unknown_service_return_null_latency_and_error_rate():
     assert snap.latency_ms is None
     assert snap.error_rate is None
     assert snap.rps == 0.0
+
+
+def test_experiment_snapshot_excludes_prior_and_other_experiment_traffic():
+    current = [_utc(0)]
+    window = GatewayRollingWindow(clock=lambda: current[0])
+    first_experiment = uuid4()
+    second_experiment = uuid4()
+    window.begin_experiment(first_experiment, _utc(0))
+
+    window.on_record(
+        _make_record(
+            completed_at=_utc(0),
+            duration_ms=20,
+            experiment_id=None,
+        )
+    )
+    window.on_record(
+        _make_record(
+            completed_at=_utc(0),
+            duration_ms=30,
+            experiment_id=second_experiment,
+        )
+    )
+    window.on_record(
+        _make_record(
+            completed_at=_utc(0),
+            duration_ms=40,
+            experiment_id=first_experiment,
+        )
+    )
+
+    snapshot = window.snapshot(
+        "identity", now=_utc(0), experiment_id=first_experiment
+    )
+    assert snapshot.sample_count == 1
+    assert snapshot.latency_ms == 40
+    assert not snapshot.experiment_window_complete
+
+    current[0] = _utc(10.001)
+    window.on_record(
+        _make_record(
+            completed_at=_utc(10.001),
+            duration_ms=50,
+            experiment_id=first_experiment,
+        )
+    )
+    complete_snapshot = window.snapshot(
+        "identity", now=_utc(10.001), experiment_id=first_experiment
+    )
+    assert complete_snapshot.experiment_window_complete
+    assert complete_snapshot.sample_count == 1
+    assert complete_snapshot.latency_ms == 50
 
 
 def test_p95_nearest_rank_on_known_data():

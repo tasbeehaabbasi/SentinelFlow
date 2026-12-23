@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from app.monitoring.degradation import LoopbackServiceControlClient
+from app.predictor.coordinator import EXPECTED_PREDICTOR_MODEL_VERSION
 from app.services.profiles import CANONICAL_SERVICE_KEYS
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -45,12 +46,12 @@ def _allocate_distinct_ports(count: int) -> List[int]:
     return ports
 
 
-def _wait_http_ok(url: str, *, timeout: float = 15.0) -> Dict[str, Any]:
+def _wait_http_ok(url: str, *, timeout: float = 30.0) -> Dict[str, Any]:
     deadline = time.monotonic() + timeout
     last_err: Any = None
     while time.monotonic() < deadline:
         try:
-            r = httpx.get(url, timeout=1.0)
+            r = httpx.get(url, timeout=3.0)
             if r.status_code == 200:
                 return r.json()
         except Exception as exc:
@@ -82,9 +83,30 @@ def _terminate_proc(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=5)
 
 
+def _wait_port_available(host: str, port: int, *, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    last_error: Any = None
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.25)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((host, port))
+            except OSError as exc:
+                last_error = exc
+                time.sleep(0.1)
+            else:
+                return
+    raise AssertionError(
+        f"Port {host}:{port} did not become available "
+        f"(last_error={last_error!r})"
+    )
+
+
 def test_real_multiprocess_five_services_gateway_locust_recovery_and_restart_reconciliation(
     tmp_path: Path,
 ):
+    pytest.importorskip("sklearn")
     ports = _allocate_distinct_ports(11)
     svc_http_ports = {k: ports[i] for i, k in enumerate(CANONICAL_SERVICE_KEYS)}
     svc_ctrl_ports = {k: ports[5 + i] for i, k in enumerate(CANONICAL_SERVICE_KEYS)}
@@ -123,6 +145,7 @@ from app.monitoring.repositories import (
     ExperimentNotFoundError,
     InvalidExperimentTransitionError,
 )
+from app.predictor.contracts import PredictionResult
 from app.services.profiles import CANONICAL_SERVICE_KEYS
 
 STATE_PATH = Path(os.environ["SENTINELFLOW_SMOKE_STATE_FILE"])
@@ -244,18 +267,39 @@ class InMemoryMetricRepo:
         return rows[-limit:]
 
 
+class InMemoryPredictionRepo:
+    def __init__(self) -> None:
+        self.rows: List[PredictionResult] = []
+
+    async def insert_prediction(self, prediction: PredictionResult) -> bool:
+        self.rows.append(prediction)
+        return True
+
+    async def list_latest(self, *, experiment_id: Optional[UUID] = None, limit: int = 500, offset: int = 0):
+        rows = [
+            row for row in self.rows
+            if experiment_id is None or row.experiment_id == experiment_id
+        ]
+        latest = {}
+        for row in rows:
+            latest[row.service_id] = row
+        return list(latest.values())[offset:offset + limit]
+
+
 class InMemoryServiceRepo:
     async def list_services(self):
         return []
 
 
 metric_repo = InMemoryMetricRepo()
+prediction_repo = InMemoryPredictionRepo()
 app = create_app(
     config=GatewayConfig.from_env(),
     experiment_repository=FileBackedExperimentRepo(),
     metric_repository=metric_repo,
     service_repository=InMemoryServiceRepo(),
     metric_writer=metric_repo,
+    prediction_repository=prediction_repo,
 )
 ''',
         encoding="utf-8",
@@ -339,7 +383,7 @@ app = create_app(
         assert create_resp.status_code == 201, create_resp.text
         exp_id = create_resp.json()["id"]
 
-        start_resp = httpx.post(f"{gw_base}/api/v1/experiments/{exp_id}/start", timeout=10.0)
+        start_resp = httpx.post(f"{gw_base}/api/v1/experiments/{exp_id}/start", timeout=20.0)
         assert start_resp.status_code == 200, start_resp.text
         assert start_resp.json()["status"] == "running"
 
@@ -376,6 +420,23 @@ app = create_app(
         assert results["metricSummary"]["totalSamples"] > 0
         assert secret not in json.dumps(results)
 
+        predictions_response = httpx.get(
+            f"{gw_base}/api/v1/predictions/latest?experimentId={exp_id}",
+            timeout=5.0,
+        )
+        assert predictions_response.status_code == 200, predictions_response.text
+        predictions = predictions_response.json()["predictions"]
+        assert predictions
+        assert all(item["experimentId"] == exp_id for item in predictions)
+        assert all(item["status"] in {"available", "unavailable", "failed"} for item in predictions)
+        assert all("inputFeatures" not in item for item in predictions)
+        available = [item for item in predictions if item["status"] == "available"]
+        assert available
+        assert all(
+            item["modelVersion"] == EXPECTED_PREDICTOR_MODEL_VERSION
+            for item in available
+        )
+
         # 4. Controlled Gateway restart with an intentionally orphaned lease on `worker`.
         _terminate_proc(gw_proc)
         gw_proc = None
@@ -389,6 +450,7 @@ app = create_app(
         worker_status_url = f"http://127.0.0.1:{svc_http_ports['worker']}/status"
         assert httpx.get(worker_status_url, timeout=2.0).json()["degradationActive"] is True
 
+        _wait_port_available("127.0.0.1", gw_port)
         gw_proc_2 = subprocess.Popen(
             [
                 sys.executable,

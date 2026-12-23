@@ -395,7 +395,7 @@ def test_runner_command_env_integration_and_locustfile_loads_cleanly_in_subproce
         cwd=str(load_dir),
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=30,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -95,6 +96,18 @@ def test_locust_command_env_and_url_normalization(tmp_path: Path):
     assert build_locust_env(from_exp, base_env={})["SENTINELFLOW_LOAD_SEED"] == "42"
 
 
+def test_locust_command_writes_csv_when_output_directory_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _make_spec(tmp_path)
+    csv_dir = tmp_path / "phase5-csv"
+    monkeypatch.setenv("SENTINELFLOW_LOCUST_CSV_DIR", str(csv_dir))
+    cmd = build_locust_command(spec, python_executable="python")
+    csv_index = cmd.index("--csv")
+    assert cmd[csv_index + 1].endswith(str(spec.experiment_id))
+    assert "--csv-full-history" in cmd
+
+
 @pytest.mark.asyncio
 async def test_subprocess_runner_confirms_startup_and_terminates_cleanly(tmp_path: Path):
     spec = _make_spec(tmp_path)
@@ -120,6 +133,33 @@ async def test_subprocess_runner_confirms_startup_and_terminates_cleanly(tmp_pat
 
     assert proc.returncode is not None
     assert isinstance(exit_code, int)
+
+
+@pytest.mark.asyncio
+async def test_subprocess_runner_waits_for_shared_epoch_after_readiness_marker(tmp_path: Path):
+    spec = _make_spec(tmp_path)
+    runner = SubprocessLocustRunner(
+        startup_confirm_seconds=0.1,
+        startup_timeout_seconds=1.5,
+        terminate_timeout_seconds=2.0,
+        command_builder=lambda _s: [
+            sys.executable,
+            "-u",
+            "-c",
+            (
+                "import sys, time; "
+                "sys.stderr.write('Starting Locust\\n'); sys.stderr.flush(); "
+                "time.sleep(0.35); print('SENTINELFLOW_EPOCH=123.45', flush=True); "
+                "time.sleep(30)"
+            ),
+        ],
+    )
+
+    proc = await runner.start(spec)
+    try:
+        assert proc.shared_epoch_monotonic == pytest.approx(123.45)
+    finally:
+        await proc.terminate(timeout_seconds=2.0)
 
 
 @pytest.mark.asyncio
