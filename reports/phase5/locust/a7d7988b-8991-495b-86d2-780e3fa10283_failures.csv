@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,POST heavy_compute/compute,CatchResponseError('Gateway HTTP 502 (UPSTREAM_CONNECTION_FAILED): Upstream service connection failed.'),1,2026-12-23T12:00:53Z,2026-12-23T12:00:53Z
