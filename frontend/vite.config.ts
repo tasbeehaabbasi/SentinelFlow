@@ -8,8 +8,12 @@ import { defineConfig, type Plugin } from "vite";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_FRAMES_DIR = path.resolve(__dirname, "../SFframes");
+const REPO_CONSTELLATION_FRAMES_DIR = path.resolve(
+  __dirname,
+  "../SFPG2CONTELLATION-jpg-frames",
+);
 
-function createFramesMiddleware() {
+function createFramesMiddleware(framesDir: string) {
   return (
     req: { url?: string },
     res: { setHeader: (name: string, value: string) => void },
@@ -21,7 +25,7 @@ function createFramesMiddleware() {
       next();
       return;
     }
-    const filePath = path.join(REPO_FRAMES_DIR, filename);
+    const filePath = path.join(framesDir, filename);
     if (!fs.existsSync(filePath)) {
       next();
       return;
@@ -32,28 +36,30 @@ function createFramesMiddleware() {
   };
 }
 
-function serveSphereFramesPlugin(): Plugin {
-  const middleware = createFramesMiddleware();
+function createFrameSequencePlugin(
+  name: string,
+  routePrefix: string,
+  framesDir: string,
+  distSubdir: string,
+): Plugin {
+  const middleware = createFramesMiddleware(framesDir);
   return {
-    name: "sentinelflow-sphere-frames",
+    name,
     configureServer(server) {
-      server.middlewares.use("/frames", middleware);
+      server.middlewares.use(routePrefix, middleware);
     },
     configurePreviewServer(server) {
-      server.middlewares.use("/frames", middleware);
+      server.middlewares.use(routePrefix, middleware);
     },
     writeBundle(options) {
-      if (!fs.existsSync(REPO_FRAMES_DIR)) return;
+      if (!fs.existsSync(framesDir)) return;
       const outDir = options.dir
-        ? path.join(options.dir, "frames")
-        : path.resolve(__dirname, "dist/frames");
+        ? path.join(options.dir, distSubdir)
+        : path.resolve(__dirname, "dist", distSubdir);
       fs.mkdirSync(outDir, { recursive: true });
-      for (const entry of fs.readdirSync(REPO_FRAMES_DIR)) {
+      for (const entry of fs.readdirSync(framesDir)) {
         if (/^ezgif-frame-\d{3}\.jpg$/.test(entry)) {
-          fs.copyFileSync(
-            path.join(REPO_FRAMES_DIR, entry),
-            path.join(outDir, entry),
-          );
+          fs.copyFileSync(path.join(framesDir, entry), path.join(outDir, entry));
         }
       }
     },
@@ -61,12 +67,33 @@ function serveSphereFramesPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), serveSphereFramesPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    createFrameSequencePlugin(
+      "sentinelflow-sphere-frames",
+      "/frames",
+      REPO_FRAMES_DIR,
+      "frames",
+    ),
+    createFrameSequencePlugin(
+      "sentinelflow-constellation-frames",
+      "/constellation-frames",
+      REPO_CONSTELLATION_FRAMES_DIR,
+      "constellation-frames",
+    ),
+  ],
   server: {
     host: "127.0.0.1",
     port: 5173,
     fs: {
       allow: [path.resolve(__dirname, "..")],
+    },
+    proxy: {
+      "/api/v1": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: true,
+      },
     },
   },
   test: {

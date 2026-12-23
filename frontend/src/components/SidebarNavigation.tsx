@@ -22,20 +22,24 @@ const NAV_ICONS: Record<NavItemId, typeof Layers> = {
 interface SidebarNavigationProps {
   items: readonly NavItem[];
   expanded: boolean;
+  activeId?: NavItemId;
   onNavigate?: () => void;
+  onNavigateTo?: (href: string) => void;
 }
 
 export function SidebarNavigation({
   items,
   expanded,
+  activeId,
   onNavigate,
+  onNavigateTo,
 }: SidebarNavigationProps) {
   return (
     <nav aria-label="SentinelFlow navigation" className="flex-1 px-3 py-4">
       <ul className="space-y-1.5">
         {items.map((item) => {
           const Icon = NAV_ICONS[item.id];
-          const isActive = Boolean(item.active);
+          const isActive = activeId ? item.id === activeId : Boolean(item.active);
 
           if (!item.available) {
             return (
@@ -70,7 +74,13 @@ export function SidebarNavigation({
               <a
                 href={item.href}
                 aria-current={isActive ? "page" : undefined}
-                onClick={onNavigate}
+                onClick={(event) => {
+                  if (onNavigateTo && item.href.startsWith("/")) {
+                    event.preventDefault();
+                    onNavigateTo(item.href);
+                  }
+                  onNavigate?.();
+                }}
                 title={expanded ? undefined : item.label}
                 className={`relative flex h-10 items-center rounded-lg border text-sm transition-colors duration-200 ${
                   expanded ? "gap-3 px-3" : "justify-center px-0"

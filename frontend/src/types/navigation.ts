@@ -16,8 +16,8 @@ export interface NavItem {
 }
 
 export const SENTINELFLOW_NAV_ITEMS: readonly NavItem[] = [
-  { id: "overview", label: "Overview", href: "#hero-overview", active: true, available: true },
-  { id: "services", label: "Services", href: "#services", available: false },
+  { id: "overview", label: "Overview", href: "/", active: true, available: true },
+  { id: "services", label: "Services", href: "/services", available: true },
   { id: "experiments", label: "Experiments", href: "#experiments", available: false },
   { id: "predictions", label: "Predictions & Events", href: "#predictions", available: false },
   { id: "results", label: "Experiment Results", href: "#results", available: false },

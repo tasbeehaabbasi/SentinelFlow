@@ -26,7 +26,11 @@ const CORE_PILLARS = [
   },
 ] as const;
 
-export function OverviewPage() {
+export interface OverviewPageProps {
+  onNavigate?: (href: string) => void;
+}
+
+export function OverviewPage({ onNavigate }: OverviewPageProps = {}) {
   const [sidebarExpanded, toggleSidebar] = useSidebarSessionState();
 
   const handleExplore = () => {
@@ -40,7 +44,12 @@ export function OverviewPage() {
 
   return (
     <div className="min-h-screen bg-[#071318] text-white">
-      <Sidebar expanded={sidebarExpanded} onToggleExpanded={toggleSidebar} />
+      <Sidebar
+        expanded={sidebarExpanded}
+        onToggleExpanded={toggleSidebar}
+        activeId="overview"
+        onNavigateTo={onNavigate}
+      />
 
       <main
         className={`transition-[padding] duration-300 ease-out ${

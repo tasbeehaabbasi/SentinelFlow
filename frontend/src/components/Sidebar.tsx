@@ -17,10 +17,22 @@ function readInitialExpanded(): boolean {
   return true;
 }
 
-function BrandWordmark({ expanded }: { expanded: boolean }) {
+function BrandWordmark({
+  expanded,
+  onNavigateTo,
+}: {
+  expanded: boolean;
+  onNavigateTo?: (href: string) => void;
+}) {
   return (
     <a
-      href="#hero-overview"
+      href="/"
+      onClick={(event) => {
+        if (onNavigateTo) {
+          event.preventDefault();
+          onNavigateTo("/");
+        }
+      }}
       className="flex items-center gap-2.5 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-[#00D6FF]"
       aria-label="SentinelFlow Overview"
     >
@@ -45,6 +57,8 @@ function BrandWordmark({ expanded }: { expanded: boolean }) {
 interface SidebarProps {
   expanded: boolean;
   onToggleExpanded: () => void;
+  activeId?: "overview" | "services";
+  onNavigateTo?: (href: string) => void;
 }
 
 export function useSidebarSessionState(): [boolean, () => void] {
@@ -61,8 +75,14 @@ export function useSidebarSessionState(): [boolean, () => void] {
   return [expanded, () => setExpanded((prev) => !prev)];
 }
 
-export function Sidebar({ expanded, onToggleExpanded }: SidebarProps) {
+export function Sidebar({
+  expanded,
+  onToggleExpanded,
+  activeId = "overview",
+  onNavigateTo,
+}: SidebarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const footerLabel = activeId === "services" ? "Services" : "Overview";
 
   return (
     <>
@@ -78,7 +98,7 @@ export function Sidebar({ expanded, onToggleExpanded }: SidebarProps) {
             expanded ? "justify-between px-4" : "justify-center px-2"
           }`}
         >
-          {expanded && <BrandWordmark expanded />}
+          {expanded && <BrandWordmark expanded onNavigateTo={onNavigateTo} />}
           <button
             type="button"
             onClick={onToggleExpanded}
@@ -94,7 +114,12 @@ export function Sidebar({ expanded, onToggleExpanded }: SidebarProps) {
           </button>
         </div>
 
-        <SidebarNavigation items={SENTINELFLOW_NAV_ITEMS} expanded={expanded} />
+        <SidebarNavigation
+          items={SENTINELFLOW_NAV_ITEMS}
+          expanded={expanded}
+          activeId={activeId}
+          onNavigateTo={onNavigateTo}
+        />
 
         <div className="border-t border-white/10 px-4 py-3.5">
           {expanded ? (
@@ -102,11 +127,11 @@ export function Sidebar({ expanded, onToggleExpanded }: SidebarProps) {
               <span>Gateway v1</span>
               <span className="flex items-center gap-1.5 text-white/60">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#00D6FF]" />
-                Overview
+                {footerLabel}
               </span>
             </div>
           ) : (
-            <div className="flex justify-center" title="Gateway v1 — Overview">
+            <div className="flex justify-center" title={`Gateway v1 — ${footerLabel}`}>
               <span className="h-1.5 w-1.5 rounded-full bg-[#00D6FF]" />
             </div>
           )}
@@ -115,7 +140,7 @@ export function Sidebar({ expanded, onToggleExpanded }: SidebarProps) {
 
       {/* Mobile / tablet minimal top bar */}
       <header className="fixed top-0 right-0 left-0 z-40 flex h-14 items-center justify-between border-b border-white/10 bg-[#0A1419]/85 px-4 backdrop-blur-md lg:hidden">
-        <BrandWordmark expanded />
+        <BrandWordmark expanded onNavigateTo={onNavigateTo} />
         <button
           type="button"
           onClick={() => setMobileOpen(true)}
@@ -136,7 +161,7 @@ export function Sidebar({ expanded, onToggleExpanded }: SidebarProps) {
           />
           <aside className="relative flex h-full w-64 flex-col border-r border-white/10 bg-[#0A1419]">
             <div className="flex h-14 items-center justify-between border-b border-white/10 px-4">
-              <BrandWordmark expanded />
+              <BrandWordmark expanded onNavigateTo={onNavigateTo} />
               <button
                 type="button"
                 onClick={() => setMobileOpen(false)}
@@ -149,6 +174,8 @@ export function Sidebar({ expanded, onToggleExpanded }: SidebarProps) {
             <SidebarNavigation
               items={SENTINELFLOW_NAV_ITEMS}
               expanded
+              activeId={activeId}
+              onNavigateTo={onNavigateTo}
               onNavigate={() => setMobileOpen(false)}
             />
           </aside>
