@@ -28,6 +28,8 @@ from app.monitoring.repositories import (
     InvalidExperimentTransitionError,
 )
 from app.monitoring.runner import LocustRunSpec, RunnerStartupError
+from app.predictor.contracts import PredictionResult
+from app.predictor.coordinator import EXPECTED_PREDICTOR_MODEL_VERSION
 
 
 def _utc(offset_seconds: float = 0.0) -> datetime:
@@ -255,6 +257,65 @@ class _FakeMetricRepo:
             "first_observed_at": min(obs),
             "last_observed_at": max(obs),
         }
+
+
+class _FakePredictionRepo:
+    def __init__(self, predictions: List[PredictionResult]) -> None:
+        self.predictions = predictions
+        self.last_calls: List[tuple[str, Dict[str, Any]]] = []
+
+    async def insert_prediction(self, prediction: PredictionResult) -> bool:
+        self.predictions.append(prediction)
+        return True
+
+    async def list_latest(
+        self,
+        *,
+        experiment_id: Optional[UUID] = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> List[PredictionResult]:
+        self.last_calls.append(
+            ("list_latest", {"experiment_id": experiment_id, "limit": limit, "offset": offset})
+        )
+        return [
+            item
+            for item in self.predictions
+            if experiment_id is None or item.experiment_id == experiment_id
+        ][offset : offset + limit]
+
+    async def list_by_experiment(
+        self,
+        experiment_id: UUID,
+        *,
+        from_: Optional[datetime] = None,
+        to: Optional[datetime] = None,
+        limit: int = 500,
+        offset: int = 0,
+        service_id: Optional[UUID] = None,
+    ) -> List[PredictionResult]:
+        self.last_calls.append(
+            (
+                "list_by_experiment",
+                {
+                    "experiment_id": experiment_id,
+                    "from_": from_,
+                    "to": to,
+                    "service_id": service_id,
+                    "limit": limit,
+                    "offset": offset,
+                },
+            )
+        )
+        items = [item for item in self.predictions if item.experiment_id == experiment_id]
+        if service_id is not None:
+            items = [item for item in items if item.service_id == service_id]
+        return items[offset : offset + limit]
+
+
+class _DisabledPredictor:
+    is_ready = False
+    model_version = EXPECTED_PREDICTOR_MODEL_VERSION
 
 
 class _ConfigurableSink:
@@ -593,7 +654,9 @@ def test_collector_failures_mark_experiment_completeness_false_even_after_collec
         def failing_gw_read(service_key: str, now: datetime) -> Any:
             raise RuntimeError("gateway snapshot failure")
 
-        app.state.monitoring_collector._gateway_source.read = failing_gw_read  # type: ignore[method-assign]
+        app.state.monitoring_collector._gateway_source.read_for_experiment = (  # type: ignore[method-assign]
+            lambda service_key, now, _experiment_id: failing_gw_read(service_key, now)
+        )
         client.portal.call(app.state.monitoring_collector.run_cycle, exp_failed)
         assert app.state.monitoring_collector.active_experiment_id is None
         assert app.state.monitoring_collector.is_experiment_incomplete(exp_failed) is True
@@ -668,12 +731,13 @@ def test_collector_and_sink_incompleteness_is_isolated_between_experiments():
         service_repository=svc_repo,
         experiment_repository=exp_repo,
         metric_repository=metric_repo,
+        prediction_repository=_FakePredictionRepo([]),
         persistence_sink=sink,
     )
 
     with TestClient(app) as client:
         collector = app.state.monitoring_collector
-        original_read = collector._gateway_source.read
+        original_read_for_experiment = collector._gateway_source.read_for_experiment
 
         async def no_service_results(_targets: Any) -> List[Any]:
             return []
@@ -686,12 +750,16 @@ def test_collector_and_sink_incompleteness_is_isolated_between_experiments():
 
         async def fail_a_then_start_clean_b() -> None:
             collector._service_source.fetch_all = no_service_results  # type: ignore[method-assign]
-            collector._gateway_source.read = failing_gateway_read  # type: ignore[method-assign]
+            collector._gateway_source.read_for_experiment = (  # type: ignore[method-assign]
+                lambda service_key, now, _experiment_id: failing_gateway_read(
+                    service_key, now
+                )
+            )
             await collector.start(exp_a)
             await asyncio.wait_for(failure_seen.wait(), timeout=1.0)
             await collector.stop()
 
-            collector._gateway_source.read = original_read  # type: ignore[method-assign]
+            collector._gateway_source.read_for_experiment = original_read_for_experiment  # type: ignore[method-assign]
             await collector.start(exp_b)
 
         client.portal.call(fail_a_then_start_clean_b)
@@ -890,3 +958,82 @@ def test_start_stop_return_503_when_persistence_unconfigured(monkeypatch):
             resp = client.post(f"/api/v1/experiments/{exp_id}/{action}")
             assert resp.status_code == 503
             assert resp.json()["error"]["code"] == "PERSISTENCE_UNAVAILABLE"
+
+
+def test_prediction_endpoints_serialize_public_contract_and_validate_filters():
+    exp_id = uuid4()
+    service_id = service_id_for_key("identity")
+    experiment = ExperimentRecord(
+        id=exp_id,
+        name="Prediction API",
+        scenario_key="normal",
+        policy_mode="fixed",
+        status="completed",
+        traffic_config={},
+        created_at=_utc(),
+    )
+    experiment_repo = _FakeExperimentRepo()
+    experiment_repo.experiments[exp_id] = experiment
+    prediction = PredictionResult(
+        experiment_id=exp_id,
+        service_id=service_id,
+        created_at=_utc(11),
+        observation_window_start=_utc(0),
+        observation_window_end=_utc(10),
+        model_version=EXPECTED_PREDICTOR_MODEL_VERSION,
+        status="available",
+        risk_score=0.62,
+        risk_label="elevated",
+        input_features={
+            "cpu": 62.5,
+            "latencyMs": 180.0,
+            "rps": 24.0,
+            "errorRate": 0.01,
+            "queueDepth": 3,
+        },
+    )
+    prediction_repo = _FakePredictionRepo([prediction])
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=_FakeServiceRepo(),
+        experiment_repository=experiment_repo,
+        prediction_repository=prediction_repo,
+        persistence_sink=_ConfigurableSink(),
+        predictor_service=_DisabledPredictor(),
+    )
+
+    with TestClient(app) as client:
+        latest = client.get(
+            f"/api/v1/predictions/latest?experimentId={exp_id}&limit=5&offset=0"
+        )
+        assert latest.status_code == 200
+        latest_payload = latest.json()
+        assert latest_payload["count"] == 1
+        serialized = latest_payload["predictions"][0]
+        assert serialized["experimentId"] == str(exp_id)
+        assert serialized["riskScore"] == 0.62
+        assert "inputFeatures" not in serialized
+        assert prediction_repo.last_calls[-1][1]["experiment_id"] == exp_id
+
+        history = client.get(
+            f"/api/v1/experiments/{exp_id}/predictions"
+            f"?from={_utc(0).isoformat().replace('+00:00', 'Z')}"
+            f"&to={_utc(10).isoformat().replace('+00:00', 'Z')}"
+            f"&serviceId={service_id}&limit=10"
+        )
+        assert history.status_code == 200
+        history_payload = history.json()
+        assert history_payload["experimentId"] == str(exp_id)
+        assert history_payload["serviceId"] == str(service_id)
+        assert history_payload["count"] == 1
+        assert "inputFeatures" not in history_payload["predictions"][0]
+        assert prediction_repo.last_calls[-1][1]["service_id"] == service_id
+
+        invalid_limit = client.get("/api/v1/predictions/latest?limit=0")
+        assert invalid_limit.status_code == 400
+        assert invalid_limit.json()["error"]["code"] == "VALIDATION_ERROR"
+        missing_experiment = client.get(
+            f"/api/v1/experiments/{uuid4()}/predictions"
+        )
+        assert missing_experiment.status_code == 404
+        assert missing_experiment.json()["error"]["code"] == "EXPERIMENT_NOT_FOUND"

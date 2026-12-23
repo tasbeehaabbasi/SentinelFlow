@@ -167,13 +167,23 @@ class FakeRollingWindow:
         self.calls: List[tuple[str, Optional[datetime]]] = []
 
     def snapshot(
-        self, service_key: str, now: Optional[datetime] = None
+        self,
+        service_key: str,
+        now: Optional[datetime] = None,
+        *,
+        experiment_id=None,
     ) -> Optional[GatewayWindowSnapshot]:
         self.calls.append((service_key, now))
         effective_now = now or _utc(0.0)
         if self._snapshot_factory is not None:
             return self._snapshot_factory(service_key, effective_now)
         return _make_gateway_snapshot(effective_now)
+
+    def begin_experiment(self, _experiment_id, _started_at):
+        return None
+
+    def end_experiment(self, _experiment_id):
+        return None
 
 
 class FakeSink:
@@ -243,6 +253,7 @@ def _make_collector(
     targets_provider: Optional[Callable[[], Iterable[ServiceTarget]]] = None,
     interval_seconds: float = 1.0,
     clock: Optional[Callable[[], datetime]] = None,
+    cycle_observer: Optional[Any] = None,
 ) -> MonitoringCollector:
     return MonitoringCollector(
         service_source=service_source or FakeServiceSource(),
@@ -252,11 +263,46 @@ def _make_collector(
         targets_provider=targets_provider or _make_targets,
         interval_seconds=interval_seconds,
         clock=clock or (lambda: _utc(1.0)),
+        cycle_observer=cycle_observer,
     )
 
 
 def test_fake_sink_satisfies_protocol():
     assert isinstance(FakeSink(), MetricPersistenceSink)
+
+
+def test_collector_dispatches_shared_experiment_cycle_to_observer():
+    experiment_id = uuid4()
+    observed = asyncio.Event()
+    dispatched: list[dict[str, Any]] = []
+
+    class Observer:
+        def start_experiment(self, exp_id, started_at):
+            dispatched.append({"start": exp_id, "started_at": started_at})
+
+        def submit_cycle(self, **kwargs):
+            dispatched.append(kwargs)
+            observed.set()
+
+        def stop_experiment(self, exp_id):
+            dispatched.append({"stop": exp_id})
+
+    async def scenario() -> None:
+        collector = _make_collector(
+            cycle_observer=Observer(),
+            clock=lambda: _utc(20),
+        )
+        await collector.start(experiment_id)
+        await asyncio.wait_for(observed.wait(), timeout=1.0)
+        await collector.stop()
+        cycle = dispatched[1]
+        assert cycle["experiment_id"] == experiment_id
+        assert cycle["cycle_at"] == _utc(20)
+        assert len(cycle["records"]) == 10
+        assert all(record.experiment_id == experiment_id for record in cycle["records"])
+        assert dispatched[-1] == {"stop": experiment_id}
+
+    asyncio.run(scenario())
 
 
 def test_constructor_rejects_invalid_arguments():
@@ -489,7 +535,10 @@ async def test_fetch_failure_builds_unavailable_row_without_affecting_gateway_or
 
     assert query_gw.source == "gateway"
     assert query_gw.is_stale is False
-    assert query_gw.metadata == {"cycle_at": cycle_now.isoformat()}
+    assert query_gw.metadata == {
+        "cycle_at": cycle_now.isoformat(),
+        "experiment_window_complete": True,
+    }
 
     other_svc = next(
         r

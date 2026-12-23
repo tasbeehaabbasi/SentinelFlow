@@ -4,6 +4,7 @@ from app.gateway.policy import (
     PolicyProposal,
     PolicyVersionTracker,
     apply_policy_proposal,
+    validate_policy_proposal,
 )
 from app.gateway.registry import ServiceRecord, ServiceRegistry
 from app.gateway.traffic import TrafficManager
@@ -166,3 +167,23 @@ def test_policy_updates_real_traffic_manager_and_clamps_tokens():
     assert r2.status == "rejected"
     assert tm.snapshot("identity").capacity == pytest.approx(20.0)
     assert tracker.last_version("identity") == 1
+
+
+def test_validate_policy_proposal_never_mutates_gateway_state():
+    reg = ServiceRegistry.from_defaults()
+    tm = TrafficManager.from_config(
+        {rec.key: rec.configured_rps_limit for rec in reg.list()}
+    )
+    tracker = PolicyVersionTracker()
+
+    result = validate_policy_proposal(
+        PolicyProposal("identity", 64.0, version=1, policy_mode="adaptive"),
+        registry=reg,
+        version_tracker=tracker,
+    )
+
+    assert result.status == "applied"
+    assert result.applied_rate_limit_rps == 64.0
+    assert tm.snapshot("identity").capacity == pytest.approx(80.0)
+    assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+    assert tracker.last_version("identity") == 0

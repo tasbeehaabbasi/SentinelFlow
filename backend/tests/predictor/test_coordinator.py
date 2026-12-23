@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+from app.monitoring.models import MetricSampleRecord, service_id_for_key
+from app.predictor.contracts import PredictionInput, PredictionResult
+from app.predictor.coordinator import (
+    EXPECTED_PREDICTOR_MODEL_VERSION,
+    PredictionCoordinator,
+    _PredictionCycle,
+)
+
+
+def _utc(offset_seconds: float = 0.0) -> datetime:
+    return datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc) + timedelta(
+        seconds=offset_seconds
+    )
+
+
+def _records(
+    experiment_id: UUID,
+    *,
+    cycle_at: datetime,
+    cpu: float | None = 62.5,
+    stale: bool = False,
+    service_experiment_id: UUID | None = None,
+) -> tuple[MetricSampleRecord, MetricSampleRecord]:
+    service_id = service_id_for_key("identity")
+    start = cycle_at - timedelta(seconds=10)
+    observed_service = cycle_at - timedelta(milliseconds=100)
+    common = {
+        "experiment_id": experiment_id,
+        "service_id": service_id,
+        "window_start": start,
+        "window_end": cycle_at,
+        "is_stale": stale,
+    }
+    service = MetricSampleRecord(
+        **{**common, "experiment_id": service_experiment_id or experiment_id},
+        source="service",
+        observed_at=cycle_at,
+        cpu=cpu,
+        metadata={
+            "cycle_at": cycle_at.isoformat(),
+            "service_observed_at": observed_service.isoformat(),
+        },
+    )
+    gateway = MetricSampleRecord(
+        **common,
+        source="gateway",
+        observed_at=cycle_at,
+        latency_ms=180.0,
+        rps=24.0,
+        error_rate=0.01,
+        queue_depth=3,
+        metadata={
+            "cycle_at": cycle_at.isoformat(),
+            "experiment_window_complete": True,
+        },
+    )
+    return service, gateway
+
+
+class _Predictor:
+    is_ready = True
+    model_version = EXPECTED_PREDICTOR_MODEL_VERSION
+
+    def __init__(self) -> None:
+        self.inputs: list[PredictionInput] = []
+
+    def predict(self, prediction_input: PredictionInput) -> PredictionResult:
+        self.inputs.append(prediction_input)
+        return PredictionResult(
+            experiment_id=prediction_input.experiment_id,
+            service_id=prediction_input.service_id,
+            created_at=_utc(1),
+            observation_window_start=prediction_input.observation_window_start,
+            observation_window_end=prediction_input.observation_window_end,
+            model_version=self.model_version,
+            status="available",
+            risk_score=0.62,
+            input_features=prediction_input.to_input_features_dict(),
+        )
+
+
+def _cycle(
+    records: tuple[MetricSampleRecord, ...],
+    experiment_id: UUID,
+    cycle_at: datetime,
+) -> _PredictionCycle:
+    return _PredictionCycle(
+        experiment_id=experiment_id,
+        cycle_at=cycle_at,
+        targets=(SimpleNamespace(key="identity", enabled=True),),
+        records=records,
+    )
+
+
+def test_coordinator_builds_canonical_experiment_prediction():
+    experiment_id = uuid4()
+    cycle_at = _utc()
+    predictor = _Predictor()
+    coordinator = PredictionCoordinator(
+        predictor=predictor,
+        repository=None,
+        clock=lambda: _utc(0.5),
+    )
+
+    result = coordinator._predict(
+        _cycle(_records(experiment_id, cycle_at=cycle_at), experiment_id, cycle_at),
+        SimpleNamespace(key="identity", enabled=True),
+    )
+
+    assert result.status == "available"
+    assert result.risk_score == 0.62
+    assert result.experiment_id == experiment_id
+    assert result.service_id == service_id_for_key("identity")
+    assert result.model_version == EXPECTED_PREDICTOR_MODEL_VERSION
+    assert predictor.inputs[0].to_input_features_dict() == {
+        "cpu": 62.5,
+        "latencyMs": 180.0,
+        "rps": 24.0,
+        "errorRate": 0.01,
+        "queueDepth": 3,
+    }
+    assert predictor.inputs[0].observation_window_start == cycle_at - timedelta(seconds=10)
+    assert predictor.inputs[0].observation_window_end == cycle_at
+
+
+def test_stale_missing_and_mismatched_metrics_never_produce_a_score():
+    experiment_id = uuid4()
+    cycle_at = _utc()
+    predictor = _Predictor()
+    coordinator = PredictionCoordinator(
+        predictor=predictor,
+        repository=None,
+        clock=lambda: _utc(0.5),
+    )
+
+    stale_result = coordinator._predict(
+        _cycle(
+            _records(experiment_id, cycle_at=cycle_at, stale=True),
+            experiment_id,
+            cycle_at,
+        ),
+        SimpleNamespace(key="identity", enabled=True),
+    )
+    missing_result = coordinator._predict(
+        _cycle(
+            _records(experiment_id, cycle_at=cycle_at, cpu=None),
+            experiment_id,
+            cycle_at,
+        ),
+        SimpleNamespace(key="identity", enabled=True),
+    )
+    other_experiment_id = uuid4()
+    mismatched_result = coordinator._predict(
+        _cycle(
+            _records(
+                experiment_id,
+                cycle_at=cycle_at,
+                service_experiment_id=other_experiment_id,
+            ),
+            experiment_id,
+            cycle_at,
+        ),
+        SimpleNamespace(key="identity", enabled=True),
+    )
+
+    for result in (stale_result, missing_result, mismatched_result):
+        assert result.status == "unavailable"
+        assert result.risk_score is None
+        assert result.reason
+    assert not predictor.inputs
+
+
+def test_invalid_target_does_not_enter_or_terminate_prediction_worker():
+    experiment_id = uuid4()
+    incomplete: list[tuple[UUID, str]] = []
+    coordinator = PredictionCoordinator(
+        predictor=None,
+        repository=None,
+        evidence_incomplete_callback=lambda exp_id, reason: incomplete.append(
+            (exp_id, reason)
+        ),
+    )
+    async def scenario() -> None:
+        coordinator.start_experiment(experiment_id, _utc())
+        coordinator.start()
+        coordinator.submit_cycle(
+            experiment_id=experiment_id,
+            cycle_at=_utc(),
+            targets=(SimpleNamespace(key="not-a-service", enabled=True),),
+            records=(),
+        )
+        await asyncio.sleep(0)
+        assert coordinator.stats()["invalidTargets"] == 1
+        assert coordinator.stats()["queueSize"] == 0
+        assert coordinator._task is not None and not coordinator._task.done()
+        assert incomplete == []
+        await coordinator.stop()
+
+    asyncio.run(scenario())
+
+
+def test_cycle_overflow_marks_experiment_evidence_incomplete():
+    experiment_id = uuid4()
+    incomplete: list[tuple[UUID, str]] = []
+    coordinator = PredictionCoordinator(
+        predictor=None,
+        repository=None,
+        queue_capacity=1,
+        evidence_incomplete_callback=lambda exp_id, reason: incomplete.append(
+            (exp_id, reason)
+        ),
+    )
+    coordinator.start_experiment(experiment_id, _utc())
+    target = SimpleNamespace(key="identity", enabled=True)
+    for offset in (0, 1):
+        coordinator.submit_cycle(
+            experiment_id=experiment_id,
+            cycle_at=_utc(offset),
+            targets=(target,),
+            records=(),
+        )
+
+    assert coordinator.stats()["droppedCycles"] == 1
+    assert incomplete == [(experiment_id, "Prediction cycle queue is full.")]
+
+
+def test_stopping_with_pending_cycles_marks_evidence_incomplete_synchronously():
+    experiment_id = uuid4()
+    incomplete: list[tuple[UUID, str]] = []
+    coordinator = PredictionCoordinator(
+        predictor=None,
+        repository=None,
+        evidence_incomplete_callback=lambda exp_id, reason: incomplete.append(
+            (exp_id, reason)
+        ),
+    )
+    target = SimpleNamespace(key="identity", enabled=True)
+    coordinator.start_experiment(experiment_id, _utc())
+    coordinator.submit_cycle(
+        experiment_id=experiment_id,
+        cycle_at=_utc(),
+        targets=(target,),
+        records=(),
+    )
+
+    coordinator.stop_experiment(experiment_id)
+
+    assert incomplete == [
+        (experiment_id, "Pending prediction cycles remained when the experiment stopped.")
+    ]
+
+
+class _RecordingPredictionRepository:
+    def __init__(self, persisted: bool = True) -> None:
+        self.persisted = persisted
+        self.results: list[Any] = []
+
+    async def insert_prediction(self, prediction: PredictionResult) -> bool:
+        self.results.append(prediction)
+        return self.persisted
+
+
+def test_callback_runs_only_after_successful_persistence_and_not_for_duplicate():
+    experiment_id = uuid4()
+    cycle_at = _utc()
+    predictor = _Predictor()
+    callback_results: list[PredictionResult] = []
+
+    async def scenario() -> None:
+        for persisted in (True, False):
+            repo = _RecordingPredictionRepository(persisted=persisted)
+            coordinator = PredictionCoordinator(
+                predictor=predictor,
+                repository=repo,
+                prediction_callback=callback_results.append,
+                clock=lambda: _utc(0.5),
+            )
+            coordinator.start_experiment(experiment_id, cycle_at)
+            coordinator.start()
+            records = _records(experiment_id, cycle_at=cycle_at)
+            coordinator.submit_cycle(
+                experiment_id=experiment_id,
+                cycle_at=cycle_at,
+                targets=(SimpleNamespace(key="identity", enabled=True),),
+                records=records,
+            )
+            await asyncio.sleep(0.05)
+            await coordinator.stop()
+            if persisted:
+                assert len(callback_results) == 1
+                assert callback_results[0].experiment_id == experiment_id
+            else:
+                assert len(callback_results) == 1
+
+    asyncio.run(scenario())
+
+
+def test_callback_exception_is_isolated_from_prediction_worker():
+    experiment_id = uuid4()
+    cycle_at = _utc()
+    repo = _RecordingPredictionRepository(persisted=True)
+
+    def failing_callback(_prediction: PredictionResult) -> None:
+        raise RuntimeError("controller failed")
+
+    async def scenario() -> None:
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(),
+            repository=repo,
+            prediction_callback=failing_callback,
+            clock=lambda: _utc(0.5),
+        )
+        coordinator.start_experiment(experiment_id, cycle_at)
+        coordinator.start()
+        coordinator.submit_cycle(
+            experiment_id=experiment_id,
+            cycle_at=cycle_at,
+            targets=(SimpleNamespace(key="identity", enabled=True),),
+            records=_records(experiment_id, cycle_at=cycle_at),
+        )
+        await asyncio.sleep(0.05)
+        assert repo.results
+        assert coordinator.stats()["queueSize"] == 0
+        await coordinator.stop()
+
+    asyncio.run(scenario())
