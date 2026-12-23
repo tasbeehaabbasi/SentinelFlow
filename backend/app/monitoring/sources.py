@@ -97,6 +97,7 @@ class GatewayReading:
     snapshot: Optional[Any]
     queue_depth: Optional[int]
     reason: Optional[str] = None
+    experiment_window_complete: bool = True
 
 
 def _elapsed_ms(started_mono: float) -> float:
@@ -240,14 +241,51 @@ class GatewayMetricsSource:
         self._rolling_window = rolling_window
         self._queue_depth_provider = queue_depth_provider
 
+    def begin_experiment(self, experiment_id: UUID, started_at: datetime) -> None:
+        begin = getattr(self._rolling_window, "begin_experiment", None)
+        if not callable(begin):
+            raise RuntimeError("Rolling window does not support experiment isolation")
+        begin(experiment_id, started_at)
+
+    def end_experiment(self, experiment_id: UUID) -> None:
+        end = getattr(self._rolling_window, "end_experiment", None)
+        if not callable(end):
+            raise RuntimeError("Rolling window does not support experiment isolation")
+        end(experiment_id)
+
     def read(self, service_key: str, now: datetime) -> GatewayReading:
         """Read gateway snapshot and queue depth for `service_key` at `now`."""
+        return self._read(service_key, now, experiment_id=None)
+
+    def read_for_experiment(
+        self,
+        service_key: str,
+        now: datetime,
+        experiment_id: UUID,
+    ) -> GatewayReading:
+        """Read only request evidence tagged with the active experiment."""
+        return self._read(service_key, now, experiment_id=experiment_id)
+
+    def _read(
+        self,
+        service_key: str,
+        now: datetime,
+        *,
+        experiment_id: Optional[UUID],
+    ) -> GatewayReading:
         observed_at = _normalize_observed_at(now)
         reasons: List[str] = []
 
         snapshot: Optional[Any] = None
         try:
-            snapshot = self._rolling_window.snapshot(service_key, now=now)
+            if experiment_id is None:
+                snapshot = self._rolling_window.snapshot(service_key, now=now)
+            else:
+                snapshot = self._rolling_window.snapshot(
+                    service_key,
+                    now=now,
+                    experiment_id=experiment_id,
+                )
         except Exception:
             snapshot = None
             reasons.append("snapshot_error")
@@ -272,12 +310,18 @@ class GatewayMetricsSource:
                 queue_depth = raw_depth
 
         reason = "; ".join(reasons) if reasons else None
+        window_complete = (
+            bool(getattr(snapshot, "experiment_window_complete", False))
+            if experiment_id is not None
+            else True
+        )
         return GatewayReading(
             service_key=service_key,
             observed_at=observed_at,
             snapshot=snapshot,
             queue_depth=queue_depth,
             reason=reason,
+            experiment_window_complete=window_complete,
         )
 
 

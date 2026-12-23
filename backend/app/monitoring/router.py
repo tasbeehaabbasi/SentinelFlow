@@ -21,6 +21,7 @@ from app.monitoring.models import (
     ExperimentRecord,
     MetricSampleRecord,
     PersistenceStatus,
+    service_id_for_key,
 )
 from app.monitoring.lifecycle import (
     ExperimentLifecycleStartupError,
@@ -37,6 +38,7 @@ from app.monitoring.repositories import (
     MAX_LIST_LIMIT,
     VALID_METRIC_SOURCES,
 )
+from app.gateway.policy import PolicyProposal, validate_policy_proposal
 
 
 class MonitoringApiError(Exception):
@@ -150,6 +152,11 @@ def _serialize_sample(sample: MetricSampleRecord) -> Dict[str, Any]:
         "isStale": sample.is_stale,
         "metadata": sample.metadata,
     }
+
+
+def _serialize_prediction(prediction: Any) -> Dict[str, Any]:
+    """Return only the public prediction fields in BACKEND_SCHEMA.md §5.3."""
+    return prediction.to_api_dict()
 
 
 def _serialize_experiment(exp: ExperimentRecord) -> Dict[str, Any]:
@@ -370,6 +377,19 @@ def create_monitoring_router() -> APIRouter:
                 "Experiment runner failed to start.",
                 details={"experimentId": str(exp_id)},
             ) from exc
+
+        # Register the experiment with the controller integration so it knows
+        # the policy_mode (fixed/adaptive) before the first prediction arrives.
+        controller_integration = getattr(request.app.state, "controller_integration", None)
+        if controller_integration is not None:
+            try:
+                controller_integration.register_experiment_explicit(
+                    exp_id,
+                    started.policy_mode,
+                )
+            except Exception:
+                pass  # Non-fatal; auto-register fallback will handle it
+
         return JSONResponse(status_code=200, content=_serialize_experiment(started))
 
     @router.post("/experiments/{experimentId}/stop")
@@ -399,6 +419,15 @@ def create_monitoring_router() -> APIRouter:
                 "Experiment runner failed to stop.",
                 details={"experimentId": str(exp_id)},
             ) from exc
+
+        # Release controller state for the finished experiment.
+        controller_integration = getattr(request.app.state, "controller_integration", None)
+        if controller_integration is not None:
+            try:
+                controller_integration.close_experiment(exp_id)
+            except Exception:
+                pass  # Non-fatal
+
         return JSONResponse(status_code=200, content=_serialize_experiment(stopped))
 
     @router.get("/experiments/{experimentId}/results")
@@ -495,6 +524,345 @@ def create_monitoring_router() -> APIRouter:
                     "lastPersistenceError": last_persistence_error,
                     "warnings": warnings,
                 },
+            },
+        )
+
+    @router.get("/predictions/latest")
+    async def get_latest_predictions(
+        request: Request,
+        experimentId: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+        offset: int = Query(default=0),
+    ) -> JSONResponse:
+        prediction_repo = _require_repo(
+            request, "prediction_repository", "Prediction repository"
+        )
+        checked_limit = _parse_limit(
+            limit, default=DEFAULT_LIST_LIMIT, max_limit=MAX_LIST_LIMIT
+        )
+        if offset < 0:
+            raise MonitoringApiError(
+                400,
+                "VALIDATION_ERROR",
+                "offset must be >= 0.",
+                details={"field": "offset"},
+            )
+        exp_id = _parse_uuid(experimentId, "experimentId") if experimentId else None
+        predictions = await prediction_repo.list_latest(
+            experiment_id=exp_id,
+            limit=checked_limit,
+            offset=offset,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experimentId": str(exp_id) if exp_id else None,
+                "count": len(predictions),
+                "limit": checked_limit,
+                "offset": offset,
+                "predictions": [_serialize_prediction(item) for item in predictions],
+            },
+        )
+
+    @router.get("/control-events")
+    async def get_control_events(
+        request: Request,
+        experimentId: Optional[str] = Query(default=None),
+        serviceId: Optional[str] = Query(default=None),
+        severity: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+        offset: int = Query(default=0),
+    ) -> JSONResponse:
+        repository = getattr(request.app.state, "control_event_repository", None)
+        if repository is None:
+            raise MonitoringApiError(
+                503,
+                "PERSISTENCE_UNAVAILABLE",
+                "Control-event persistence is unavailable.",
+            )
+        exp_id = _parse_uuid(experimentId, "experimentId") if experimentId else None
+        svc_id = _parse_uuid(serviceId, "serviceId") if serviceId else None
+        checked_limit = _parse_limit(
+            limit, default=DEFAULT_LIST_LIMIT, max_limit=MAX_LIST_LIMIT
+        )
+        if offset < 0:
+            raise MonitoringApiError(
+                400,
+                "VALIDATION_ERROR",
+                "offset must be >= 0.",
+                details={"field": "offset"},
+            )
+        rows = await repository.list_latest(
+            experiment_id=exp_id,
+            service_id=svc_id,
+            severity=severity,
+            limit=checked_limit,
+            offset=offset,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experimentId": str(exp_id) if exp_id else None,
+                "serviceId": str(svc_id) if svc_id else None,
+                "severity": severity,
+                "count": len(rows),
+                "limit": checked_limit,
+                "offset": offset,
+                "events": rows,
+            },
+        )
+
+    @router.get("/policies/active")
+    async def get_active_policies(request: Request) -> JSONResponse:
+        policy_repo = getattr(request.app.state, "policy_state_repository", None)
+        if policy_repo is not None:
+            try:
+                persisted = await policy_repo.list_active()
+                if persisted:
+                    return JSONResponse(
+                        status_code=200,
+                        content={"count": len(persisted), "policies": persisted},
+                    )
+            except Exception as exc:
+                raise MonitoringApiError(
+                    503,
+                    "PERSISTENCE_UNAVAILABLE",
+                    "Policy-state repository is unavailable.",
+                    details={"reason": type(exc).__name__},
+                ) from exc
+
+        registry = getattr(request.app.state, "registry", None)
+        traffic_manager = getattr(request.app.state, "traffic_manager", None)
+        tracker = getattr(request.app.state, "policy_version_tracker", None)
+        policies: List[Dict[str, Any]] = []
+        if registry is not None:
+            for service in registry.list():
+                active_rps = float(service.configured_rps_limit)
+                if traffic_manager is not None:
+                    snapshot_fn = getattr(traffic_manager, "snapshot", None)
+                    if callable(snapshot_fn):
+                        try:
+                            snapshot = snapshot_fn(service.key)
+                            active_rps = float(snapshot.refill_rate)
+                        except Exception:
+                            active_rps = float(service.configured_rps_limit)
+                version = (
+                    tracker.last_version(service.key)
+                    if tracker is not None
+                    else 0
+                )
+                policies.append({
+                    "serviceId": str(service_id_for_key(service.key)),
+                    "serviceKey": service.key,
+                    "experimentId": None,
+                    "policyType": "baseline" if version == 0 else "runtime",
+                    "version": version if version > 0 else 1,
+                    "rateLimitRps": active_rps,
+                    "queueCapacity": 200,
+                    "priority": service.priority,
+                    "configuration": {},
+                    "createdBy": "system",
+                    "isActive": True,
+                    "gatewayAcknowledged": True,
+                })
+        return JSONResponse(
+            status_code=200,
+            content={"count": len(policies), "policies": policies},
+        )
+
+    @router.post("/policies/validate")
+    async def validate_policy(
+        request: Request,
+        payload: Dict[str, Any] = Body(...),
+    ) -> JSONResponse:
+        registry = getattr(request.app.state, "registry", None)
+        tracker = getattr(request.app.state, "policy_version_tracker", None)
+        if registry is None:
+            raise MonitoringApiError(
+                503,
+                "PERSISTENCE_UNAVAILABLE",
+                "Policy validation is unavailable because the Gateway registry is not configured.",
+            )
+
+        service_key = payload.get("serviceKey")
+        rate = payload.get("proposedRateLimitRps")
+        version = payload.get("version")
+        policy_mode = payload.get("policyMode", "adaptive")
+        reason = payload.get("reason")
+        if not isinstance(service_key, str):
+            raise MonitoringApiError(
+                400,
+                "INVALID_POLICY_PROPOSAL",
+                "serviceKey must be a non-empty service key.",
+                details={"field": "serviceKey"},
+            )
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+            raise MonitoringApiError(
+                400,
+                "INVALID_POLICY_PROPOSAL",
+                "proposedRateLimitRps must be a number.",
+                details={"field": "proposedRateLimitRps"},
+            )
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise MonitoringApiError(
+                400,
+                "INVALID_POLICY_PROPOSAL",
+                "version must be a positive integer.",
+                details={"field": "version"},
+            )
+        if policy_mode not in ("fixed", "adaptive"):
+            raise MonitoringApiError(
+                400,
+                "INVALID_POLICY_PROPOSAL",
+                "policyMode must be fixed or adaptive.",
+                details={"field": "policyMode"},
+            )
+
+        proposal = PolicyProposal(
+            service_key=service_key,
+            proposed_rate_limit_rps=float(rate),
+            version=version,
+            policy_mode=policy_mode,
+            reason=reason if isinstance(reason, str) else None,
+        )
+        result = validate_policy_proposal(
+            proposal,
+            registry=registry,
+            version_tracker=tracker,
+        )
+        if result.status != "applied":
+            raise MonitoringApiError(
+                400,
+                "INVALID_POLICY_PROPOSAL",
+                result.reason,
+                details={"serviceKey": service_key},
+            )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "valid": True,
+                "serviceKey": service_key,
+                "policyMode": policy_mode,
+                "proposedRateLimitRps": float(rate),
+                "version": version,
+                "reason": "Proposal is valid.",
+            },
+        )
+
+    @router.get("/experiments/{experimentId}/control-events")
+    async def get_experiment_control_events(
+        request: Request,
+        experimentId: str,
+        serviceId: Optional[str] = Query(default=None),
+        severity: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+        offset: int = Query(default=0),
+    ) -> JSONResponse:
+        experiment_repo = _require_repo(
+            request, "experiment_repository", "Experiment repository"
+        )
+        repository = getattr(request.app.state, "control_event_repository", None)
+        if repository is None:
+            raise MonitoringApiError(
+                503,
+                "PERSISTENCE_UNAVAILABLE",
+                "Control-event persistence is unavailable.",
+            )
+        exp_id = _parse_uuid(experimentId, "experimentId")
+        svc_id = _parse_uuid(serviceId, "serviceId") if serviceId else None
+        if await experiment_repo.get_by_id(exp_id) is None:
+            raise MonitoringApiError(
+                404,
+                "EXPERIMENT_NOT_FOUND",
+                "Experiment not found.",
+                details={"experimentId": str(exp_id)},
+            )
+        checked_limit = _parse_limit(
+            limit, default=DEFAULT_LIST_LIMIT, max_limit=MAX_LIST_LIMIT
+        )
+        if offset < 0:
+            raise MonitoringApiError(
+                400,
+                "VALIDATION_ERROR",
+                "offset must be >= 0.",
+                details={"field": "offset"},
+            )
+        rows = await repository.list_by_experiment(
+            exp_id,
+            service_id=svc_id,
+            severity=severity,
+            limit=checked_limit,
+            offset=offset,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experimentId": str(exp_id),
+                "serviceId": str(svc_id) if svc_id else None,
+                "severity": severity,
+                "count": len(rows),
+                "limit": checked_limit,
+                "offset": offset,
+                "events": rows,
+            },
+        )
+
+    @router.get("/experiments/{experimentId}/predictions")
+    async def get_experiment_predictions(
+        request: Request,
+        experimentId: str,
+        from_: Optional[str] = Query(default=None, alias="from"),
+        to: Optional[str] = Query(default=None),
+        serviceId: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=None),
+        offset: int = Query(default=0),
+    ) -> JSONResponse:
+        experiment_repo = _require_repo(
+            request, "experiment_repository", "Experiment repository"
+        )
+        prediction_repo = _require_repo(
+            request, "prediction_repository", "Prediction repository"
+        )
+        exp_id = _parse_uuid(experimentId, "experimentId")
+        svc_id = _parse_uuid(serviceId, "serviceId") if serviceId else None
+        from_dt, to_dt = _parse_time_range(from_, to)
+        checked_limit = _parse_limit(
+            limit, default=DEFAULT_LIST_LIMIT, max_limit=MAX_LIST_LIMIT
+        )
+        if offset < 0:
+            raise MonitoringApiError(
+                400,
+                "VALIDATION_ERROR",
+                "offset must be >= 0.",
+                details={"field": "offset"},
+            )
+        experiment = await experiment_repo.get_by_id(exp_id)
+        if experiment is None:
+            raise MonitoringApiError(
+                404,
+                "EXPERIMENT_NOT_FOUND",
+                "Experiment not found.",
+                details={"experimentId": str(exp_id)},
+            )
+        predictions = await prediction_repo.list_by_experiment(
+            exp_id,
+            from_=from_dt,
+            to=to_dt,
+            service_id=svc_id,
+            limit=checked_limit,
+            offset=offset,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "experimentId": str(exp_id),
+                "serviceId": str(svc_id) if svc_id else None,
+                "from": _format_utc_z(from_dt),
+                "to": _format_utc_z(to_dt),
+                "count": len(predictions),
+                "limit": checked_limit,
+                "offset": offset,
+                "predictions": [_serialize_prediction(item) for item in predictions],
             },
         )
 

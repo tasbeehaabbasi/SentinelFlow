@@ -1,6 +1,8 @@
-"""Backend ML predictor contracts and offline-artifact inference service."""
+"""Backend predictor contracts with lazy loading of optional ML dependencies."""
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 from app.predictor.contracts import (
     CANONICAL_API_FEATURES,
@@ -10,7 +12,17 @@ from app.predictor.contracts import (
     PredictionStatus,
     classify_risk_label,
 )
-from app.predictor.service import PredictorService
+
+if TYPE_CHECKING:
+    from app.predictor.service import PredictorService
+
+
+def __getattr__(name: str) -> Any:
+    if name == "PredictorService":
+        from app.predictor.service import PredictorService
+
+        return PredictorService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "CANONICAL_API_FEATURES",

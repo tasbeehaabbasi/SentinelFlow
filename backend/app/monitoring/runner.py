@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LOCUSTFILE_PATH = Path(__file__).resolve().parents[2] / "load_testing" / "locustfile.py"
 DEFAULT_STARTUP_CONFIRM_SECONDS = 0.5
-DEFAULT_STARTUP_TIMEOUT_SECONDS = 5.0
+DEFAULT_STARTUP_TIMEOUT_SECONDS = 10.0
 DEFAULT_TERMINATE_TIMEOUT_SECONDS = 5.0
 _STARTUP_LOG_MARKERS = (
     "starting locust",
@@ -167,7 +167,7 @@ def build_locust_command(
         if float(spec.spawn_rate).is_integer()
         else str(spec.spawn_rate)
     )
-    return [
+    command = [
         exe,
         "-m",
         "locust",
@@ -186,6 +186,12 @@ def build_locust_command(
         "--exit-code-on-error",
         "0",
     ]
+    csv_dir = os.environ.get("SENTINELFLOW_LOCUST_CSV_DIR", "").strip()
+    if csv_dir:
+        prefix = Path(csv_dir).expanduser() / str(spec.experiment_id)
+        prefix.parent.mkdir(parents=True, exist_ok=True)
+        command.extend(["--csv", str(prefix), "--csv-full-history"])
+    return command
 
 
 def build_locust_env(
@@ -319,9 +325,20 @@ class ManagedLocustProcess:
                 )
             if ready_task in done and self.returncode is None:
                 if not self._epoch_event.is_set():
-                    epoch_wait = min(0.5, max(0.25, startup_timeout_seconds - confirm_window_seconds))
-                    with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
-                        await asyncio.wait_for(self._epoch_event.wait(), timeout=epoch_wait)
+                    epoch_wait = max(
+                        0.25, startup_timeout_seconds - confirm_window_seconds
+                    )
+                    try:
+                        await asyncio.wait_for(
+                            self._epoch_event.wait(),
+                            timeout=epoch_wait,
+                        )
+                    except (asyncio.TimeoutError, TimeoutError):
+                        pass
+                if not self._epoch_event.is_set():
+                    raise RunnerStartupError(
+                        "Shared experiment epoch was not emitted during startup."
+                    )
                 return
 
             # No marker yet, but process survived confirm_window_seconds; allow up to
@@ -354,6 +371,20 @@ class ManagedLocustProcess:
                 raise RunnerStartupError(
                     f"Runner exited during startup confirmation with code {self.returncode}."
                 )
+            # Give asyncio.subprocess one bounded scheduling opportunity to publish
+            # the child exit code before accepting a process as alive.
+            for _ in range(10):
+                await asyncio.sleep(0.05)
+                if wait_task.done():
+                    code = wait_task.result()
+                    await self._await_drains(timeout_seconds=0.5)
+                    raise RunnerStartupError(
+                        f"Runner exited prematurely during startup with code {code}."
+                    )
+                if self.returncode is not None:
+                    raise RunnerStartupError(
+                        f"Runner exited during startup confirmation with code {self.returncode}."
+                    )
         finally:
             for pending in (wait_task, ready_task):
                 if not pending.done():

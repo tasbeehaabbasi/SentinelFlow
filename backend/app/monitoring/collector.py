@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import (
+    Any,
     Callable,
     Dict,
     Iterable,
@@ -88,6 +89,7 @@ class CollectorStats:
     last_error: Optional[str]
     gateway_read_errors: int = 0
     evidence_incomplete: bool = False
+    cycle_observer_errors: int = 0
 
 
 class MonitoringCollector:
@@ -103,6 +105,7 @@ class MonitoringCollector:
         interval_seconds: float = 1.0,
         clock: Optional[Callable[[], datetime]] = None,
         service_id_resolver: Callable[[str], UUID] = service_id_for_key,
+        cycle_observer: Optional[Any] = None,
     ) -> None:
         if service_source is None or not callable(
             getattr(service_source, "fetch_all", None)
@@ -135,6 +138,7 @@ class MonitoringCollector:
         self._interval_seconds = float(interval_seconds)
         self._clock: Callable[[], datetime] = clock if clock is not None else _utc_now
         self._service_id_resolver = service_id_resolver
+        self._cycle_observer = cycle_observer
 
         self._experiment_id: Optional[UUID] = None
         self._task: Optional[asyncio.Task[None]] = None
@@ -147,6 +151,7 @@ class MonitoringCollector:
         self._validation_rejections: int = 0
         self._submit_errors: int = 0
         self._gateway_read_errors: int = 0
+        self._cycle_observer_errors: int = 0
         self._evidence_incomplete: bool = False
         self._incomplete_experiments: Set[UUID] = set()
         self._last_cycle_at: Optional[datetime] = None
@@ -178,6 +183,7 @@ class MonitoringCollector:
             last_error=self._last_error,
             gateway_read_errors=self._gateway_read_errors,
             evidence_incomplete=self._evidence_incomplete,
+            cycle_observer_errors=self._cycle_observer_errors,
         )
 
     def is_experiment_incomplete(self, experiment_id: UUID) -> bool:
@@ -215,6 +221,17 @@ class MonitoringCollector:
 
         self._experiment_id = experiment_id
         self._stopping = False
+        started_at = _ensure_utc(self._clock(), "clock")
+        begin_window = getattr(self._gateway_source, "begin_experiment", None)
+        if callable(begin_window):
+            begin_window(experiment_id, started_at)
+        observer_start = getattr(self._cycle_observer, "start_experiment", None)
+        if callable(observer_start):
+            try:
+                observer_start(experiment_id, started_at)
+            except Exception as exc:
+                self._cycle_observer_errors += 1
+                self._record_error("prediction_experiment_start_failed", exc)
         self._stop_event = asyncio.Event()
         self._task = asyncio.create_task(
             self._run_loop(), name="monitoring-collector"
@@ -223,6 +240,7 @@ class MonitoringCollector:
     async def stop(self) -> None:
         """Cancel and await the collection task cleanly without touching the sink."""
         task = self._task
+        experiment_id = self._experiment_id
         self._stopping = True
         if self._stop_event is not None:
             self._stop_event.set()
@@ -236,6 +254,20 @@ class MonitoringCollector:
                 pass
             self._task = None
 
+        if experiment_id is not None:
+            end_window = getattr(self._gateway_source, "end_experiment", None)
+            if callable(end_window):
+                try:
+                    end_window(experiment_id)
+                except Exception as exc:
+                    self._record_error("gateway_experiment_stop_failed", exc)
+            observer_stop = getattr(self._cycle_observer, "stop_experiment", None)
+            if callable(observer_stop):
+                try:
+                    observer_stop(experiment_id)
+                except Exception as exc:
+                    self._cycle_observer_errors += 1
+                    self._record_error("prediction_experiment_stop_failed", exc)
         self._stop_event = None
         self._experiment_id = None
 
@@ -328,6 +360,20 @@ class MonitoringCollector:
         else:
             self._rows_submitted += len(rows)
 
+        if active_experiment_id is not None and self._cycle_observer is not None:
+            submit_cycle = getattr(self._cycle_observer, "submit_cycle", None)
+            if callable(submit_cycle):
+                try:
+                    submit_cycle(
+                        experiment_id=active_experiment_id,
+                        cycle_at=now_utc,
+                        targets=tuple(enabled_targets),
+                        records=tuple(rows),
+                    )
+                except Exception as exc:
+                    self._cycle_observer_errors += 1
+                    self._record_error("prediction_cycle_dispatch_failed", exc)
+
         self._cycles_completed += 1
         self._last_cycle_at = now_utc
         return rows
@@ -415,7 +461,13 @@ class MonitoringCollector:
         now_utc: datetime,
     ) -> Optional[MetricSampleRecord]:
         try:
-            reading = self._gateway_source.read(key, now_utc)
+            read_for_experiment = getattr(
+                self._gateway_source, "read_for_experiment", None
+            )
+            if experiment_id is not None and callable(read_for_experiment):
+                reading = read_for_experiment(key, now_utc, experiment_id)
+            else:
+                reading = self._gateway_source.read(key, now_utc)
         except Exception as exc:
             self._gateway_read_errors += 1
             self._record_error("gateway_read_failed", exc)
@@ -457,7 +509,14 @@ class MonitoringCollector:
             self._mark_incomplete(experiment_id, reason=self._last_error)
             return None
 
-        return validation.record
+        record = validation.record
+        metadata = dict(record.metadata)
+        metadata["experiment_window_complete"] = bool(
+            getattr(reading, "experiment_window_complete", True)
+        )
+        if isinstance(raw_reason, str) and raw_reason.strip():
+            metadata["gateway_read_reason"] = raw_reason.strip()[:120]
+        return record.model_copy(update={"metadata": metadata})
 
     async def _run_loop(self) -> None:
         next_deadline = time.monotonic()

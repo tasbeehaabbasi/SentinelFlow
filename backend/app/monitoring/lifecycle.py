@@ -87,6 +87,7 @@ class ExperimentLifecycle:
         gateway_base_url: str = "http://127.0.0.1:8000",
         locustfile_path: Optional[Path] = None,
         clock: Callable[[], float] = time.monotonic,
+        controller_integration: Optional[Any] = None,
     ) -> None:
         if runner is None or not callable(getattr(runner, "start", None)):
             raise ValueError("runner must provide a callable start method")
@@ -98,6 +99,7 @@ class ExperimentLifecycle:
         self._gateway_base_url = gateway_base_url.rstrip("/")
         self._locustfile_path = locustfile_path or DEFAULT_LOCUSTFILE_PATH
         self._clock = clock
+        self._controller_integration = controller_integration
         self._lock = asyncio.Lock()
         self._active_experiment_id: Optional[UUID] = None
         self._active_process: Optional[ManagedRunnerProcess] = None
@@ -124,6 +126,14 @@ class ExperimentLifecycle:
         """Start collector and confirm Locust startup before marking experiment running."""
         async with self._lock:
             current = await self._require_experiment(experiment_id)
+            if self._controller_integration is not None:
+                try:
+                    self._controller_integration.register_experiment_explicit(
+                        experiment_id,
+                        current.policy_mode,
+                    )
+                except Exception:
+                    pass
             collector_active_id = getattr(self._collector, "active_experiment_id", None)
             if (
                 current.status == "running"
@@ -537,6 +547,11 @@ class ExperimentLifecycle:
             )
 
     def _clear_active_state(self, experiment_id: UUID) -> None:
+        if self._controller_integration is not None:
+            try:
+                self._controller_integration.close_experiment(experiment_id)
+            except Exception:
+                pass
         if self._active_experiment_id == experiment_id:
             self._active_experiment_id = None
             self._active_process = None
