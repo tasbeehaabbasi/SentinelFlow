@@ -100,6 +100,7 @@ class SentinelFlowUser(HttpUser):
             "name": op.name,
             "headers": {"X-Request-ID": req_id},
             "catch_response": True,
+            "timeout": 3.0,
         }
         if op.json_body is not None:
             request_kwargs["json"] = op.json_body
