@@ -4,6 +4,8 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import os
+from pathlib import Path
+import logging
 from typing import Any, AsyncIterator, Optional
 
 import httpx
@@ -59,6 +61,13 @@ from .monitoring.sources import (
     GatewayMetricsSource,
     ServiceMetricsSource,
 )
+from .predictor.coordinator import (
+    EXPECTED_PREDICTOR_MODEL_VERSION,
+    PredictionCoordinator,
+)
+from .predictor.repositories import PredictionRepository
+
+logger = logging.getLogger(__name__)
 
 
 def _init_traffic_manager(
@@ -119,6 +128,10 @@ def create_app(
     service_repository: Optional[Any] = None,
     experiment_repository: Optional[Any] = None,
     metric_repository: Optional[Any] = None,
+    prediction_repository: Optional[Any] = None,
+    predictor_service: Optional[Any] = None,
+    control_event_repository: Optional[Any] = None,
+    policy_state_repository: Optional[Any] = None,
     locust_runner: Optional[Any] = None,
     degradation_control_client: Optional[Any] = None,
 ) -> FastAPI:
@@ -146,6 +159,7 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db_pool: Optional[DatabasePool] = None
         repo: Optional[Any] = metric_repository
+        prediction_repo: Optional[Any] = prediction_repository
         svc_repo: Optional[Any] = service_repository
         exp_repo: Optional[Any] = experiment_repository
         sink: MetricPersistenceSink
@@ -173,6 +187,8 @@ def create_app(
                     svc_repo = ServiceRepository(db_pool.pool)
                 if exp_repo is None:
                     exp_repo = ExperimentRepository(db_pool.pool)
+                if prediction_repo is None:
+                    prediction_repo = PredictionRepository(db_pool.pool)
                 sink = BufferedMetricPersistenceSink(repo)
             else:
                 sink = UnavailablePersistenceSink(reason=persistence_reason)
@@ -188,6 +204,125 @@ def create_app(
             transport=metrics_http_transport,
         )
         manager = _init_traffic_manager(cfg, reg, traffic_manager)
+        predictor = predictor_service
+        dependency_error: Optional[str] = None
+        if predictor is None:
+            project_root = Path(__file__).resolve().parents[2]
+            configured_artifact_dir = os.environ.get(
+                "PREDICTOR_ARTIFACT_DIR", ""
+            ).strip()
+            artifact_dir = (
+                Path(configured_artifact_dir).expanduser()
+                if configured_artifact_dir
+                else project_root / "ml" / "artifacts" / "core-calibrated-20261222"
+            )
+            if not artifact_dir.is_absolute():
+                artifact_dir = project_root / artifact_dir
+            try:
+                from app.predictor.service import PredictorService
+
+                predictor = PredictorService(artifact_dir=artifact_dir)
+            except ImportError as exc:
+                dependency_error = f"Optional ML dependency unavailable: {type(exc).__name__}"
+                logger.warning("Predictor disabled: %s", dependency_error)
+            except Exception as exc:
+                dependency_error = f"Predictor initialization failed: {type(exc).__name__}"
+                logger.warning("Predictor disabled: %s", dependency_error)
+
+        def mark_prediction_evidence_incomplete(
+            experiment_id: Any, reason: str
+        ) -> None:
+            mark_incomplete = getattr(sink, "mark_evidence_incomplete", None)
+            if callable(mark_incomplete):
+                mark_incomplete(experiment_id=experiment_id, reason=reason)
+
+        prediction_coordinator = PredictionCoordinator(
+            predictor=predictor,
+            repository=prediction_repo,
+            expected_model_version=EXPECTED_PREDICTOR_MODEL_VERSION,
+            dependency_error=dependency_error,
+            evidence_incomplete_callback=mark_prediction_evidence_incomplete,
+        )
+        prediction_coordinator.start()
+
+        # Phase 3+4: Adaptive Controller with Gateway policy enforcement
+        from app.controller.controller import AdaptiveController
+        from app.controller.integration import ControllerIntegration, GatewayPolicyEnforcer
+        from app.controller.repositories import (
+            ControlEventRepository,
+            PolicyStateRepository,
+        )
+
+        control_event_repo: Optional[Any] = control_event_repository
+        policy_state_repo: Optional[Any] = policy_state_repository
+        if db_pool is not None:
+            if control_event_repo is None:
+                control_event_repo = ControlEventRepository(db_pool.pool)
+            if policy_state_repo is None:
+                policy_state_repo = PolicyStateRepository(db_pool.pool)
+
+        adaptive_controller = AdaptiveController(
+            repository=control_event_repo,
+            expected_model_version=EXPECTED_PREDICTOR_MODEL_VERSION,
+        )
+
+        # Build the enforcement path only when both the traffic manager and registry
+        # are available (required for apply_policy_proposal).
+        # Enforcement requires EXPLICIT opt-in via SENTINELFLOW_ADAPTIVE_ENFORCEMENT_ENABLED=true.
+        # Default is disabled. Missing or any value other than the exact string "true" means disabled.
+        from app.controller.authorization import AutomaticEnforcementGate
+
+        enforcement_gate = AutomaticEnforcementGate.from_env()
+        _enforcement_enabled = enforcement_gate.enabled
+        if _enforcement_enabled:
+            logger.info(
+                "Adaptive policy enforcement ENABLED "
+                "(SENTINELFLOW_ADAPTIVE_ENFORCEMENT_ENABLED=true). "
+                "Controller REDUCE/RECOVER decisions will be forwarded to the Gateway."
+            )
+        else:
+            logger.info(
+                "Adaptive policy enforcement DISABLED (proposal-only mode). "
+                "Set SENTINELFLOW_ADAPTIVE_ENFORCEMENT_ENABLED=true to enable."
+            )
+
+        controller_enforcer: Optional[Any] = None
+        if manager is not None:
+            controller_enforcer = GatewayPolicyEnforcer(
+                registry=reg,
+                traffic_manager=manager,
+                version_tracker=policy_tracker,
+                authorization_gate=enforcement_gate,
+            )
+
+        def _resolve_service_key(service_id_uuid: Any) -> Optional[str]:
+            """Map a service UUID back to its canonical key via the registry."""
+            from app.monitoring.models import CANONICAL_SERVICE_KEYS, service_id_for_key
+            for key in CANONICAL_SERVICE_KEYS:
+                try:
+                    if service_id_for_key(key) == service_id_uuid:
+                        return key
+                except Exception:
+                    pass
+            return None
+
+        controller_integration = ControllerIntegration(
+            adaptive_controller,
+            _resolve_service_key,
+            enforcer=controller_enforcer,
+            enforcement_enabled=_enforcement_enabled,
+            authorization_gate=enforcement_gate,
+            control_event_repository=control_event_repo,
+            policy_state_repository=policy_state_repo,
+            registry=reg,
+        )
+
+        # Wire the prediction callback: after a prediction is successfully persisted,
+        # the coordinator calls on_prediction_available() on the integration, which
+        # schedules controller evaluation and (when authorized) Gateway enforcement.
+        prediction_coordinator.set_prediction_callback(
+            controller_integration.on_prediction_available
+        )
         service_source = ServiceMetricsSource(
             metrics_client,
             timeout_seconds=DEFAULT_METRICS_TIMEOUT_SECONDS,
@@ -201,6 +336,7 @@ def create_app(
             gateway_source=gateway_source,
             sink=sink,
             targets_provider=reg.list,
+            cycle_observer=prediction_coordinator,
         )
         runner = locust_runner if locust_runner is not None else SubprocessLocustRunner()
         control_client = degradation_control_client
@@ -222,6 +358,7 @@ def create_app(
                 runner=runner,
                 degradation_orchestrator=degradation_orchestrator,
                 gateway_base_url=gateway_base_url,
+                controller_integration=controller_integration,
             )
             if exp_repo is not None
             else None
@@ -255,6 +392,8 @@ def create_app(
         app.state.metric_repository = repo
         app.state.service_repository = svc_repo
         app.state.experiment_repository = exp_repo
+        app.state.prediction_repository = prediction_repo
+        app.state.prediction_coordinator = prediction_coordinator
         app.state.persistence_sink = sink
         app.state.rolling_window = rolling_window
         app.state.metrics_http_client = metrics_client
@@ -265,6 +404,10 @@ def create_app(
         app.state.degradation_orchestrator = degradation_orchestrator
         app.state.experiment_lifecycle = experiment_lifecycle
         app.state.last_lease_reconciliation = reconciliation_report
+        app.state.adaptive_controller = adaptive_controller
+        app.state.control_event_repository = control_event_repo
+        app.state.policy_state_repository = policy_state_repo
+        app.state.controller_integration = controller_integration
         try:
             yield
         finally:
@@ -274,6 +417,8 @@ def create_app(
             cleanup_steps.extend(
                 [
                     collector.stop,
+                    prediction_coordinator.stop,
+                    controller_integration.shutdown,
                     sink.stop,
                     metrics_client.aclose,
                 ]
@@ -392,6 +537,9 @@ def create_app(
             "healthy" if (collector is not None and rw is not None) else "unavailable"
         )
         sink = getattr(request.app.state, "persistence_sink", None)
+        prediction_coordinator = getattr(
+            request.app.state, "prediction_coordinator", None
+        )
         if sink is None or isinstance(sink, UnavailablePersistenceSink):
             persistence_status = "unavailable"
         else:
@@ -409,9 +557,35 @@ def create_app(
                 "trafficManager": "healthy" if traffic_ready else "unavailable",
                 "monitoring": monitoring_status,
                 "persistence": persistence_status,
+                "predictor": (
+                    "healthy"
+                    if prediction_coordinator is not None
+                    and prediction_coordinator.ready
+                    else "unavailable"
+                ),
             },
+            "predictionEvidence": (
+                prediction_coordinator.stats()
+                if prediction_coordinator is not None
+                else None
+            ),
             "serviceCount": len(reg.list()),
             "dataPlaneRouteMounted": cfg.data_plane_enabled,
+            "adaptiveController": (
+                getattr(request.app.state, "adaptive_controller", None).stats()
+                if getattr(request.app.state, "adaptive_controller", None) is not None
+                else None
+            ),
+            "controllerIntegration": (
+                getattr(request.app.state, "controller_integration", None).stats()
+                if getattr(request.app.state, "controller_integration", None) is not None
+                else None
+            ),
+            "adaptivePolicyEnforcement": (
+                getattr(request.app.state, "controller_integration", None).stats()["authorization"]
+                if getattr(request.app.state, "controller_integration", None) is not None
+                else {"enabled": False, "mode": "proposal-only"}
+            ),
         }
         return JSONResponse(status_code=200, content=payload)
 
