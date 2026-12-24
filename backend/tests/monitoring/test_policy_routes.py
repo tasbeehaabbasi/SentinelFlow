@@ -24,6 +24,7 @@ def _app() -> object:
 
 def test_policies_active_reports_gateway_acknowledged_baselines(monkeypatch) -> None:
     monkeypatch.delenv("SENTINELFLOW_ADAPTIVE_ENFORCEMENT_ENABLED", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     app = _app()
     with TestClient(app) as client:
         response = client.get("/api/v1/policies/active")
