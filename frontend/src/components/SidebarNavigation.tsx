@@ -6,6 +6,7 @@ import {
   GitCompare,
   Layers,
   Server,
+  SlidersHorizontal,
 } from "lucide-react";
 import type { NavItem, NavItemId } from "../types/navigation";
 
@@ -14,6 +15,7 @@ const NAV_ICONS: Record<NavItemId, typeof Layers> = {
   services: Server,
   experiments: FlaskConical,
   predictions: Cpu,
+  controller: SlidersHorizontal,
   results: BarChart3,
   comparisons: GitCompare,
   "system-status": Activity,

@@ -3,6 +3,7 @@ export type NavItemId =
   | "services"
   | "experiments"
   | "predictions"
+  | "controller"
   | "results"
   | "comparisons"
   | "system-status";
@@ -18,8 +19,9 @@ export interface NavItem {
 export const SENTINELFLOW_NAV_ITEMS: readonly NavItem[] = [
   { id: "overview", label: "Overview", href: "/", active: true, available: true },
   { id: "services", label: "Services", href: "/services", available: true },
-  { id: "experiments", label: "Experiments", href: "#experiments", available: false },
-  { id: "predictions", label: "Predictions & Events", href: "#predictions", available: false },
+  { id: "experiments", label: "Experiments", href: "/experiments", available: true },
+  { id: "predictions", label: "Predictions & Events", href: "/predictions", available: true },
+  { id: "controller", label: "Controller Decisions", href: "/controller", available: true },
   { id: "results", label: "Experiment Results", href: "#results", available: false },
   { id: "comparisons", label: "Comparisons", href: "#comparisons", available: false },
   { id: "system-status", label: "System Status", href: "#system-status", available: false },

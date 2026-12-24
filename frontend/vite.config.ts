@@ -12,6 +12,32 @@ const REPO_CONSTELLATION_FRAMES_DIR = path.resolve(
   __dirname,
   "../SFPG2CONTELLATION-jpg-frames",
 );
+const SCENARIO_FRAME_DIRS: Record<string, string> = {
+  normal: path.resolve(
+    __dirname,
+    "../Animate_particle_flow_for_networ_34dea605-jpg-frames",
+  ),
+  ramp_up: path.resolve(
+    __dirname,
+    "../Glowing_light_particles_convergi_7e65fb22-jpg-frames",
+  ),
+  burst: path.resolve(
+    __dirname,
+    "../Animate_radial_particle_burst_28df0dc8-jpg-frames",
+  ),
+  sustained_load: path.resolve(
+    __dirname,
+    "../Animate_image_into_particle_sequ_9ecb1277-jpg-frames",
+  ),
+  degraded_service: path.resolve(
+    __dirname,
+    "../Neon_particles_flowing_in_streams_22798fc9-jpg-frames",
+  ),
+  recovery: path.resolve(
+    __dirname,
+    "../29bc7add-83bd-48e5-b0ed-c9f1ee8521f0-jpg-frames",
+  ),
+};
 
 function createFramesMiddleware(framesDir: string) {
   return (
@@ -81,6 +107,14 @@ export default defineConfig({
       "/constellation-frames",
       REPO_CONSTELLATION_FRAMES_DIR,
       "constellation-frames",
+    ),
+    ...Object.entries(SCENARIO_FRAME_DIRS).map(([key, dir]) =>
+      createFrameSequencePlugin(
+        `sentinelflow-scenario-frames-${key}`,
+        `/scenario-frames/${key}`,
+        dir,
+        `scenario-frames/${key}`,
+      ),
     ),
   ],
   server: {

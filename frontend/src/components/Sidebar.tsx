@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
-import { SENTINELFLOW_NAV_ITEMS } from "../types/navigation";
+import { SENTINELFLOW_NAV_ITEMS, type NavItemId } from "../types/navigation";
 import { SidebarNavigation } from "./SidebarNavigation";
 
 const SIDEBAR_SESSION_KEY = "sentinelflow.sidebar.expanded";
@@ -57,7 +57,7 @@ function BrandWordmark({
 interface SidebarProps {
   expanded: boolean;
   onToggleExpanded: () => void;
-  activeId?: "overview" | "services";
+  activeId?: NavItemId;
   onNavigateTo?: (href: string) => void;
 }
 
