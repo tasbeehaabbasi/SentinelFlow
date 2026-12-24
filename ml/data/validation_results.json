@@ -1,0 +1,421 @@
+{
+  "cleaning_version": "m6_clean_v1",
+  "tests": {
+    "V3_core_null_counts_unchanged": {
+      "passed": true,
+      "detail": {
+        "raw": {
+          "cpu": 99210,
+          "latencyMs": 11805,
+          "rps": 0,
+          "errorRate": 11805,
+          "queueDepth": 99210,
+          "sampleCount": 0
+        },
+        "typed": {
+          "cpu": 99210,
+          "latencyMs": 11805,
+          "rps": 0,
+          "errorRate": 11805,
+          "queueDepth": 99210,
+          "sampleCount": 0
+        }
+      }
+    },
+    "T2_core_timestamps": {
+      "passed": true,
+      "detail": {
+        "observed_eq_cycle": true,
+        "window_10s": true
+      }
+    },
+    "V13_core_quarantine_empty": {
+      "passed": true,
+      "detail": {
+        "hard": 0,
+        "consistency": 0
+      }
+    },
+    "V6_core_no_duplicate_keys": {
+      "passed": true,
+      "detail": {
+        "dup_keys": 0,
+        "identical_rows": 0
+      }
+    },
+    "V8_core_no_nonincreasing_in_source_order": {
+      "passed": true,
+      "detail": {
+        "nonincreasing_steps": 0
+      }
+    },
+    "T7_core_streams": {
+      "passed": true,
+      "detail": {
+        "streams": 3080,
+        "contiguous": true,
+        "equal_length_within_run": true
+      }
+    },
+    "V9_core_flag_counts": {
+      "passed": true,
+      "detail": {
+        "no_request_rows": 11805,
+        "svc": 5883,
+        "gw": 5922,
+        "after_gap": 40,
+        "warmup": 31880,
+        "warmup_null_latency": 11191,
+        "gap_runs": [
+          "C-02-05-2-04",
+          "C-03-02-2-05",
+          "C-05-01-1-05"
+        ],
+        "max_step_s": 3.449861
+      }
+    },
+    "T11_core_integrity": {
+      "passed": true,
+      "detail": {
+        "run_count": true,
+        "5x2_per_run": true,
+        "one_experiment_per_run": true,
+        "manifest_runs_match": true,
+        "audit_covers_runs_and_extras_are_excluded_only": true,
+        "manifest_sample_count_eq_rows": true,
+        "audit_sample_count_eq_rows": true,
+        "manifest_metadata_matches_rows": true,
+        "all_completed": true,
+        "evidence_complete": true,
+        "no_stale_dropped_rejected_truncated": true,
+        "excluded_absent": true,
+        "campaign_single_value": true
+      }
+    },
+    "V11_core_exclusion_guard": {
+      "passed": true,
+      "detail": {
+        "excluded_runs": [
+          "C-01-02-2-01",
+          "C-03-02-2-02"
+        ]
+      }
+    },
+    "V2_core_run_count": {
+      "passed": true,
+      "detail": {
+        "runs": 308,
+        "rows": 198420
+      }
+    },
+    "V12_core_csv_jsonl_api_agree": {
+      "passed": true,
+      "detail": {
+        "mismatches": 0,
+        "api_rows": 198420,
+        "jsonl_rows": 198420,
+        "csv_rows": 198420
+      }
+    },
+    "V7_core_pairing_complete": {
+      "passed": true,
+      "detail": {
+        "unpaired": 0,
+        "paired_rows": 99210
+      }
+    },
+    "V4_core_paired_reversible": {
+      "passed": true,
+      "detail": {
+        "rows": 198420
+      }
+    },
+    "V5_core_numeric_invariance": {
+      "passed": true,
+      "detail": {
+        "cpu": true,
+        "latency_ms": true,
+        "rps": true,
+        "error_rate": true
+      }
+    },
+    "V3_qualification_null_counts_unchanged": {
+      "passed": true,
+      "detail": {
+        "raw": {
+          "cpu": 9660,
+          "latencyMs": 1075,
+          "rps": 0,
+          "errorRate": 1075,
+          "queueDepth": 9660,
+          "sampleCount": 0
+        },
+        "typed": {
+          "cpu": 9660,
+          "latencyMs": 1075,
+          "rps": 0,
+          "errorRate": 1075,
+          "queueDepth": 9660,
+          "sampleCount": 0
+        }
+      }
+    },
+    "T2_qualification_timestamps": {
+      "passed": true,
+      "detail": {
+        "observed_eq_cycle": true,
+        "window_10s": true
+      }
+    },
+    "V13_qualification_quarantine_empty": {
+      "passed": true,
+      "detail": {
+        "hard": 0,
+        "consistency": 0
+      }
+    },
+    "V6_qualification_no_duplicate_keys": {
+      "passed": true,
+      "detail": {
+        "dup_keys": 0,
+        "identical_rows": 0
+      }
+    },
+    "V8_qualification_no_nonincreasing_in_source_order": {
+      "passed": true,
+      "detail": {
+        "nonincreasing_steps": 0
+      }
+    },
+    "T7_qualification_streams": {
+      "passed": true,
+      "detail": {
+        "streams": 300,
+        "contiguous": true,
+        "equal_length_within_run": true
+      }
+    },
+    "V9_qualification_flag_counts": {
+      "passed": true,
+      "detail": {
+        "no_request_rows": 1075,
+        "svc": 535,
+        "gw": 540,
+        "after_gap": 0,
+        "warmup": 3120,
+        "warmup_null_latency": 1061,
+        "gap_runs": [],
+        "max_step_s": 1.342046
+      }
+    },
+    "T11_qualification_integrity": {
+      "passed": true,
+      "detail": {
+        "run_count": true,
+        "5x2_per_run": true,
+        "one_experiment_per_run": true,
+        "manifest_runs_match": true,
+        "audit_covers_runs_and_extras_are_excluded_only": true,
+        "manifest_sample_count_eq_rows": true,
+        "audit_sample_count_eq_rows": true,
+        "manifest_metadata_matches_rows": true,
+        "all_completed": true,
+        "evidence_complete": true,
+        "no_stale_dropped_rejected_truncated": true,
+        "excluded_absent": true,
+        "campaign_single_value": true
+      }
+    },
+    "V11_qualification_exclusion_guard": {
+      "passed": true,
+      "detail": {
+        "excluded_runs": [
+          "C-01-02-2-01",
+          "C-03-02-2-02"
+        ]
+      }
+    },
+    "V2_qualification_run_count": {
+      "passed": true,
+      "detail": {
+        "runs": 30,
+        "rows": 19320
+      }
+    },
+    "V12_qualification_csv_jsonl_api_agree": {
+      "passed": true,
+      "detail": {
+        "mismatches": 0,
+        "api_rows": 19320,
+        "jsonl_rows": 19320,
+        "csv_rows": 19320
+      }
+    },
+    "V7_qualification_pairing_complete": {
+      "passed": true,
+      "detail": {
+        "unpaired": 0,
+        "paired_rows": 9660
+      }
+    },
+    "V4_qualification_paired_reversible": {
+      "passed": true,
+      "detail": {
+        "rows": 19320
+      }
+    },
+    "V5_qualification_numeric_invariance": {
+      "passed": true,
+      "detail": {
+        "cpu": true,
+        "latency_ms": true,
+        "rps": true,
+        "error_rate": true
+      }
+    },
+    "V10_campaigns_disjoint": {
+      "passed": true,
+      "detail": {
+        "overlap": 0
+      }
+    },
+    "V14_validator_self_test": {
+      "passed": true,
+      "detail": {
+        "clean_rows_flagged": 0,
+        "synthetic_caught": 5,
+        "synthetic_injected": 6
+      }
+    },
+    "V1_raw_sha256_before_after": {
+      "passed": true,
+      "detail": {
+        "before": {
+          "files": 351,
+          "mismatches": [],
+          "ok": true
+        },
+        "after": {
+          "files": 351,
+          "mismatches": [],
+          "ok": true
+        }
+      }
+    }
+  },
+  "campaigns": {
+    "core": {
+      "rows_raw": 198420,
+      "null_counts": {
+        "cpu": 99210,
+        "latencyMs": 11805,
+        "rps": 0,
+        "errorRate": 11805,
+        "queueDepth": 99210,
+        "sampleCount": 0
+      },
+      "observed_equals_cycle": true,
+      "window_is_10s": true,
+      "quarantined_rows": 0,
+      "flags": {
+        "no_request_rows": 11805,
+        "svc": 5883,
+        "gw": 5922,
+        "after_gap": 40,
+        "warmup": 31880,
+        "warmup_null_latency": 11191,
+        "gap_runs": [
+          "C-02-05-2-04",
+          "C-03-02-2-05",
+          "C-05-01-1-05"
+        ],
+        "max_step_s": 3.449861
+      },
+      "integrity": {
+        "run_count": true,
+        "5x2_per_run": true,
+        "one_experiment_per_run": true,
+        "manifest_runs_match": true,
+        "audit_covers_runs_and_extras_are_excluded_only": true,
+        "manifest_sample_count_eq_rows": true,
+        "audit_sample_count_eq_rows": true,
+        "manifest_metadata_matches_rows": true,
+        "all_completed": true,
+        "evidence_complete": true,
+        "no_stale_dropped_rejected_truncated": true,
+        "excluded_absent": true,
+        "campaign_single_value": true
+      },
+      "api_rows": 198420,
+      "jsonl_rows": 198420,
+      "paired_observed_identical": true,
+      "extreme_latency_runs": [
+        "C-04-05-2-04"
+      ],
+      "outputs": {
+        "long": 198420,
+        "paired": 99210,
+        "run_table": 308
+      }
+    },
+    "qualification": {
+      "rows_raw": 19320,
+      "null_counts": {
+        "cpu": 9660,
+        "latencyMs": 1075,
+        "rps": 0,
+        "errorRate": 1075,
+        "queueDepth": 9660,
+        "sampleCount": 0
+      },
+      "observed_equals_cycle": true,
+      "window_is_10s": true,
+      "quarantined_rows": 0,
+      "flags": {
+        "no_request_rows": 1075,
+        "svc": 535,
+        "gw": 540,
+        "after_gap": 0,
+        "warmup": 3120,
+        "warmup_null_latency": 1061,
+        "gap_runs": [],
+        "max_step_s": 1.342046
+      },
+      "integrity": {
+        "run_count": true,
+        "5x2_per_run": true,
+        "one_experiment_per_run": true,
+        "manifest_runs_match": true,
+        "audit_covers_runs_and_extras_are_excluded_only": true,
+        "manifest_sample_count_eq_rows": true,
+        "audit_sample_count_eq_rows": true,
+        "manifest_metadata_matches_rows": true,
+        "all_completed": true,
+        "evidence_complete": true,
+        "no_stale_dropped_rejected_truncated": true,
+        "excluded_absent": true,
+        "campaign_single_value": true
+      },
+      "api_rows": 19320,
+      "jsonl_rows": 19320,
+      "paired_observed_identical": true,
+      "extreme_latency_runs": [],
+      "outputs": {
+        "long": 19320,
+        "paired": 9660,
+        "run_table": 30
+      }
+    }
+  },
+  "raw_hash_before": {
+    "files": 351,
+    "mismatches": [],
+    "ok": true
+  },
+  "raw_hash_after": {
+    "files": 351,
+    "mismatches": [],
+    "ok": true
+  },
+  "all_passed": true
+}

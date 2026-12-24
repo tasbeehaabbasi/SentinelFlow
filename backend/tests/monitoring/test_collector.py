@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from app.monitoring.collector import CollectorStats, MonitoringCollector
+from app.monitoring.persistence import BufferedMetricPersistenceSink
 from app.monitoring.models import (
     CANONICAL_SERVICE_KEYS,
     MetricPersistenceSink,
@@ -166,13 +167,23 @@ class FakeRollingWindow:
         self.calls: List[tuple[str, Optional[datetime]]] = []
 
     def snapshot(
-        self, service_key: str, now: Optional[datetime] = None
+        self,
+        service_key: str,
+        now: Optional[datetime] = None,
+        *,
+        experiment_id=None,
     ) -> Optional[GatewayWindowSnapshot]:
         self.calls.append((service_key, now))
         effective_now = now or _utc(0.0)
         if self._snapshot_factory is not None:
             return self._snapshot_factory(service_key, effective_now)
         return _make_gateway_snapshot(effective_now)
+
+    def begin_experiment(self, _experiment_id, _started_at):
+        return None
+
+    def end_experiment(self, _experiment_id):
+        return None
 
 
 class FakeSink:
@@ -242,6 +253,7 @@ def _make_collector(
     targets_provider: Optional[Callable[[], Iterable[ServiceTarget]]] = None,
     interval_seconds: float = 1.0,
     clock: Optional[Callable[[], datetime]] = None,
+    cycle_observer: Optional[Any] = None,
 ) -> MonitoringCollector:
     return MonitoringCollector(
         service_source=service_source or FakeServiceSource(),
@@ -251,11 +263,46 @@ def _make_collector(
         targets_provider=targets_provider or _make_targets,
         interval_seconds=interval_seconds,
         clock=clock or (lambda: _utc(1.0)),
+        cycle_observer=cycle_observer,
     )
 
 
 def test_fake_sink_satisfies_protocol():
     assert isinstance(FakeSink(), MetricPersistenceSink)
+
+
+def test_collector_dispatches_shared_experiment_cycle_to_observer():
+    experiment_id = uuid4()
+    observed = asyncio.Event()
+    dispatched: list[dict[str, Any]] = []
+
+    class Observer:
+        def start_experiment(self, exp_id, started_at):
+            dispatched.append({"start": exp_id, "started_at": started_at})
+
+        def submit_cycle(self, **kwargs):
+            dispatched.append(kwargs)
+            observed.set()
+
+        def stop_experiment(self, exp_id):
+            dispatched.append({"stop": exp_id})
+
+    async def scenario() -> None:
+        collector = _make_collector(
+            cycle_observer=Observer(),
+            clock=lambda: _utc(20),
+        )
+        await collector.start(experiment_id)
+        await asyncio.wait_for(observed.wait(), timeout=1.0)
+        await collector.stop()
+        cycle = dispatched[1]
+        assert cycle["experiment_id"] == experiment_id
+        assert cycle["cycle_at"] == _utc(20)
+        assert len(cycle["records"]) == 10
+        assert all(record.experiment_id == experiment_id for record in cycle["records"])
+        assert dispatched[-1] == {"stop": experiment_id}
+
+    asyncio.run(scenario())
 
 
 def test_constructor_rejects_invalid_arguments():
@@ -361,16 +408,25 @@ async def test_single_cycle_five_services_produces_ten_rows_in_one_submit():
     for row in service_rows:
         assert row.queue_depth is None
         assert row.cpu == 25.0
-        assert row.observed_at == service_obs
+        assert row.observed_at == cycle_now
+        assert row.observed_at.tzinfo == timezone.utc
+        assert row.metadata["service_observed_at"] == service_obs.isoformat()
 
     for row in gateway_rows:
         assert row.cpu is None
         assert row.service_id is not None
         assert row.observed_at == cycle_now
+        assert row.observed_at.tzinfo == timezone.utc
         if row.service_id == service_id_for_key("identity"):
             assert row.queue_depth == 3
         else:
             assert row.queue_depth == 0
+
+    # Canonical Option A pair key matches 1:1 across service and gateway rows.
+    service_by_pair = {(r.experiment_id, r.service_id, r.observed_at): r for r in service_rows}
+    gateway_by_pair = {(r.experiment_id, r.service_id, r.observed_at): r for r in gateway_rows}
+    assert set(service_by_pair) == set(gateway_by_pair)
+    assert len(service_by_pair) == 5
 
     stats = collector.stats()
     assert isinstance(stats, CollectorStats)
@@ -479,7 +535,10 @@ async def test_fetch_failure_builds_unavailable_row_without_affecting_gateway_or
 
     assert query_gw.source == "gateway"
     assert query_gw.is_stale is False
-    assert query_gw.metadata == {"cycle_at": cycle_now.isoformat()}
+    assert query_gw.metadata == {
+        "cycle_at": cycle_now.isoformat(),
+        "experiment_window_complete": True,
+    }
 
     other_svc = next(
         r
@@ -878,3 +937,306 @@ async def test_overrunning_cycle_never_overlaps():
 
     assert max_in_flight == 1
     assert collector.stats().cycles_completed >= 3
+
+
+@pytest.mark.asyncio
+async def test_stale_service_payload_aligns_observed_at_and_preserves_service_timestamp():
+    exp_id = uuid4()
+    cycle_now = _utc(20.0)
+    stale_service_obs = _utc(16.0)  # 4.0s old -> > 3.0s stale threshold
+
+    sink = FakeSink()
+    collector = _make_collector(
+        service_source=FakeServiceSource(observed_at=stale_service_obs),
+        sink=sink,
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    for svc_row in (r for r in rows if r.source == "service"):
+        assert svc_row.is_stale is True
+        assert svc_row.observed_at == cycle_now
+        assert svc_row.metadata["service_observed_at"] == stale_service_obs.isoformat()
+        assert svc_row.metadata["cycle_at"] == cycle_now.isoformat()
+
+    service_keys = {(r.experiment_id, r.service_id, r.observed_at) for r in rows if r.source == "service"}
+    gateway_keys = {(r.experiment_id, r.service_id, r.observed_at) for r in rows if r.source == "gateway"}
+    assert service_keys == gateway_keys
+    assert len(service_keys) == 5
+
+
+@pytest.mark.asyncio
+async def test_future_beyond_tolerance_service_payload_builds_paired_unavailable_row():
+    exp_id = uuid4()
+    cycle_now = _utc(20.0)
+    too_far_future = _utc(22.0)  # +2.0s > 1.0s future tolerance
+
+    sink = FakeSink()
+    collector = _make_collector(
+        service_source=FakeServiceSource(observed_at=too_far_future),
+        sink=sink,
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    svc_rows = [r for r in rows if r.source == "service"]
+    assert all(r.is_stale is True and r.observed_at == cycle_now for r in svc_rows)
+    assert all(r.metadata["unavailable_reason"] == "invalid_payload" for r in svc_rows)
+    assert all("service_observed_at" not in r.metadata for r in svc_rows)
+    assert collector.stats().validation_rejections == 5
+
+
+class _RecordingWriter:
+    def __init__(self) -> None:
+        self.written: List[MetricSampleRecord] = []
+
+    async def insert_batch(self, records: Sequence[MetricSampleRecord]) -> int:
+        batch = list(records)
+        self.written.extend(batch)
+        return len(batch)
+
+
+@pytest.mark.asyncio
+async def test_gateway_read_failure_marks_incomplete_without_double_counting_or_zero_fill():
+    exp_id = uuid4()
+    cycle_now = _utc(50.0)
+    writer = _RecordingWriter()
+    sink = BufferedMetricPersistenceSink(writer, batch_size=20, flush_interval_seconds=60.0)
+
+    class RaisingGatewaySource:
+        def read(self, service_key: str, now: datetime) -> GatewayReading:
+            if service_key == "identity":
+                raise RuntimeError("window lock poisoned")
+            return GatewayReading(
+                service_key=service_key,
+                observed_at=now,
+                snapshot=_make_gateway_snapshot(now),
+                queue_depth=0,
+            )
+
+    collector = _make_collector(
+        gateway_source=RaisingGatewaySource(),
+        sink=sink,
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    # 5 service rows + 4 non-failing gateway rows (identity gateway omitted rather than zero-filled).
+    assert len(rows) == 9
+    assert not any(
+        r.service_id == service_id_for_key("identity") and r.source == "gateway"
+        for r in rows
+    )
+
+    stats = collector.stats()
+    assert stats.gateway_read_errors == 1
+    assert stats.validation_rejections == 0
+    assert stats.submit_errors == 0
+    assert stats.evidence_incomplete is True
+    assert stats.last_error == "gateway_read_failed: RuntimeError"
+    assert collector.is_experiment_incomplete(exp_id) is True
+
+    sink_status = sink.status()
+    assert sink_status.evidence_incomplete is True
+    assert sink_status.dropped_count == 0
+    assert sink_status.rejected_count == 0
+
+
+@pytest.mark.asyncio
+async def test_gateway_source_snapshot_and_queue_depth_errors_count_once_each():
+    exp_id = uuid4()
+    cycle_now = _utc(55.0)
+
+    def flaky_snapshot(key: str, now: datetime) -> GatewayWindowSnapshot:
+        if key == "identity":
+            raise RuntimeError("snapshot broken")
+        return _make_gateway_snapshot(now)
+
+    def flaky_depth(key: str) -> int:
+        if key == "query":
+            raise RuntimeError("queue manager broken")
+        return 1
+
+    collector = _make_collector(
+        gateway_source=GatewayMetricsSource(
+            FakeRollingWindow(flaky_snapshot),
+            flaky_depth,
+        ),
+        sink=FakeSink(),
+        clock=lambda: cycle_now,
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    # identity gateway omitted (snapshot failed); query gateway kept with queue_depth=None.
+    assert len(rows) == 9
+    query_gw = next(
+        r for r in rows if r.service_id == service_id_for_key("query") and r.source == "gateway"
+    )
+    assert query_gw.queue_depth is None
+
+    stats = collector.stats()
+    assert stats.gateway_read_errors == 2
+    assert stats.validation_rejections == 0
+    assert stats.evidence_incomplete is True
+    assert collector.is_experiment_incomplete(exp_id) is True
+
+
+@pytest.mark.asyncio
+async def test_validation_rejection_and_submit_failure_persist_incomplete_after_healthy_cycles():
+    exp_id = uuid4()
+    writer = _RecordingWriter()
+    sink = BufferedMetricPersistenceSink(writer, batch_size=5, flush_interval_seconds=60.0)
+
+    bad_payload = True
+
+    def service_handler(target: ServiceTarget) -> ServiceFetchResult:
+        if bad_payload and target.key == "identity":
+            return ServiceFetchResult(
+                service_key="identity",
+                ok=True,
+                payload={"observedAt": "not-a-timestamp", "cpu": -5},
+                reason=None,
+                duration_ms=1.0,
+            )
+        return ServiceFetchResult(
+            service_key=target.key,
+            ok=True,
+            payload=_make_service_payload(target.key, observed_at=_utc(60.0)),
+            reason=None,
+            duration_ms=1.0,
+        )
+
+    collector = _make_collector(
+        service_source=FakeServiceSource(service_handler),
+        sink=sink,
+        clock=lambda: _utc(60.0),
+    )
+
+    await collector.run_cycle(exp_id)
+    assert collector.stats().validation_rejections == 1
+    assert collector.stats().evidence_incomplete is True
+    assert collector.is_experiment_incomplete(exp_id) is True
+    assert sink.status().evidence_incomplete is True
+    assert sink.status().rejected_count == 0
+
+    # Later healthy cycle + real flush must NOT reset completeness back to complete.
+    bad_payload = False
+    await collector.run_cycle(exp_id)
+    await sink.flush_once()
+
+    assert collector.stats().cycles_completed == 2
+    assert collector.stats().validation_rejections == 1
+    assert collector.stats().evidence_incomplete is True
+    assert collector.is_experiment_incomplete(exp_id) is True
+    assert sink.status().evidence_incomplete is True
+
+    # Submission error also marks collector & experiment incomplete permanently.
+    failing_sink = FakeSink(error_on_calls=(1,))
+    exp2_id = uuid4()
+    sub_collector = _make_collector(sink=failing_sink, clock=lambda: _utc(70.0))
+    await sub_collector.run_cycle(exp2_id)
+    await sub_collector.run_cycle(exp2_id)
+    sub_stats = sub_collector.stats()
+    assert sub_stats.submit_errors == 1
+    assert sub_stats.evidence_incomplete is True
+    assert sub_collector.is_experiment_incomplete(exp2_id) is True
+
+
+@pytest.mark.asyncio
+async def test_post_fetch_validation_accepts_service_timestamp_plus_2s_when_current_at_validation():
+    exp_id = uuid4()
+    cycle_start = _utc(100.0)
+    validation_time = cycle_start + timedelta(seconds=2.5)
+    service_obs = cycle_start + timedelta(seconds=2.0)
+
+    clock_ticks = iter([cycle_start, validation_time])
+
+    def service_handler(target: ServiceTarget) -> ServiceFetchResult:
+        return ServiceFetchResult(
+            service_key=target.key,
+            ok=True,
+            payload=_make_service_payload(target.key, observed_at=service_obs),
+            reason=None,
+            duration_ms=2500.0,
+        )
+
+    collector = _make_collector(
+        service_source=FakeServiceSource(service_handler),
+        sink=FakeSink(),
+        clock=lambda: next(clock_ticks),
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    assert collector.stats().validation_rejections == 0
+    assert collector.stats().last_cycle_at == cycle_start
+
+    for r in rows:
+        assert r.observed_at == cycle_start
+        assert r.metadata["cycle_at"] == cycle_start.isoformat()
+        if r.source == "service":
+            assert r.is_stale is False
+            assert r.metadata["service_observed_at"] == service_obs.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_post_fetch_validation_rejects_future_beyond_1s_and_marks_stale_beyond_3s():
+    exp_id = uuid4()
+    cycle_start = _utc(200.0)
+    validation_time = cycle_start + timedelta(seconds=2.0)
+    future_obs = validation_time + timedelta(seconds=1.5)  # +1.5s ahead of validation (> 1s tolerance)
+    stale_obs = validation_time - timedelta(seconds=3.5)   # 3.5s old at validation (> 3s threshold)
+    current_obs = validation_time
+
+    clock_ticks = iter([cycle_start, validation_time])
+
+    def service_handler(target: ServiceTarget) -> ServiceFetchResult:
+        if target.key == "identity":
+            obs = future_obs
+        elif target.key == "worker":
+            obs = stale_obs
+        else:
+            obs = current_obs
+        return ServiceFetchResult(
+            service_key=target.key,
+            ok=True,
+            payload=_make_service_payload(target.key, observed_at=obs),
+            reason=None,
+            duration_ms=2000.0,
+        )
+
+    collector = _make_collector(
+        service_source=FakeServiceSource(service_handler),
+        sink=FakeSink(),
+        clock=lambda: next(clock_ticks),
+    )
+
+    rows = await collector.run_cycle(exp_id)
+    assert len(rows) == 10
+    assert collector.stats().validation_rejections == 1
+    assert collector.stats().last_cycle_at == cycle_start
+
+    identity_svc = next(
+        r for r in rows if r.service_id == service_id_for_key("identity") and r.source == "service"
+    )
+    assert identity_svc.is_stale is True
+    assert identity_svc.cpu is None
+    assert identity_svc.observed_at == cycle_start
+    assert identity_svc.metadata["unavailable_reason"] == "invalid_payload"
+    assert identity_svc.metadata["cycle_at"] == cycle_start.isoformat()
+
+    worker_svc = next(
+        r for r in rows if r.service_id == service_id_for_key("worker") and r.source == "service"
+    )
+    assert worker_svc.is_stale is True
+    assert worker_svc.observed_at == cycle_start
+    assert worker_svc.metadata["service_observed_at"] == stale_obs.isoformat()
+    assert worker_svc.metadata["cycle_at"] == cycle_start.isoformat()
+
+    worker_gw = next(
+        r for r in rows if r.service_id == service_id_for_key("worker") and r.source == "gateway"
+    )
+    assert worker_gw.observed_at == cycle_start
+    assert worker_gw.metadata["cycle_at"] == cycle_start.isoformat()

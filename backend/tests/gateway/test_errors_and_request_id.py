@@ -21,13 +21,15 @@ from app.gateway.traffic_port import (
 @pytest.mark.parametrize(
     "code,status,outcome",
     [
-        (errors.ROUTE_NOT_FOUND, 404, "rejected"),
+        (errors.INVALID_REQUEST, 400, "rejected"),
+        (errors.INVALID_ROUTE, 404, "rejected"),
+        (errors.METHOD_NOT_ALLOWED, 405, "rejected"),
         (errors.SERVICE_UNAVAILABLE, 503, "rejected"),
         (errors.RATE_LIMITED, 429, "throttled"),
         (errors.QUEUE_FULL, 503, "rejected"),
-        (errors.DOWNSTREAM_UNREACHABLE, 502, "failed"),
-        (errors.DOWNSTREAM_TIMEOUT, 504, "failed"),
-        (errors.METHOD_NOT_ALLOWED, 405, "rejected"),
+        (errors.QUEUE_TIMEOUT, 429, "throttled"),
+        (errors.UPSTREAM_CONNECTION_FAILED, 502, "failed"),
+        (errors.UPSTREAM_TIMEOUT, 504, "failed"),
         (errors.INTERNAL_ERROR, 500, "failed"),
     ],
 )
@@ -36,6 +38,21 @@ def test_catalogue(code, status, outcome):
     assert (e.status_code, e.outcome, e.code) == (status, outcome, code)
     attributed = GatewayError(code, service_key="identity")
     assert attributed.service_key == "identity"
+
+
+def test_catalogue_contains_only_the_approved_gateway_error_codes():
+    assert set(errors._CATALOGUE) == {
+        "INVALID_REQUEST",
+        "INVALID_ROUTE",
+        "METHOD_NOT_ALLOWED",
+        "RATE_LIMITED",
+        "QUEUE_FULL",
+        "QUEUE_TIMEOUT",
+        "SERVICE_UNAVAILABLE",
+        "UPSTREAM_CONNECTION_FAILED",
+        "UPSTREAM_TIMEOUT",
+        "INTERNAL_ERROR",
+    }
 
 
 def test_envelope_shape_matches_schema_5_5():
@@ -57,11 +74,11 @@ def test_envelope_shape_matches_schema_5_5():
     "exc,expected_status,expected_code,expected_outcome",
     [
         (QueueFullError("secret internal queue info"), 503, errors.QUEUE_FULL, "rejected"),
-        (QueueTimeoutError("waited 2.0s"), 429, errors.RATE_LIMITED, "throttled"),
+        (QueueTimeoutError("waited 2.0s"), 429, errors.QUEUE_TIMEOUT, "throttled"),
         (TrafficManagerClosedError("closed"), 503, errors.SERVICE_UNAVAILABLE, "rejected"),
         (UnknownServiceError("identity"), 500, errors.INTERNAL_ERROR, "failed"),
-        (httpx.ReadTimeout("http://localhost:8001/secret"), 504, errors.DOWNSTREAM_TIMEOUT, "failed"),
-        (httpx.ConnectError("http://localhost:8001/secret"), 502, errors.DOWNSTREAM_UNREACHABLE, "failed"),
+        (httpx.ReadTimeout("http://localhost:8001/secret"), 504, errors.UPSTREAM_TIMEOUT, "failed"),
+        (httpx.ConnectError("http://localhost:8001/secret"), 502, errors.UPSTREAM_CONNECTION_FAILED, "failed"),
         (RuntimeError("http://internal:8001 traceback secret"), 500, errors.INTERNAL_ERROR, "failed"),
     ],
 )

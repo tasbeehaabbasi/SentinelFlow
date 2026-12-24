@@ -1,119 +1,165 @@
+"""SentinelFlow Locust entry point (M5).
 
-from locust import HttpUser, between, task
+All workload traffic passes through the SentinelFlow Gateway data plane
+(`http://127.0.0.1:8000/gateway/{serviceKey}/{downstreamPath}`).
+Scenario config, weighting, load shapes, and contract validation live in
+`scenarios.py`.
+"""
+from __future__ import annotations
+
+import logging
+import random
+import time
+from typing import Any, Dict, Optional, Tuple
+from uuid import uuid4
+
+from locust import HttpUser, LoadTestShape, events, task
+
+try:
+    from load_testing.scenarios import (
+        ResponseValidationResult,
+        ScenarioConfig,
+        apply_exception_exit_code,
+        compute_shape_tick,
+        resolve_scenario_config,
+        select_operation,
+        validate_gateway_host,
+        validate_response_payload,
+    )
+except ImportError:  # pragma: no cover - when launched directly inside backend/load_testing
+    from scenarios import (  # type: ignore[import-not-found,no-redef]
+        ResponseValidationResult,
+        ScenarioConfig,
+        apply_exception_exit_code,
+        compute_shape_tick,
+        resolve_scenario_config,
+        select_operation,
+        validate_gateway_host,
+        validate_response_payload,
+    )
+
+logger = logging.getLogger(__name__)
 
 
-class SentinelFlowSmokeUser(HttpUser):
-    """
-    Initial low-load smoke test.
-    All workload traffic passes through the SentinelFlow Gateway.
-    """
+class SentinelFlowUser(HttpUser):
+    """Configurable SentinelFlow workload user targeting Gateway routes exclusively."""
 
-    wait_time = between(1, 2)
+    _instance_counter = 0
 
-    def validate_response(self, response, expected_service, expected_route):
-        if response.status_code != 200:
-            response.failure(
-                f"Expected HTTP 200, received {response.status_code}; "
-                f"body={response.text[:500]}"
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        options = getattr(self.environment, "parsed_options", None)
+        self._scenario_config = resolve_scenario_config(
+            users=getattr(options, "num_users", None),
+            spawn_rate=getattr(options, "spawn_rate", None),
+            duration_seconds=getattr(options, "run_time", None),
+        )
+        validate_gateway_host(getattr(self, "host", None))
+        seed = self._scenario_config.seed
+        user_index = SentinelFlowUser._instance_counter
+        SentinelFlowUser._instance_counter += 1
+        self._rng = (
+            random.Random(f"{seed}:{user_index}") if seed is not None else random.Random()
+        )
+
+    def wait_time(self) -> float:
+        return self._rng.uniform(
+            self._scenario_config.wait_min_seconds,
+            self._scenario_config.wait_max_seconds,
+        )
+
+    def validate_response(
+        self,
+        response: Any,
+        expected_service: str,
+        expected_route: str,
+        *,
+        sent_request_id: Optional[str] = None,
+    ) -> ResponseValidationResult:
+        """Validate response headers/body for both 200 and non-200 HTTP statuses."""
+        result = validate_response_payload(
+            status_code=response.status_code,
+            headers=getattr(response, "headers", {}),
+            json_loader=response.json,
+            expected_service=expected_service,
+            expected_route=expected_route,
+            sent_request_id=sent_request_id,
+            allow_simulated_503=self._scenario_config.allow_simulated_503,
+        )
+        if result.ok:
+            response.success()
+        else:
+            response.failure(result.reason or f"Unexpected HTTP {response.status_code}")
+        return result
+
+    @task
+    def execute_workload(self) -> None:
+        op = select_operation(self._scenario_config, self._rng)
+        req_id = str(uuid4())
+        request_kwargs: Dict[str, Any] = {
+            "name": op.name,
+            "headers": {"X-Request-ID": req_id},
+            "catch_response": True,
+            "timeout": 3.0,
+        }
+        if op.json_body is not None:
+            request_kwargs["json"] = op.json_body
+        if op.params is not None:
+            request_kwargs["params"] = op.params
+
+        with self.client.request(op.method, op.gateway_path, **request_kwargs) as response:
+            self.validate_response(
+                response,
+                op.service_key,
+                op.expected_route,
+                sent_request_id=req_id,
             )
-            return
 
-            try:
-                data = response.json()
-            except ValueError:
-                response.failure("Response was not valid JSON")
-                return
 
-            required_fields = [
-                "serviceKey",
-                "route",
-                "status",
-                "durationMs",
-                "degraded",
-                "saturated",
-                "requestId",
-            ]
+class SentinelFlowLoadShape(LoadTestShape):
+    """Scenario-driven Locust load shape honoring `--users`, `--spawn-rate`, and `--run-time`."""
 
-            missing = [field for field in required_fields if field not in data]
+    use_common_options = True
 
-            if missing:
-                response.failure(f"Missing response fields: {missing}")
-                return
+    def __init__(self, config: Optional[ScenarioConfig] = None) -> None:
+        super().__init__()
+        self._explicit_config = config
+        self._cached_config: Optional[ScenarioConfig] = None
 
-            if data["serviceKey"] != expected_service:
-                response.failure("Unexpected serviceKey")
-                return
+    def _resolve_config(self) -> ScenarioConfig:
+        if self._explicit_config is not None:
+            return self._explicit_config
+        if self._cached_config is None:
+            runner = getattr(self, "runner", None)
+            env = getattr(runner, "environment", None)
+            options = getattr(env, "parsed_options", None)
+            self._cached_config = resolve_scenario_config(
+                users=getattr(options, "num_users", None),
+                spawn_rate=getattr(options, "spawn_rate", None),
+                duration_seconds=getattr(options, "run_time", None),
+            )
+        return self._cached_config
 
-            if data["route"] != expected_route:
-                response.failure("Unexpected downstream route")
-                return
+    def tick(self) -> Optional[Tuple[int, float]]:
+        cfg = self._resolve_config()
+        runner = getattr(self, "runner", None)
+        env = getattr(runner, "environment", None)
+        epoch = getattr(env, "sentinelflow_epoch_monotonic", None)
+        if isinstance(epoch, (int, float)):
+            elapsed = max(0.0, time.monotonic() - float(epoch))
+        else:
+            elapsed = self.get_run_time()
+        return compute_shape_tick(cfg, elapsed)
 
-            if data["status"] != "ok":
-                response.failure("Service did not return status=ok")
-                return
 
-            request_id = data["requestId"]
-            response_header_id = response.headers.get("X-Request-ID")
+@events.test_start.add_listener
+def _validate_target_host(environment: Any, **_kwargs: Any) -> None:
+    validate_gateway_host(getattr(environment, "host", None))
+    epoch = time.monotonic()
+    environment.sentinelflow_epoch_monotonic = epoch
+    print(f"SENTINELFLOW_EPOCH={epoch:.6f}", flush=True)
 
-            if not request_id or request_id != response_header_id:
-                response.failure("Request ID header/body mismatch")
-                return
 
-    @task(1)
-    def identity_verify(self):
-        with self.client.post(
-            "/gateway/identity/verify",
-            json={"token": "locust-smoke"},
-            name="POST identity/verify",
-            catch_response=True,
-        ) as response:
-            self.validate_response(response, "identity", "/verify")
-
-    @task(1)
-    def core_process(self):
-        with self.client.post(
-            "/gateway/core_api/process",
-            json={"operation": "locust-smoke"},
-            name="POST core_api/process",
-            catch_response=True,
-        ) as response:
-            self.validate_response(response, "core_api", "/process")
-
-    @task(1)
-    def core_items(self):
-        with self.client.get(
-            "/gateway/core_api/items",
-            name="GET core_api/items",
-            catch_response=True,
-        ) as response:
-            self.validate_response(response, "core_api", "/items")
-
-    @task(1)
-    def query_search(self):
-        with self.client.get(
-            "/gateway/query/search",
-            params={"q": "sentinel", "limit": 10},
-            name="GET query/search",
-            catch_response=True,
-        ) as response:
-            self.validate_response(response, "query", "/search")
-
-    @task(1)
-    def worker_jobs(self):
-        with self.client.post(
-            "/gateway/worker/jobs",
-            json={},
-            name="POST worker/jobs",
-            catch_response=True,
-        ) as response:
-            self.validate_response(response, "worker", "/jobs")
-
-    @task(1)
-    def heavy_compute(self):
-        with self.client.post(
-            "/gateway/heavy_compute/compute",
-            json={"iterations": 5},
-            name="POST heavy_compute/compute",
-            catch_response=True,
-        ) as response:
-            self.validate_response(response, "heavy_compute", "/compute")
+@events.quitting.add_listener
+def _preserve_exception_exit_code(environment: Any, **_kwargs: Any) -> None:
+    apply_exception_exit_code(environment)

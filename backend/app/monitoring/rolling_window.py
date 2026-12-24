@@ -8,6 +8,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, List, Optional
+from uuid import UUID
 
 if TYPE_CHECKING:
     from app.gateway.recorder import LifecycleRecord
@@ -63,10 +64,12 @@ class GatewayWindowSnapshot:
     latency_ms: Optional[float]
     rps: float
     error_rate: Optional[float]
+    experiment_window_complete: bool = True
 
 
 @dataclass(frozen=True)
 class _WindowEntry:
+    experiment_id: Optional[str]
     completed_at: datetime
     duration_ms: float
     is_error: bool
@@ -104,6 +107,8 @@ class GatewayRollingWindow:
         self._lock = threading.Lock()
         self._buckets: Dict[str, Deque[_WindowEntry]] = {}
         self._skipped_invalid: int = 0
+        self._active_experiment_id: Optional[str] = None
+        self._experiment_started_at: Optional[datetime] = None
 
     @property
     def skipped_invalid(self) -> int:
@@ -130,6 +135,24 @@ class GatewayRollingWindow:
 
         while len(bucket) > self._max_records_per_service:
             bucket.popleft()
+
+    def begin_experiment(self, experiment_id: UUID, started_at: datetime) -> None:
+        """Start an experiment-scoped view without discarding aggregate history."""
+        if not isinstance(experiment_id, UUID):
+            raise ValueError("experiment_id must be a UUID")
+        started_utc = _to_utc(started_at, "started_at")
+        with self._lock:
+            self._active_experiment_id = str(experiment_id)
+            self._experiment_started_at = started_utc
+
+    def end_experiment(self, experiment_id: UUID) -> None:
+        """Stop the experiment-scoped view while retaining bounded history."""
+        if not isinstance(experiment_id, UUID):
+            raise ValueError("experiment_id must be a UUID")
+        with self._lock:
+            if self._active_experiment_id == str(experiment_id):
+                self._active_experiment_id = None
+                self._experiment_started_at = None
 
     def on_record(self, record: LifecycleRecord) -> None:
         """Consumer hook compatible with `InMemoryLifecycleRecorder.add_consumer`."""
@@ -162,6 +185,17 @@ class GatewayRollingWindow:
                 self._skipped_invalid += 1
             return
 
+        raw_experiment_id = getattr(record, "experiment_id", None)
+        if raw_experiment_id is None:
+            experiment_id = None
+        else:
+            try:
+                experiment_id = str(UUID(str(raw_experiment_id)))
+            except (TypeError, ValueError, AttributeError):
+                with self._lock:
+                    self._skipped_invalid += 1
+                return
+
         status_code = getattr(record, "status_code", None)
         if not _is_valid_status_code(status_code):
             with self._lock:
@@ -172,6 +206,7 @@ class GatewayRollingWindow:
             final_outcome == "forwarded" and status_code >= 500
         )
         entry = _WindowEntry(
+            experiment_id=experiment_id,
             completed_at=completed_at,
             duration_ms=float(duration_ms),
             is_error=is_error,
@@ -193,11 +228,18 @@ class GatewayRollingWindow:
                 self._buckets.pop(service_key, None)
 
     def snapshot(
-        self, service_key: str, now: Optional[datetime] = None
+        self,
+        service_key: str,
+        now: Optional[datetime] = None,
+        *,
+        experiment_id: Optional[UUID] = None,
     ) -> GatewayWindowSnapshot:
-        """Compute trailing 10-second metrics snapshot for `service_key`."""
+        """Compute a trailing window, optionally isolated to one experiment."""
         window_end = _to_utc(self._clock() if now is None else now, "now")
         window_start = window_end - timedelta(seconds=self._window_seconds)
+        normalized_experiment_id = (
+            str(experiment_id) if experiment_id is not None else None
+        )
 
         with self._lock:
             bucket = self._buckets.get(service_key)
@@ -207,11 +249,26 @@ class GatewayRollingWindow:
                     self._buckets.pop(service_key, None)
                     entries: List[_WindowEntry] = []
                 else:
-                    entries = [
-                        entry for entry in bucket if entry.completed_at <= window_end
-                    ]
+                    entries = []
+                    for entry in bucket:
+                        if entry.completed_at > window_end:
+                            continue
+                        if normalized_experiment_id is not None:
+                            if entry.experiment_id != normalized_experiment_id:
+                                continue
+                            if entry.completed_at < window_start:
+                                continue
+                        entries.append(entry)
             else:
                 entries = []
+            experiment_window_complete = True
+            if normalized_experiment_id is not None:
+                experiment_window_complete = (
+                    self._active_experiment_id == normalized_experiment_id
+                    and self._experiment_started_at is not None
+                    and window_end - self._experiment_started_at
+                    >= timedelta(seconds=self._window_seconds)
+                )
 
         sample_count = len(entries)
         if sample_count == 0:
@@ -222,6 +279,7 @@ class GatewayRollingWindow:
                 latency_ms=None,
                 rps=0.0,
                 error_rate=None,
+                experiment_window_complete=experiment_window_complete,
             )
 
         durations = [entry.duration_ms for entry in entries]
@@ -233,5 +291,6 @@ class GatewayRollingWindow:
             latency_ms=_nearest_rank_p95(durations),
             rps=sample_count / self._window_seconds,
             error_rate=errors / sample_count,
+            experiment_window_complete=experiment_window_complete,
         )
 

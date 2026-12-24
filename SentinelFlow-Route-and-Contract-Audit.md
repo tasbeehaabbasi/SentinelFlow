@@ -5,6 +5,10 @@
 **Current schema used:** the user's supplied `BACKEND_SCHEMA-1.md` (included unchanged in this package and renamed `BACKEND_SCHEMA.md` for the project root)  
 **Other review inputs:** `AI prompt summary.md`, `SentinelFlow context summary.md`, `GATEWAY_ROUTE_CONTRACT.md`, and the five prior route-integrated drafts (`PRD-4.md`, `TRD-4.md`, `APP_FLOW-4.md`, `IMPLEMENTATION_PLAN-4.md`, `AGENTS-3.md`).
 
+## Status reconciliation (2026-12-17)
+
+This is an older audit, reviewed on 2026-12-05. Any statements below describing the route or workload paths as proposed or pending record that audit's then-current view and are not current approval requirements. The decision record [`docs/decisions/2026-12-17-gateway-workload-contract.md`](docs/decisions/2026-12-17-gateway-workload-contract.md) records approval of the fixed, non-configurable `/gateway/` v1 prefix, five service workload paths, canonical `X-Request-ID` correlation, and the Gateway error catalogue. It preserves the existing BACKEND_SCHEMA.md Section 5.5 error envelope. Approval of these decisions does not approve every other Gateway or service detail. Historical findings below remain interpreted in their dated context.
+
 ## 1. Corrected executive verdict
 
 The route addendum identifies a genuine integration-critical omission: the previous project documents describe registry-based target resolution but do not define the client-facing data-plane URL that Locust, test clients, and demo clients use to select a service.

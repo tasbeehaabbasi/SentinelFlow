@@ -13,3 +13,7 @@ backend/.venv/
 .env
 .env.*
 !.env.example
+
+# Generated raw dataset exports
+exports/
+M6_Handover_*/

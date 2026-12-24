@@ -7,7 +7,8 @@ import math
 import time
 from collections import deque
 from datetime import datetime, timezone
-from typing import Callable, Deque, List, Optional, Protocol, Sequence
+from typing import Callable, Deque, Dict, List, Optional, Protocol, Sequence, Set
+from uuid import UUID
 
 import asyncpg
 
@@ -43,6 +44,24 @@ def _is_transient_db_error(exc: BaseException) -> bool:
         exc,
         (OSError, TimeoutError, asyncio.TimeoutError) + _TRANSIENT_ASYNCPG_ERRORS,
     )
+
+
+def _experiment_id_from_sample(sample: object) -> Optional[UUID]:
+    """Best-effort experiment association for a rejected raw sample."""
+    if isinstance(sample, MetricSampleRecord):
+        value = sample.experiment_id
+    elif isinstance(sample, dict):
+        value = sample.get("experiment_id")
+    else:
+        value = getattr(sample, "experiment_id", None)
+    if isinstance(value, UUID):
+        return value
+    if isinstance(value, str):
+        try:
+            return UUID(value)
+        except ValueError:
+            return None
+    return None
 
 
 class MetricSampleWriter(Protocol):
@@ -98,6 +117,10 @@ class BufferedMetricPersistenceSink:
         self._evidence_incomplete = False
         self._last_error: Optional[str] = None
         self._last_flush_at: Optional[datetime] = None
+        self._incomplete_experiments: Set[UUID] = set()
+        self._dropped_by_experiment: Dict[UUID, int] = {}
+        self._rejected_by_experiment: Dict[UUID, int] = {}
+        self._last_error_by_experiment: Dict[UUID, str] = {}
 
         self._current_backoff = 0.0
         self._next_retry_at: Optional[float] = None
@@ -168,6 +191,12 @@ class BufferedMetricPersistenceSink:
                 self._rejected_count += 1
                 self._evidence_incomplete = True
                 self._last_error = sanitize_db_error(exc)
+                experiment_id = _experiment_id_from_sample(sample)
+                if experiment_id is not None:
+                    self._rejected_by_experiment[experiment_id] = (
+                        self._rejected_by_experiment.get(experiment_id, 0) + 1
+                    )
+                self._mark_experiment_incomplete(experiment_id, reason=self._last_error)
                 logger.warning("Rejected invalid metric sample: %s", self._last_error)
                 continue
 
@@ -178,6 +207,10 @@ class BufferedMetricPersistenceSink:
             if len(self._buffer) >= self._buffer_capacity:
                 self._dropped_count += 1
                 self._evidence_incomplete = True
+                self._dropped_by_experiment[validated.experiment_id] = (
+                    self._dropped_by_experiment.get(validated.experiment_id, 0) + 1
+                )
+                self._mark_experiment_incomplete(validated.experiment_id)
                 continue
 
             if not self._buffer:
@@ -186,6 +219,47 @@ class BufferedMetricPersistenceSink:
 
         if len(self._buffer) >= self._batch_size:
             self.notify()
+
+    def mark_evidence_incomplete(
+        self,
+        *,
+        experiment_id: Optional[UUID] = None,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Mark experiment evidence incomplete on external collector/submit failure."""
+        self._evidence_incomplete = True
+        if isinstance(reason, str) and reason.strip():
+            self._last_error = reason.strip()[:160]
+        self._mark_experiment_incomplete(experiment_id, reason=self._last_error)
+
+    def _mark_experiment_incomplete(
+        self,
+        experiment_id: Optional[UUID],
+        *,
+        reason: Optional[str] = None,
+    ) -> None:
+        if experiment_id is None:
+            return
+        self._incomplete_experiments.add(experiment_id)
+        if isinstance(reason, str) and reason.strip():
+            self._last_error_by_experiment[experiment_id] = reason.strip()[:160]
+
+    def is_experiment_incomplete(self, experiment_id: UUID) -> bool:
+        """Return whether this sink observed evidence loss for one experiment."""
+        return experiment_id in self._incomplete_experiments
+
+    def status_for_experiment(self, experiment_id: UUID) -> PersistenceStatus:
+        """Return this sink's evidence-loss counters scoped to one experiment."""
+        return PersistenceStatus(
+            db_connected=self._db_connected,
+            buffer_size=sum(1 for row in self._buffer if row.experiment_id == experiment_id),
+            buffer_capacity=self._buffer_capacity,
+            dropped_count=self._dropped_by_experiment.get(experiment_id, 0),
+            rejected_count=self._rejected_by_experiment.get(experiment_id, 0),
+            evidence_incomplete=self.is_experiment_incomplete(experiment_id),
+            last_error=self._last_error_by_experiment.get(experiment_id),
+            last_flush_at=self._last_flush_at,
+        )
 
     def status(self) -> PersistenceStatus:
         """Return current buffer, connection, and completeness snapshot."""
@@ -242,6 +316,10 @@ class BufferedMetricPersistenceSink:
                 self._rejected_count += 1
                 self._evidence_incomplete = True
                 self._last_error = sanitize_db_error(exc)
+                self._rejected_by_experiment[row.experiment_id] = (
+                    self._rejected_by_experiment.get(row.experiment_id, 0) + 1
+                )
+                self._mark_experiment_incomplete(row.experiment_id, reason=self._last_error)
                 logger.warning("Rejected bad metric sample row: %s", self._last_error)
             else:
                 self._buffer.popleft()
@@ -322,3 +400,117 @@ class BufferedMetricPersistenceSink:
             await asyncio.wait_for(self._wakeup_event.wait(), timeout=max(0.0, timeout))
         except (asyncio.TimeoutError, TimeoutError):
             return
+
+
+class UnavailablePersistenceSink:
+    """Fallback MetricPersistenceSink when database persistence is unconfigured/unavailable.
+
+    Never drops active-experiment samples silently: any sample submitted with an
+    active experiment_id increments `dropped_count` and sets `evidence_incomplete=True`.
+    """
+
+    def __init__(self, reason: str = "Persistence unavailable: DATABASE_URL is not configured") -> None:
+        self._reason = reason
+        self._dropped_count = 0
+        self._rejected_count = 0
+        self._evidence_incomplete = False
+        self._incomplete_experiments: Set[UUID] = set()
+        self._dropped_by_experiment: Dict[UUID, int] = {}
+        self._rejected_by_experiment: Dict[UUID, int] = {}
+        self._last_error_by_experiment: Dict[UUID, str] = {}
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    def submit(self, samples: Sequence[MetricSampleRecord]) -> None:
+        try:
+            items = list(samples)
+        except Exception as exc:
+            self._rejected_count += 1
+            self._evidence_incomplete = True
+            self._reason = sanitize_db_error(exc)
+            return
+
+        for sample in items:
+            try:
+                validated = (
+                    MetricSampleRecord.model_validate(sample.model_dump())
+                    if isinstance(sample, MetricSampleRecord)
+                    else MetricSampleRecord.model_validate(sample)
+                )
+            except Exception:
+                self._rejected_count += 1
+                self._evidence_incomplete = True
+                experiment_id = _experiment_id_from_sample(sample)
+                if experiment_id is not None:
+                    self._rejected_by_experiment[experiment_id] = (
+                        self._rejected_by_experiment.get(experiment_id, 0) + 1
+                    )
+                self._mark_experiment_incomplete(experiment_id)
+                continue
+
+            if validated.experiment_id is None:
+                continue
+
+            self._dropped_count += 1
+            self._evidence_incomplete = True
+            self._dropped_by_experiment[validated.experiment_id] = (
+                self._dropped_by_experiment.get(validated.experiment_id, 0) + 1
+            )
+            self._mark_experiment_incomplete(validated.experiment_id)
+
+    def mark_evidence_incomplete(
+        self,
+        *,
+        experiment_id: Optional[UUID] = None,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Mark evidence incomplete when collector/submit loss is reported."""
+        self._evidence_incomplete = True
+        if isinstance(reason, str) and reason.strip():
+            self._reason = reason.strip()[:160]
+        self._mark_experiment_incomplete(experiment_id, reason=self._reason)
+
+    def _mark_experiment_incomplete(
+        self,
+        experiment_id: Optional[UUID],
+        *,
+        reason: Optional[str] = None,
+    ) -> None:
+        if experiment_id is None:
+            return
+        self._incomplete_experiments.add(experiment_id)
+        if isinstance(reason, str) and reason.strip():
+            self._last_error_by_experiment[experiment_id] = reason.strip()[:160]
+
+    def is_experiment_incomplete(self, experiment_id: UUID) -> bool:
+        """Return whether this sink observed evidence loss for one experiment."""
+        return experiment_id in self._incomplete_experiments
+
+    def status_for_experiment(self, experiment_id: UUID) -> PersistenceStatus:
+        """Return this sink's evidence-loss counters scoped to one experiment."""
+        return PersistenceStatus(
+            db_connected=False,
+            buffer_size=0,
+            buffer_capacity=0,
+            dropped_count=self._dropped_by_experiment.get(experiment_id, 0),
+            rejected_count=self._rejected_by_experiment.get(experiment_id, 0),
+            evidence_incomplete=self.is_experiment_incomplete(experiment_id),
+            last_error=self._last_error_by_experiment.get(experiment_id),
+            last_flush_at=None,
+        )
+
+    def status(self) -> PersistenceStatus:
+        return PersistenceStatus(
+            db_connected=False,
+            buffer_size=0,
+            buffer_capacity=0,
+            dropped_count=self._dropped_count,
+            rejected_count=self._rejected_count,
+            evidence_incomplete=self._evidence_incomplete,
+            last_error=self._reason,
+            last_flush_at=None,
+        )

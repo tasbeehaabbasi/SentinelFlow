@@ -66,26 +66,21 @@ def _reject(proposal: PolicyProposal, reason: str) -> PolicyApplicationResult:
     )
 
 
-def apply_policy_proposal(
+def validate_policy_proposal(
     proposal: PolicyProposal,
     *,
     registry: ServiceRegistry,
-    traffic_manager: PolicyTrafficTarget,
     version_tracker: Optional[PolicyVersionTracker] = None,
 ) -> PolicyApplicationResult:
-    """Validate a controller proposal and apply it atomically via TrafficManager."""
+    """Validate a proposal without applying or updating Gateway state."""
     service = registry.get(proposal.service_key)
     if service is None:
         return _reject(proposal, "Unknown service key.")
-
     if proposal.policy_mode not in VALID_POLICY_MODES:
         return _reject(proposal, "Invalid policy mode.")
-
-    version = proposal.version
-    if not isinstance(version, int) or isinstance(version, bool) or version <= 0:
+    if not isinstance(proposal.version, int) or isinstance(proposal.version, bool) or proposal.version <= 0:
         return _reject(proposal, "Policy version must be a positive integer.")
-
-    if version_tracker is not None and version <= version_tracker.last_version(proposal.service_key):
+    if version_tracker is not None and proposal.version <= version_tracker.last_version(proposal.service_key):
         return _reject(proposal, "Policy version must increase monotonically.")
 
     rate = proposal.proposed_rate_limit_rps
@@ -96,7 +91,6 @@ def apply_policy_proposal(
         or rate <= 0
     ):
         return _reject(proposal, "Rate limit must be a finite number > 0.")
-
     if rate < TRAFFIC_MIN_RATE_RPS:
         return _reject(proposal, "Rate limit must be >= 1.0 RPS.")
 
@@ -112,6 +106,32 @@ def apply_policy_proposal(
                 proposal,
                 "Proposed rate limit is outside adaptive bounds (25%-100% of baseline).",
             )
+    return PolicyApplicationResult(
+        status="applied",
+        service_key=proposal.service_key,
+        version=proposal.version,
+        applied_rate_limit_rps=float(rate),
+        reason="Proposal is valid.",
+    )
+
+
+def apply_policy_proposal(
+    proposal: PolicyProposal,
+    *,
+    registry: ServiceRegistry,
+    traffic_manager: PolicyTrafficTarget,
+    version_tracker: Optional[PolicyVersionTracker] = None,
+) -> PolicyApplicationResult:
+    """Validate a controller proposal and apply it atomically via TrafficManager."""
+    validation = validate_policy_proposal(
+        proposal,
+        registry=registry,
+        version_tracker=version_tracker,
+    )
+    if validation.status != "applied":
+        return validation
+    rate = float(proposal.proposed_rate_limit_rps)
+    version = proposal.version
 
     try:
         traffic_manager.update_service_policy(proposal.service_key, float(rate))

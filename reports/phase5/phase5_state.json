@@ -1,0 +1,504 @@
+{
+  "a992bde6-c0eb-4337-bd9c-3ae0564991df": {
+    "id": "a992bde6-c0eb-4337-bd9c-3ae0564991df",
+    "name": "Phase 5 - baseline",
+    "scenario_key": "normal",
+    "policy_mode": "fixed",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 5,
+      "spawnRate": 1.0,
+      "durationSeconds": 30,
+      "targetService": null,
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-24748",
+    "started_at": "2026-12-23T11:58:16.787347Z",
+    "ended_at": "2026-12-23T11:58:52.682074Z",
+    "created_at": "2026-12-23T11:58:16.751726Z",
+    "summary": {
+      "runnerId": "locust-24748",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 35,
+      "rowsSubmitted": 350
+    },
+    "failure_reason": null
+  },
+  "92dde016-66ff-4f73-9a0b-1044f840297f": {
+    "id": "92dde016-66ff-4f73-9a0b-1044f840297f",
+    "name": "Phase 5 - gradual_load_increase",
+    "scenario_key": "ramp_up",
+    "policy_mode": "fixed",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 5.0,
+      "durationSeconds": 40,
+      "targetService": null,
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-8352",
+    "started_at": "2026-12-23T11:58:52.835542Z",
+    "ended_at": "2026-12-23T11:59:38.183167Z",
+    "created_at": "2026-12-23T11:58:52.811721Z",
+    "summary": {
+      "runnerId": "locust-8352",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 80,
+      "rowsSubmitted": 800
+    },
+    "failure_reason": null
+  },
+  "e6a1e9e6-c35a-40c0-95b8-52b02b77645f": {
+    "id": "e6a1e9e6-c35a-40c0-95b8-52b02b77645f",
+    "name": "Phase 5 - sustained_high_load",
+    "scenario_key": "sustained_load",
+    "policy_mode": "fixed",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 30,
+      "spawnRate": 5.0,
+      "durationSeconds": 30,
+      "targetService": null,
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-25832",
+    "started_at": "2026-12-23T11:59:38.538753Z",
+    "ended_at": "2026-12-23T12:00:14.146700Z",
+    "created_at": "2026-12-23T11:59:38.518984Z",
+    "summary": {
+      "runnerId": "locust-25832",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 115,
+      "rowsSubmitted": 1150
+    },
+    "failure_reason": null
+  },
+  "a7d7988b-8991-495b-86d2-780e3fa10283": {
+    "id": "a7d7988b-8991-495b-86d2-780e3fa10283",
+    "name": "Phase 5 - service_degradation",
+    "scenario_key": "degraded_service",
+    "policy_mode": "fixed",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 5.0,
+      "durationSeconds": 30,
+      "targetService": "heavy_compute",
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-27748",
+    "started_at": "2026-12-23T12:00:14.284389Z",
+    "ended_at": "2026-12-23T12:00:54.656213Z",
+    "created_at": "2026-12-23T12:00:14.261721Z",
+    "summary": {
+      "runnerId": "locust-27748",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 154,
+      "rowsSubmitted": 1540,
+      "degradation": {
+        "targetService": "heavy_compute",
+        "scenarioKey": "degraded_service",
+        "degradeAfterSeconds": 5.0,
+        "degradeDurationSeconds": null,
+        "previousDegradedActive": false,
+        "activated": true,
+        "restored": true,
+        "restorationStatus": "restored"
+      }
+    },
+    "failure_reason": null
+  },
+  "d5b9a520-10b9-40a3-a609-7aa1250324f1": {
+    "id": "d5b9a520-10b9-40a3-a609-7aa1250324f1",
+    "name": "Phase 5 - recovery",
+    "scenario_key": "recovery",
+    "policy_mode": "fixed",
+    "status": "failed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 4.0,
+      "durationSeconds": 40,
+      "targetService": "heavy_compute",
+      "degradeAfterSeconds": 10.0,
+      "degradeDurationSeconds": 12.0
+    },
+    "runner_id": null,
+    "started_at": "2026-12-23T12:00:57.397797Z",
+    "ended_at": "2026-12-23T12:01:03.916858Z",
+    "created_at": "2026-12-23T12:00:56.823480Z",
+    "summary": {
+      "degradation": {
+        "targetService": "heavy_compute",
+        "scenarioKey": "recovery",
+        "degradeAfterSeconds": 10.0,
+        "degradeDurationSeconds": 12.0,
+        "previousDegradedActive": false,
+        "activated": false,
+        "restored": true,
+        "restorationStatus": "restored"
+      }
+    },
+    "failure_reason": "experiment_start_failed: SharedExperimentEpochError"
+  },
+  "eb8b18fd-d89e-4767-8c31-83bd49212cc6": {
+    "id": "eb8b18fd-d89e-4767-8c31-83bd49212cc6",
+    "name": "Phase 5 - isolation_experiment_a",
+    "scenario_key": "normal",
+    "policy_mode": "fixed",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 5,
+      "spawnRate": 1.0,
+      "durationSeconds": 20,
+      "targetService": null,
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-9176",
+    "started_at": "2026-12-23T12:01:04.410061Z",
+    "ended_at": "2026-12-23T12:01:34.019677Z",
+    "created_at": "2026-12-23T12:01:04.036809Z",
+    "summary": {
+      "runnerId": "locust-9176",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 190,
+      "rowsSubmitted": 1900
+    },
+    "failure_reason": null
+  },
+  "a259c245-606a-4634-a1a8-e0eb53e56508": {
+    "id": "a259c245-606a-4634-a1a8-e0eb53e56508",
+    "name": "Phase 5 - isolation_experiment_b",
+    "scenario_key": "normal",
+    "policy_mode": "fixed",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 5,
+      "spawnRate": 1.0,
+      "durationSeconds": 20,
+      "targetService": null,
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-4344",
+    "started_at": "2026-12-23T12:01:34.504807Z",
+    "ended_at": "2026-12-23T12:02:02.159063Z",
+    "created_at": "2026-12-23T12:01:34.479016Z",
+    "summary": {
+      "runnerId": "locust-4344",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 217,
+      "rowsSubmitted": 2170
+    },
+    "failure_reason": null
+  },
+  "1e92209e-dd82-4057-8fd0-f62370e4932e": {
+    "id": "1e92209e-dd82-4057-8fd0-f62370e4932e",
+    "name": "Phase 5 - recovery",
+    "scenario_key": "recovery",
+    "policy_mode": "fixed",
+    "status": "failed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 4.0,
+      "durationSeconds": 40,
+      "targetService": "heavy_compute",
+      "degradeAfterSeconds": 10.0,
+      "degradeDurationSeconds": 12.0
+    },
+    "runner_id": null,
+    "started_at": "2026-12-23T12:05:39.693996Z",
+    "ended_at": "2026-12-23T12:05:45.480981Z",
+    "created_at": "2026-12-23T12:05:39.561748Z",
+    "summary": {
+      "degradation": {
+        "targetService": "heavy_compute",
+        "scenarioKey": "recovery",
+        "degradeAfterSeconds": 10.0,
+        "degradeDurationSeconds": 12.0,
+        "previousDegradedActive": false,
+        "activated": false,
+        "restored": true,
+        "restorationStatus": "restored"
+      }
+    },
+    "failure_reason": "experiment_start_failed: SharedExperimentEpochError"
+  },
+  "ad02c7b4-b576-48df-828c-8e5438f0fa26": {
+    "id": "ad02c7b4-b576-48df-828c-8e5438f0fa26",
+    "name": "Phase5 recovery retry",
+    "scenario_key": "recovery",
+    "policy_mode": "fixed",
+    "status": "failed",
+    "configuration": {
+      "automaticEnforcement": false,
+      "seed": 4242
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 4.0,
+      "durationSeconds": 40,
+      "targetService": "heavy_compute",
+      "degradeAfterSeconds": 10.0,
+      "degradeDurationSeconds": 12.0
+    },
+    "runner_id": null,
+    "started_at": "2026-12-23T12:08:46.272509Z",
+    "ended_at": "2026-12-23T12:08:52.490970Z",
+    "created_at": "2026-12-23T12:08:08.142614Z",
+    "summary": {
+      "degradation": {
+        "targetService": "heavy_compute",
+        "scenarioKey": "recovery",
+        "degradeAfterSeconds": 10.0,
+        "degradeDurationSeconds": 12.0,
+        "previousDegradedActive": false,
+        "activated": false,
+        "restored": true,
+        "restorationStatus": "restored"
+      }
+    },
+    "failure_reason": "experiment_start_failed: SharedExperimentEpochError"
+  },
+  "b611a194-6ac0-4d2f-ae2c-a359f0a9cc24": {
+    "id": "b611a194-6ac0-4d2f-ae2c-a359f0a9cc24",
+    "name": "Phase 5 - recovery",
+    "scenario_key": "recovery",
+    "policy_mode": "fixed",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 4.0,
+      "durationSeconds": 40,
+      "targetService": "heavy_compute",
+      "degradeAfterSeconds": 10.0,
+      "degradeDurationSeconds": 12.0
+    },
+    "runner_id": "locust-15384",
+    "started_at": "2026-12-23T12:20:14.031952Z",
+    "ended_at": "2026-12-23T12:21:00.591087Z",
+    "created_at": "2026-12-23T12:20:13.969174Z",
+    "summary": {
+      "runnerId": "locust-15384",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 47,
+      "rowsSubmitted": 470,
+      "degradation": {
+        "targetService": "heavy_compute",
+        "scenarioKey": "recovery",
+        "degradeAfterSeconds": 10.0,
+        "degradeDurationSeconds": 12.0,
+        "previousDegradedActive": false,
+        "activated": true,
+        "restored": true,
+        "restorationStatus": "restored"
+      }
+    },
+    "failure_reason": null
+  },
+  "fb7040e7-45c1-4df6-b84f-78f0225bb758": {
+    "id": "fb7040e7-45c1-4df6-b84f-78f0225bb758",
+    "name": "Phase 5 - gradual_load_increase",
+    "scenario_key": "ramp_up",
+    "policy_mode": "adaptive",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 5.0,
+      "durationSeconds": 40,
+      "targetService": null,
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-28564",
+    "started_at": "2026-12-23T12:24:07.872748Z",
+    "ended_at": "2026-12-23T12:24:55.006117Z",
+    "created_at": "2026-12-23T12:24:07.826754Z",
+    "summary": {
+      "runnerId": "locust-28564",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 94,
+      "rowsSubmitted": 940
+    },
+    "failure_reason": null
+  },
+  "7e2bd490-6613-45ac-9159-6f77acc35fa9": {
+    "id": "7e2bd490-6613-45ac-9159-6f77acc35fa9",
+    "name": "Phase 5 - sustained_high_load",
+    "scenario_key": "sustained_load",
+    "policy_mode": "adaptive",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 30,
+      "spawnRate": 5.0,
+      "durationSeconds": 30,
+      "targetService": null,
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-20488",
+    "started_at": "2026-12-23T12:24:55.236213Z",
+    "ended_at": "2026-12-23T12:25:29.590233Z",
+    "created_at": "2026-12-23T12:24:55.209075Z",
+    "summary": {
+      "runnerId": "locust-20488",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 129,
+      "rowsSubmitted": 1290
+    },
+    "failure_reason": null
+  },
+  "b80d3651-021e-40ca-a3d6-ecb20b75e08a": {
+    "id": "b80d3651-021e-40ca-a3d6-ecb20b75e08a",
+    "name": "Phase 5 - service_degradation",
+    "scenario_key": "degraded_service",
+    "policy_mode": "adaptive",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 5.0,
+      "durationSeconds": 30,
+      "targetService": "heavy_compute",
+      "degradeAfterSeconds": null,
+      "degradeDurationSeconds": null
+    },
+    "runner_id": "locust-14916",
+    "started_at": "2026-12-23T12:25:30.120388Z",
+    "ended_at": "2026-12-23T12:26:05.053788Z",
+    "created_at": "2026-12-23T12:25:30.097241Z",
+    "summary": {
+      "runnerId": "locust-14916",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 164,
+      "rowsSubmitted": 1640,
+      "degradation": {
+        "targetService": "heavy_compute",
+        "scenarioKey": "degraded_service",
+        "degradeAfterSeconds": 5.0,
+        "degradeDurationSeconds": null,
+        "previousDegradedActive": false,
+        "activated": true,
+        "restored": true,
+        "restorationStatus": "restored"
+      }
+    },
+    "failure_reason": null
+  },
+  "0786aa6e-2ea3-4340-a5cd-766a0e27a4ec": {
+    "id": "0786aa6e-2ea3-4340-a5cd-766a0e27a4ec",
+    "name": "Phase 5 - recovery",
+    "scenario_key": "recovery",
+    "policy_mode": "adaptive",
+    "status": "completed",
+    "configuration": {
+      "seed": 4242,
+      "automaticEnforcement": false,
+      "phase": "5"
+    },
+    "traffic_config": {
+      "users": 20,
+      "spawnRate": 4.0,
+      "durationSeconds": 40,
+      "targetService": "heavy_compute",
+      "degradeAfterSeconds": 10.0,
+      "degradeDurationSeconds": 12.0
+    },
+    "runner_id": "locust-17880",
+    "started_at": "2026-12-23T12:26:05.462860Z",
+    "ended_at": "2026-12-23T12:26:51.407194Z",
+    "created_at": "2026-12-23T12:26:05.210289Z",
+    "summary": {
+      "runnerId": "locust-17880",
+      "exitCode": 0,
+      "stoppedBy": "runner",
+      "cyclesCompleted": 210,
+      "rowsSubmitted": 2100,
+      "degradation": {
+        "targetService": "heavy_compute",
+        "scenarioKey": "recovery",
+        "degradeAfterSeconds": 10.0,
+        "degradeDurationSeconds": 12.0,
+        "previousDegradedActive": false,
+        "activated": true,
+        "restored": true,
+        "restorationStatus": "restored"
+      }
+    },
+    "failure_reason": null
+  }
+}

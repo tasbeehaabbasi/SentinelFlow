@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
+
+from .control import validate_control_secret
 
 VALID_PRIORITIES = frozenset({"critical", "normal", "background"})
 
@@ -27,6 +29,14 @@ CANONICAL_SERVICE_KEYS: Tuple[str, ...] = (
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_HEALTH_ENDPOINT = "/health"
 DEFAULT_METRICS_ENDPOINT = "/metrics"
+
+
+def default_control_port_for(service_port: int) -> int:
+    """Derive a non-colliding loopback control port from a service's HTTP port."""
+    candidate = service_port + 10000
+    if candidate <= 65535:
+        return candidate
+    return service_port - 10000
 
 # Canonical service-specific workload routes (in addition to /work, /status, /health, /metrics).
 SERVICE_WORKLOAD_ROUTES: Dict[str, Tuple[Tuple[str, str], ...]] = {
@@ -102,6 +112,9 @@ class ServiceProfile:
     port: int
     host: str = DEFAULT_HOST
     base_url: Optional[str] = None
+    control_host: str = DEFAULT_HOST
+    control_port: Optional[int] = None
+    control_secret: Optional[str] = field(default=None, repr=False)
     enabled: bool = True
     ready: bool = True
     health_endpoint: str = DEFAULT_HEALTH_ENDPOINT
@@ -155,6 +168,34 @@ class ServiceProfile:
         if not resolved_url.startswith(("http://", "https://")):
             raise ValueError(f"base_url must start with http:// or https://, got {resolved_url!r}")
         object.__setattr__(self, "base_url", resolved_url)
+
+        if self.control_host != DEFAULT_HOST:
+            raise ValueError("control_host must be '127.0.0.1'")
+        resolved_control_port = (
+            default_control_port_for(self.port)
+            if self.control_port is None
+            else self.control_port
+        )
+        if (
+            isinstance(resolved_control_port, bool)
+            or not isinstance(resolved_control_port, int)
+            or not (1 <= resolved_control_port <= 65535)
+        ):
+            raise ValueError(
+                f"control_port must be an integer between 1 and 65535, got {resolved_control_port!r}"
+            )
+        if resolved_control_port == self.port:
+            raise ValueError(
+                f"control_port ({resolved_control_port}) cannot equal service port ({self.port}) for {self.key!r}"
+            )
+        object.__setattr__(self, "control_port", resolved_control_port)
+
+        if self.control_secret is not None:
+            object.__setattr__(
+                self,
+                "control_secret",
+                validate_control_secret(self.control_secret),
+            )
 
         if not self.health_endpoint.startswith("/"):
             raise ValueError("health_endpoint must start with '/'")
@@ -465,6 +506,8 @@ def load_service_profile(
 
     global_seed = _parse_int(source_env, "SENTINELFLOW_SEED", base.random_seed)
     service_seed = _parse_int(source_env, f"{prefix}SEED", global_seed)
+    control_port = _parse_int(source_env, f"{prefix}CONTROL_PORT", None)
+    control_secret = source_env.get("SENTINELFLOW_INTERNAL_CONTROL_SECRET")
 
     return replace(
         base,
@@ -476,6 +519,9 @@ def load_service_profile(
         host=host,
         port=port,
         base_url=base_url,
+        control_host=DEFAULT_HOST,
+        control_port=control_port,
+        control_secret=control_secret,
         enabled=_parse_bool(source_env, f"{prefix}ENABLED", base.enabled),
         ready=_parse_bool(source_env, f"{prefix}READY", base.ready),
         base_latency_ms=_parse_float(
@@ -534,11 +580,26 @@ def load_service_profile(
 def load_all_service_profiles(
     env: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, ServiceProfile]:
-    """Load all five canonical service profiles in canonical order."""
-    return {
+    """Load all five canonical service profiles and validate port non-collision."""
+    profiles = {
         key: load_service_profile(key, env=env)
         for key in CANONICAL_SERVICE_KEYS
     }
+    seen_ports: Dict[int, str] = {}
+    for key, profile in profiles.items():
+        if profile.port in seen_ports:
+            raise ValueError(
+                f"Port collision between {seen_ports[profile.port]} and {key} HTTP port {profile.port}"
+            )
+        seen_ports[profile.port] = f"{key}.port"
+    for key, profile in profiles.items():
+        assert profile.control_port is not None
+        if profile.control_port in seen_ports:
+            raise ValueError(
+                f"Control port collision between {seen_ports[profile.control_port]} and {key} control port {profile.control_port}"
+            )
+        seen_ports[profile.control_port] = f"{key}.control_port"
+    return profiles
 
 
 class ServiceProfileRegistryLoader:

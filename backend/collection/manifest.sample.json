@@ -1,0 +1,36 @@
+{
+  "updatedAt": "2026-12-19T00:00:00Z",
+  "runs": {
+    "Q-01-01": {
+      "run_id": "Q-01-01",
+      "campaign": "qualification",
+      "experiment_id": "11111111-1111-4111-8111-111111111111",
+      "scenario_key": "normal",
+      "target_service": null,
+      "users": 5,
+      "spawn_rate": 2.0,
+      "duration_seconds": 60,
+      "degrade_after_seconds": null,
+      "degrade_duration_seconds": null,
+      "seed": 1101001,
+      "collection_batch": "m6_qualification_v1",
+      "split": "qualification_only_exclude_from_final_eval",
+      "run_order": 3,
+      "started_at": "2026-12-19T00:00:02Z",
+      "completed_at": "2026-12-19T00:01:03Z",
+      "terminal_status": "completed",
+      "evidence_complete": true,
+      "dropped_count": 0,
+      "rejected_count": 0,
+      "stale_sample_count": 0,
+      "last_persistence_error": null,
+      "restoration_status": "not_required",
+      "metrics_retrieval_status": "ok",
+      "retrieved_sample_count": 610,
+      "cooldown_completed": true,
+      "verified_complete": true,
+      "ambiguous": false,
+      "failure_detail": null
+    }
+  }
+}

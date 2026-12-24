@@ -1,0 +1,5 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,POST heavy_compute/compute,CatchResponseError('Missing or invalid X-Request-ID response header'),1,2026-12-23T13:15:22Z,2026-12-23T13:15:22Z
+GET,GET query/search,CatchResponseError('Missing or invalid X-Request-ID response header'),2,2026-12-23T13:15:22Z,2026-12-23T13:15:27Z
+POST,POST worker/jobs,CatchResponseError('Missing or invalid X-Request-ID response header'),1,2026-12-23T13:15:22Z,2026-12-23T13:15:22Z
+POST,POST core_api/process,CatchResponseError('Missing or invalid X-Request-ID response header'),7,2026-12-23T13:15:21Z,2026-12-23T13:15:35Z
