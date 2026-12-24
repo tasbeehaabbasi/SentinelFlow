@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
 import { MotionConfig } from "framer-motion";
+import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ControllerDecisionsPage } from "./pages/ControllerDecisionsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PredictionsPage } from "./pages/PredictionsPage";
 import { ServicesPage } from "./pages/ServicesPage";
 import { SimulationCenterPage } from "./pages/SimulationCenterPage";
 
-type AppRoute = "/" | "/services" | "/experiments" | "/predictions" | "/controller";
+type AppRoute = "/" | "/services" | "/experiments" | "/predictions" | "/controller" | "/analytics";
 
 function normalizeRoute(pathname: string): AppRoute {
   if (pathname.startsWith("/services")) return "/services";
   if (pathname.startsWith("/experiments")) return "/experiments";
   if (pathname.startsWith("/predictions")) return "/predictions";
   if (pathname.startsWith("/controller")) return "/controller";
+  if (pathname.startsWith("/analytics")) return "/analytics";
   return "/";
 }
 
@@ -48,6 +50,8 @@ export function App() {
         <PredictionsPage onNavigate={navigate} />
       ) : route === "/controller" ? (
         <ControllerDecisionsPage onNavigate={navigate} />
+      ) : route === "/analytics" ? (
+        <AnalyticsPage onNavigate={navigate} />
       ) : (
         <OverviewPage onNavigate={navigate} />
       )}
