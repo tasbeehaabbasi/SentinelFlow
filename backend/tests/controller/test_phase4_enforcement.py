@@ -16,25 +16,30 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-import os
 
 from app.controller.controller import EXPECTED_MODEL_VERSION, AdaptiveController
 from app.controller.authorization import AutomaticEnforcementGate
+from app.controller.coordinator import ControllerCoordinator
+from app.controller.engine_models import ControllerConfig
 from app.controller.integration import (
     ControllerIntegration,
     GatewayPolicyEnforcer,
     _EnforcementResult,
 )
 from app.controller.models import ControllerDecisionState
-from app.controller.risk_policy import DEFAULT_RISK_POLICY, RiskPolicy
-from app.gateway.policy import PolicyApplicationResult
+from app.gateway.policy import PolicyVersionTracker
+from app.gateway.registry import ServiceRegistry
+from app.monitoring.lifecycle import ExperimentLifecycle
+from app.monitoring.models import ExperimentRecord, PersistenceStatus
+from app.monitoring.repositories import ActiveExperimentConflictError
 from app.predictor.contracts import PredictionResult
+from tests.gateway.fake_traffic import FakeTrafficManager
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -60,8 +65,34 @@ class TestAutomaticEnforcementAuthorization:
 GOOD_VERSION = EXPECTED_MODEL_VERSION
 
 
+class _Clock:
+    def __init__(self, start_mono: float = 1000.0) -> None:
+        self.mono = start_mono
+        self.utc = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+
+    def advance(self, seconds: float) -> None:
+        self.mono += seconds
+        self.utc = self.utc + timedelta(seconds=seconds)
+
+    def now_utc(self) -> datetime:
+        return self.utc
+
+    def monotonic(self) -> float:
+        return self.mono
+
+
 def _utc() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _valid_features() -> Dict[str, Any]:
+    return {
+        "cpu": 45.0,
+        "latencyMs": 120.0,
+        "rps": 25.0,
+        "errorRate": 0.01,
+        "queueDepth": 2,
+    }
 
 
 def _make_prediction(
@@ -72,40 +103,71 @@ def _make_prediction(
     model_version: str = GOOD_VERSION,
     service_id: Optional[UUID] = None,
     reason: Optional[str] = None,
+    input_features: Optional[Dict[str, Any]] = None,
+    observed_at: Optional[datetime] = None,
 ) -> PredictionResult:
     from app.monitoring.models import service_id_for_key
 
     svc_id = service_id or service_id_for_key("identity")
     exp_id = experiment_id or uuid4()
-    obs = datetime.now(timezone.utc)
+    obs = observed_at or _utc()
+    feats = _valid_features() if input_features is None else input_features
     if status == "available":
         return PredictionResult(
             service_id=svc_id,
             experiment_id=exp_id,
-            observation_window_start=obs,
+            observation_window_start=obs - timedelta(seconds=10),
             observation_window_end=obs,
             model_version=model_version,
             status="available",
             risk_score=risk_score,
             risk_label="critical",
+            input_features=feats,
         )
     return PredictionResult(
         service_id=svc_id,
         experiment_id=exp_id,
-        observation_window_start=obs,
+        observation_window_start=obs - timedelta(seconds=10),
         observation_window_end=obs,
         model_version=model_version,
         status=status,
         risk_score=None,
+        input_features=feats,
         reason=reason or "test unavailable",
     )
 
 
-def _make_controller() -> AdaptiveController:
+def _make_registry() -> ServiceRegistry:
+    return ServiceRegistry.from_defaults()
+
+
+def _make_traffic(registry: ServiceRegistry) -> FakeTrafficManager:
+    return FakeTrafficManager.from_config(
+        {s.key: s.configured_rps_limit for s in registry.list()}
+    )
+
+
+def _make_controller(
+    *,
+    config: Optional[ControllerConfig] = None,
+    clock: Optional[_Clock] = None,
+    registry: Optional[ServiceRegistry] = None,
+    traffic_manager: Optional[FakeTrafficManager] = None,
+    version_tracker: Optional[PolicyVersionTracker] = None,
+    evidence_incomplete_callback: Optional[Any] = None,
+) -> AdaptiveController:
+    clk = clock or _Clock()
+    reg = registry or _make_registry()
+    tm = traffic_manager if traffic_manager is not None else _make_traffic(reg)
     return AdaptiveController(
-        risk_policy=DEFAULT_RISK_POLICY,
+        config=config or ControllerConfig(),
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=version_tracker or PolicyVersionTracker(),
+        evidence_incomplete_callback=evidence_incomplete_callback,
         expected_model_version=GOOD_VERSION,
-        clock=_utc,
+        clock=clk.now_utc,
+        monotonic_clock=clk.monotonic,
     )
 
 
@@ -158,6 +220,9 @@ def _make_integration(
     repo: Optional[Any] = None,
     *,
     registry: Optional[Any] = None,
+    traffic_manager: Optional[Any] = None,
+    policy_state_repo: Optional[Any] = None,
+    evidence_incomplete_callback: Optional[Any] = None,
 ) -> ControllerIntegration:
     from app.monitoring.models import CANONICAL_SERVICE_KEYS, service_id_for_key
 
@@ -167,15 +232,19 @@ def _make_integration(
                 return key
         return None
 
-    ctrl = controller or _make_controller()
-    reg = registry or _make_registry_mock()
+    reg = registry or (controller._registry if controller is not None and controller._registry is not None else _make_registry())
+    tm = traffic_manager if traffic_manager is not None else (controller._traffic_manager if controller is not None else None)
+    ctrl = controller or _make_controller(registry=reg, traffic_manager=tm)
     return ControllerIntegration(
         ctrl,
         _resolve,
         enforcer=enforcer,
         authorization_gate=AutomaticEnforcementGate(enabled=enforcer is not None),
         control_event_repository=repo,
+        policy_state_repository=policy_state_repo,
         registry=reg,
+        traffic_manager=tm if tm is not None else ctrl._traffic_manager,
+        evidence_incomplete_callback=evidence_incomplete_callback,
     )
 
 
@@ -268,62 +337,61 @@ class TestReduceEnforcement:
 class TestRecoverEnforcement:
     @pytest.mark.asyncio
     async def test_recover_proposal_calls_enforcer(self) -> None:
-        """After sustained low risk, a RECOVER decision must invoke the enforcer."""
-        policy = RiskPolicy(consecutive_low_risk_before_recover=3)
-        ctrl = AdaptiveController(
-            risk_policy=policy,
-            expected_model_version=GOOD_VERSION,
-            clock=_utc,
+        """After sustained low risk + 10s wait, a RECOVER decision invokes the enforcer."""
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        tracker = PolicyVersionTracker()
+        config = ControllerConfig(recovery_consecutive_samples=3, recovery_interval_seconds=10.0)
+        ctrl = _make_controller(
+            config=config,
+            clock=clk,
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
         )
-        enforcer = _make_enforcer(applied=True)
+        enforcer = GatewayPolicyEnforcer(
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+        )
         repo = _make_repo()
-        integration = _make_integration(ctrl, enforcer=enforcer, repo=repo)
+        integration = ControllerIntegration(
+            ctrl,
+            lambda svc_id: "identity",
+            enforcer=enforcer,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+            control_event_repository=repo,
+            registry=reg,
+            traffic_manager=tm,
+        )
 
         exp_id = uuid4()
         integration.register_experiment_explicit(exp_id, "adaptive")
 
-        # First, reduce to get below baseline
-        pred_reduce = _make_prediction(risk_score=0.80, experiment_id=exp_id)
-        await integration._dispatch(pred_reduce)
-        enforcer.reset_mock()
-
-        # Advance monotonic clock past cooldown
-        with patch.object(ctrl, "_monotonic_clock", return_value=1000.0):
-            pass  # manual approach below
-
-        # Use a fresh controller with controllable monotonic clock
-        mono_time = [1000.0]
-
-        def _mono() -> float:
-            return mono_time[0]
-
-        ctrl2 = AdaptiveController(
-            risk_policy=policy,
-            expected_model_version=GOOD_VERSION,
-            clock=_utc,
-            monotonic_clock=_mono,
+        # 1. Reduce from 80 -> 64 and apply
+        await integration._dispatch(
+            _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc())
         )
-        enforcer2 = _make_enforcer(applied=True)
-        repo2 = _make_repo()
-        integration2 = _make_integration(ctrl2, enforcer=enforcer2, repo=repo2)
-        exp_id2 = uuid4()
-        integration2.register_experiment_explicit(exp_id2, "adaptive", {"identity": 80.0})
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
 
-        # Reduce first
-        pred_r = _make_prediction(risk_score=0.80, experiment_id=exp_id2)
-        await integration2._dispatch(pred_r)
-        enforcer2.reset_mock()
-
-        # Advance past cooldown
-        mono_time[0] += 100.0
-
-        # Send 3 consecutive low-risk predictions
+        clk.advance(10.0)
+        # 2. 3 consecutive low-risk samples -> 3rd enters recovery (MONITOR, no increment yet)
         for _ in range(3):
-            pred_low = _make_prediction(risk_score=0.10, experiment_id=exp_id2)
-            await integration2._dispatch(pred_low)
+            await integration._dispatch(
+                _make_prediction(risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc())
+            )
+            clk.advance(1.0)
+        assert integration.stats()["enforcementApplied"] == 1
 
-        # The 3rd should be RECOVER
-        assert integration2.stats()["enforcementApplied"] >= 1
+        # 3. Wait 10s recovery interval -> next sample proposes & applies RECOVER (64 + 8 = 72)
+        clk.advance(10.0)
+        await integration._dispatch(
+            _make_prediction(risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc())
+        )
+        assert integration.stats()["enforcementApplied"] == 2
+        assert tm.snapshot("identity").refill_rate == pytest.approx(72.0)
 
 
 # ---------------------------------------------------------------------------
@@ -348,19 +416,18 @@ class TestNonActionableDecisions:
 
     @pytest.mark.asyncio
     async def test_monitor_does_not_call_enforcer(self) -> None:
-        """With consecutive_high_risk_before_reduce=2, first sample is MONITOR."""
-        policy = RiskPolicy(consecutive_high_risk_before_reduce=2)
-        ctrl = AdaptiveController(
-            risk_policy=policy,
-            expected_model_version=GOOD_VERSION,
-            clock=_utc,
-        )
+        """Low-risk accumulation below baseline produces MONITOR and never enforces."""
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm)
         enforcer = _make_enforcer()
-        integration = _make_integration(ctrl, enforcer=enforcer)
+        integration = _make_integration(ctrl, enforcer=enforcer, registry=reg, traffic_manager=tm)
 
         exp_id = uuid4()
         integration.register_experiment_explicit(exp_id, "adaptive")
-        pred = _make_prediction(risk_score=0.80, experiment_id=exp_id)
+        tm.update_service_policy("identity", 64.0)  # Below baseline so low risk enters MONITOR
+        pred = _make_prediction(risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc())
         await integration._dispatch(pred)
 
         enforcer.apply.assert_not_called()
@@ -694,9 +761,11 @@ class TestIsolation:
         """Enforcement for one service does not affect another service's state."""
         from app.monitoring.models import service_id_for_key
 
-        ctrl = _make_controller()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        ctrl = _make_controller(registry=reg, traffic_manager=tm)
         enforcer = _make_enforcer(applied=True)
-        integration = _make_integration(ctrl, enforcer=enforcer)
+        integration = _make_integration(ctrl, enforcer=enforcer, registry=reg, traffic_manager=tm)
 
         exp_id = uuid4()
         ctrl.register_experiment(exp_id, "adaptive", {"identity": 80.0, "worker": 30.0})
@@ -709,8 +778,9 @@ class TestIsolation:
         await integration._dispatch(pred_id)
 
         # Worker should still be at baseline
+        assert tm.snapshot("worker").refill_rate == 30.0
         worker_state = ctrl.get_service_state(exp_id, "worker")
-        assert worker_state is None or worker_state.current_rps == 30.0
+        assert worker_state is None
 
     @pytest.mark.asyncio
     async def test_close_experiment_then_new_experiment_isolated(self) -> None:
@@ -824,3 +894,333 @@ class TestStats:
             await integration._dispatch(pred)
 
         assert integration.stats()["dispatched"] == 3
+
+
+# ---------------------------------------------------------------------------
+# J. Integrated invariants: gate off, rejected acknowledgement, resets, evidence
+# ---------------------------------------------------------------------------
+
+
+class TestIntegratedControllerGuarantees:
+    @pytest.mark.asyncio
+    async def test_gate_off_with_real_enforcer_never_changes_gateway_limit(self) -> None:
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        tracker = PolicyVersionTracker()
+        ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm, version_tracker=tracker)
+        enforcer = GatewayPolicyEnforcer(
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            authorization_gate=AutomaticEnforcementGate(enabled=False),
+        )
+        policy_repo = AsyncMock()
+        policy_repo.insert_runtime_proposal.return_value = True
+        integration = ControllerIntegration(
+            ctrl,
+            lambda svc_id: "identity",
+            enforcer=enforcer,
+            authorization_gate=AutomaticEnforcementGate(enabled=False),
+            control_event_repository=_make_repo(),
+            policy_state_repository=policy_repo,
+            registry=reg,
+            traffic_manager=tm,
+        )
+
+        exp_id = uuid4()
+        integration.register_experiment_explicit(exp_id, "adaptive")
+        tm.policy_updates.clear()
+
+        for _ in range(3):
+            await integration._dispatch(
+                _make_prediction(risk_score=0.90, experiment_id=exp_id, observed_at=clk.now_utc())
+            )
+            clk.advance(1.0)
+
+        assert tm.snapshot("identity").refill_rate == 80.0
+        assert tm.policy_updates == []
+        assert tracker.last_version("identity") == 0
+        assert integration.stats()["enforcementApplied"] == 0
+        assert policy_repo.activate_runtime_policy.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_rejected_proposal_does_not_advance_cooldown_or_recovery(self) -> None:
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm)
+        enforcer = _make_enforcer(applied=False)
+        repo = _make_repo()
+        policy_repo = AsyncMock()
+        policy_repo.insert_runtime_proposal.return_value = True
+
+        integration = ControllerIntegration(
+            ctrl,
+            lambda svc_id: "identity",
+            enforcer=enforcer,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+            control_event_repository=repo,
+            policy_state_repository=policy_repo,
+            registry=reg,
+            traffic_manager=tm,
+        )
+
+        exp_id = uuid4()
+        integration.register_experiment_explicit(exp_id, "adaptive")
+
+        await integration._dispatch(
+            _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc())
+        )
+        assert integration.stats()["enforcementRejected"] == 1
+        st = ctrl.get_service_state(exp_id, "identity")
+        assert st is not None
+        assert st.last_policy_change_monotonic is None
+
+        # Only 1s later (< 5s cooldown): rejected proposal did not start cooldown, so it proposes again
+        clk.advance(1.0)
+        d2 = await integration.apply_phase4_policy_proposal(
+            _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d2.decision_state == ControllerDecisionState.REDUCE
+        assert policy_repo.activate_runtime_policy.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_back_to_back_adaptive_experiments_reset_limits_and_preserve_version_tracker(self) -> None:
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        tracker = PolicyVersionTracker()
+        ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm, version_tracker=tracker)
+        enforcer = GatewayPolicyEnforcer(
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+        )
+        integration = ControllerIntegration(
+            ctrl,
+            lambda svc_id: "identity",
+            enforcer=enforcer,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+            control_event_repository=_make_repo(),
+            registry=reg,
+            traffic_manager=tm,
+        )
+
+        exp_a = uuid4()
+        integration.register_experiment_explicit(exp_a, "adaptive")
+        # Duplicate registration (as from router.py) must not reset again
+        tm.policy_updates.clear()
+        integration.register_experiment_explicit(exp_a, "adaptive")
+        assert tm.policy_updates == []
+
+        await integration._dispatch(
+            _make_prediction(risk_score=0.80, experiment_id=exp_a, observed_at=clk.now_utc())
+        )
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+        assert tracker.last_version("identity") == 1
+
+        # Closing exp_a resets every service back to baseline, preserves version_tracker
+        integration.close_experiment(exp_a)
+        assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+        assert tracker.last_version("identity") == 1
+
+        clk.advance(1.0)
+        exp_b = uuid4()
+        integration.register_experiment_explicit(exp_b, "adaptive")
+        assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+
+        d_b = await integration.apply_phase4_policy_proposal(
+            _make_prediction(risk_score=0.80, experiment_id=exp_b, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d_b.decision_state == ControllerDecisionState.REDUCE
+        assert d_b.proposed_policy_version == 2
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+        assert tracker.last_version("identity") == 2
+
+    @pytest.mark.asyncio
+    async def test_rejected_start_and_stop_of_old_experiment_keep_live_limits_intact(self) -> None:
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        tracker = PolicyVersionTracker()
+        ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm, version_tracker=tracker)
+        enforcer = GatewayPolicyEnforcer(
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+        )
+        integration = ControllerIntegration(
+            ctrl,
+            lambda svc_id: "identity",
+            enforcer=enforcer,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+            control_event_repository=_make_repo(),
+            registry=reg,
+            traffic_manager=tm,
+        )
+
+        exp_a = uuid4()
+        exp_b = uuid4()
+        exp_old = uuid4()
+        rec_a = ExperimentRecord(
+            id=exp_a,
+            name="live",
+            scenario_key="normal",
+            policy_mode="adaptive",
+            status="running",
+            configuration={},
+            traffic_config={"users": 5, "spawnRate": 1.0, "durationSeconds": 20},
+            created_at=clk.now_utc(),
+        )
+        rec_b = ExperimentRecord(
+            id=exp_b,
+            name="conflicting",
+            scenario_key="normal",
+            policy_mode="fixed",
+            status="queued",
+            configuration={},
+            traffic_config={"users": 5, "spawnRate": 1.0, "durationSeconds": 20},
+            created_at=clk.now_utc(),
+        )
+        exp_repo = MagicMock()
+        exp_repo.get_by_id = AsyncMock(side_effect=lambda eid: rec_b if eid == exp_b else rec_a)
+        exp_repo.get_active = AsyncMock(return_value=rec_a)
+
+        collector = MagicMock()
+        collector.active_experiment_id = exp_a
+        collector.running = True
+        sink = MagicMock()
+        sink.status_for_experiment.return_value = PersistenceStatus(
+            db_connected=True,
+            buffer_size=0,
+            buffer_capacity=2000,
+            dropped_count=0,
+            rejected_count=0,
+            evidence_incomplete=False,
+        )
+        runner = MagicMock()
+        runner.start = AsyncMock()
+        lifecycle = ExperimentLifecycle(
+            repository=exp_repo,
+            collector=collector,
+            persistence_sink=sink,
+            runner=runner,
+            controller_integration=integration,
+        )
+
+        # Start & reduce live exp_a -> 64.0
+        integration.register_experiment_explicit(exp_a, "adaptive")
+        await integration._dispatch(
+            _make_prediction(risk_score=0.80, experiment_id=exp_a, observed_at=clk.now_utc())
+        )
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+
+        # Rejected start for exp_b (409 conflict) must not touch live limits
+        with pytest.raises(ActiveExperimentConflictError):
+            await lifecycle.start(exp_b)
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+
+        # Closing an unknown/old experiment must not touch live limits
+        integration.close_experiment(exp_old)
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+
+        # Calling router's secondary register_experiment_explicit for exp_a must not reset limits
+        integration.register_experiment_explicit(exp_a, "adaptive")
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+
+    @pytest.mark.asyncio
+    async def test_lost_control_event_or_policy_state_write_marks_evidence_incomplete(self) -> None:
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        tracker = PolicyVersionTracker()
+        incomplete = []
+        cb = lambda eid, reason: incomplete.append((eid, reason))
+
+        ctrl = _make_controller(
+            clock=clk,
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            evidence_incomplete_callback=cb,
+        )
+        enforcer = GatewayPolicyEnforcer(
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+        )
+        repo = _make_repo()
+        repo.update_applied_policy.return_value = False
+        policy_repo = AsyncMock()
+        policy_repo.insert_runtime_proposal.return_value = False
+
+        integration = ControllerIntegration(
+            ctrl,
+            lambda svc_id: "identity",
+            enforcer=enforcer,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+            control_event_repository=repo,
+            policy_state_repository=policy_repo,
+            registry=reg,
+            traffic_manager=tm,
+            evidence_incomplete_callback=cb,
+        )
+        exp_id = uuid4()
+        integration.register_experiment_explicit(exp_id, "adaptive")
+        await integration._dispatch(
+            _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc())
+        )
+
+        # Enforcement still succeeded even with lost DB writes
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+        assert integration.stats()["enforcementApplied"] == 1
+        assert integration.stats()["persistenceUpdateFailures"] == 2
+        assert [r for _, r in incomplete] == [
+            "policy_state_proposal_lost",
+            "control_event_update_lost",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_running_app_path_never_calls_evaluate_service(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _forbid(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("ControllerCoordinator.evaluate_service() must not be called")
+
+        monkeypatch.setattr(ControllerCoordinator, "evaluate_service", _forbid)
+
+        clk = _Clock()
+        reg = _make_registry()
+        tm = _make_traffic(reg)
+        tracker = PolicyVersionTracker()
+        ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm, version_tracker=tracker)
+        enforcer = GatewayPolicyEnforcer(
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+        )
+        integration = ControllerIntegration(
+            ctrl,
+            lambda svc_id: "identity",
+            enforcer=enforcer,
+            authorization_gate=AutomaticEnforcementGate(enabled=True),
+            control_event_repository=_make_repo(),
+            registry=reg,
+            traffic_manager=tm,
+        )
+        exp_id = uuid4()
+        integration.register_experiment_explicit(exp_id, "adaptive")
+        integration.on_prediction_available(
+            _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc())
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)

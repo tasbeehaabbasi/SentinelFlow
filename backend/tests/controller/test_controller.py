@@ -1,29 +1,61 @@
-"""Comprehensive tests for AdaptiveController — Phase 3 (proposal-only)."""
+"""Comprehensive tests for AdaptiveController wired to AdaptiveControllerEngine & ControllerCoordinator."""
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timezone
-from typing import Any, Optional
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
 
-from app.controller.controller import EXPECTED_MODEL_VERSION, AdaptiveController
-from app.controller.models import ControllerDecisionState, PolicySnapshot
-from app.controller.risk_policy import DEFAULT_RISK_POLICY, RiskPolicy
+from app.controller.controller import (
+    EXPECTED_MODEL_VERSION,
+    RISK_POLICY_VERSION,
+    AdaptiveController,
+)
+from app.controller.engine_models import ControllerConfig
+from app.controller.models import ControllerDecisionState
+from app.gateway.policy import PolicyVersionTracker, apply_policy_proposal, PolicyProposal
+from app.gateway.registry import ServiceRegistry
 from app.predictor.contracts import PredictionResult
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+from tests.gateway.fake_traffic import FakeTrafficManager
 
 GOOD_MODEL_VERSION = EXPECTED_MODEL_VERSION
 BAD_MODEL_VERSION = "sf-wrong-model-version"
 
+_DEFAULT_BASELINES: Dict[str, float] = {
+    "identity": 80.0,
+    "core_api": 60.0,
+    "query": 100.0,
+    "worker": 30.0,
+    "heavy_compute": 20.0,
+}
 
-def _utc(year: int = 2026, month: int = 12, day: int = 20) -> datetime:
-    return datetime(year, month, day, 12, 0, 0, tzinfo=timezone.utc)
+
+class _MutableClock:
+    def __init__(self, start_mono: float = 1000.0) -> None:
+        self.mono = start_mono
+        self.utc = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+
+    def advance(self, seconds: float) -> None:
+        self.mono += seconds
+        self.utc = self.utc + timedelta(seconds=seconds)
+
+    def now_utc(self) -> datetime:
+        return self.utc
+
+    def monotonic(self) -> float:
+        return self.mono
+
+
+def _valid_features() -> Dict[str, Any]:
+    return {
+        "cpu": 45.0,
+        "latencyMs": 120.0,
+        "rps": 25.0,
+        "errorRate": 0.01,
+        "queueDepth": 2,
+    }
 
 
 def make_prediction(
@@ -34,13 +66,15 @@ def make_prediction(
     experiment_id: Optional[UUID] = None,
     model_version: Optional[str] = GOOD_MODEL_VERSION,
     reason: Optional[str] = None,
+    input_features: Optional[Dict[str, Any]] = None,
+    observed_at: Optional[datetime] = None,
 ) -> PredictionResult:
-    """Build a minimal PredictionResult for controller testing."""
+    """Build a PredictionResult with valid features by default unless overridden."""
     sid = service_id or uuid4()
-    eid = experiment_id  # May be None; PredictionResult validator requires reason when not available
-
-    obs_start = _utc()
-    obs_end = _utc()
+    eid = experiment_id
+    obs_end = observed_at or datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+    obs_start = obs_end - timedelta(seconds=10)
+    feats = _valid_features() if input_features is None else input_features
 
     if status == "available":
         return PredictionResult(
@@ -52,43 +86,60 @@ def make_prediction(
             status="available",
             risk_score=risk_score,
             risk_label=None,
-            input_features={},
+            input_features=feats,
             reason=None,
         )
-    else:
-        return PredictionResult(
-            service_id=sid,
-            experiment_id=eid,
-            observation_window_start=obs_start,
-            observation_window_end=obs_end,
-            model_version=model_version,
-            status=status,
-            risk_score=None,
-            risk_label=None,
-            input_features={},
-            reason=reason or f"Test {status} prediction",
-        )
+    return PredictionResult(
+        service_id=sid,
+        experiment_id=eid,
+        observation_window_start=obs_start,
+        observation_window_end=obs_end,
+        model_version=model_version,
+        status=status,
+        risk_score=None,
+        risk_label=None,
+        input_features=feats,
+        reason=reason or f"Test {status} prediction",
+    )
 
 
 def _make_controller(
     *,
-    policy: Optional[RiskPolicy] = None,
+    config: Optional[ControllerConfig] = None,
     repo: Optional[Any] = None,
-    monotonic: Optional[float] = None,
-) -> AdaptiveController:
-    """Create a controller with optional mocked dependencies."""
-    mono_values = [monotonic if monotonic is not None else 1000.0]
-
-    def _mono() -> float:
-        return mono_values[0]
-
-    return AdaptiveController(
-        risk_policy=policy or DEFAULT_RISK_POLICY,
-        repository=repo,
-        expected_model_version=GOOD_MODEL_VERSION,
-        clock=_utc,
-        monotonic_clock=_mono,
+    clock: Optional[_MutableClock] = None,
+    traffic_manager: Optional[Any] = None,
+    registry: Optional[ServiceRegistry] = None,
+    version_tracker: Optional[PolicyVersionTracker] = None,
+    evidence_incomplete_callback: Optional[Any] = None,
+    with_traffic_manager: bool = True,
+) -> tuple[AdaptiveController, _MutableClock, Optional[FakeTrafficManager], PolicyVersionTracker]:
+    clk = clock or _MutableClock()
+    reg = registry or ServiceRegistry.from_defaults()
+    tm = (
+        traffic_manager
+        if traffic_manager is not None
+        else (
+            FakeTrafficManager.from_config(
+                {svc.key: svc.configured_rps_limit for svc in reg.list()}
+            )
+            if with_traffic_manager
+            else None
+        )
     )
+    tracker = version_tracker or PolicyVersionTracker()
+    ctrl = AdaptiveController(
+        config=config or ControllerConfig(),
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+        repository=repo,
+        evidence_incomplete_callback=evidence_incomplete_callback,
+        expected_model_version=GOOD_MODEL_VERSION,
+        clock=clk.now_utc,
+        monotonic_clock=clk.monotonic,
+    )
+    return ctrl, clk, tm, tracker
 
 
 def _register(
@@ -97,676 +148,630 @@ def _register(
     *,
     mode: str = "adaptive",
     baselines: Optional[dict] = None,
+    traffic_manager: Optional[FakeTrafficManager] = None,
 ) -> None:
-    controller.register_experiment(
-        exp_id,
-        mode,
-        baselines or {"identity": 80.0, "core_api": 60.0, "query": 100.0, "worker": 30.0, "heavy_compute": 20.0},
+    resolved = baselines or dict(_DEFAULT_BASELINES)
+    if traffic_manager is not None:
+        for key, limit in resolved.items():
+            if key in traffic_manager.registered_services:
+                traffic_manager.update_service_policy(key, float(limit))
+            else:
+                traffic_manager.register_service(key, float(limit))
+    controller.register_experiment(exp_id, mode, resolved)
+
+
+def _apply_and_ack(
+    ctrl: AdaptiveController,
+    exp_id: UUID,
+    decision,
+    engine_decision,
+    *,
+    registry: ServiceRegistry,
+    tm: FakeTrafficManager,
+    tracker: PolicyVersionTracker,
+) -> bool:
+    assert decision.proposed_rate_limit_rps is not None
+    assert decision.proposed_policy_version is not None
+    res = apply_policy_proposal(
+        PolicyProposal(
+            service_key=decision.service_key,
+            proposed_rate_limit_rps=decision.proposed_rate_limit_rps,
+            version=decision.proposed_policy_version,
+            policy_mode="adaptive",
+            reason=decision.reason,
+        ),
+        registry=registry,
+        traffic_manager=tm,
+        version_tracker=tracker,
     )
+    applied = res.status == "applied"
+    ctrl.acknowledge_decision(exp_id, engine_decision, applied=applied)
+    return applied
 
 
 # ---------------------------------------------------------------------------
-# A. Prediction handling
+# A. Prediction & metrics input handling
 # ---------------------------------------------------------------------------
 
 
 class TestPredictionHandling:
     @pytest.mark.asyncio
     async def test_unavailable_prediction_returns_unavailable_decision(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        pred = make_prediction(status="unavailable", experiment_id=exp_id, reason="metric missing")
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
-
-    @pytest.mark.asyncio
-    async def test_failed_prediction_returns_unavailable_decision(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        pred = make_prediction(status="failed", experiment_id=exp_id, reason="inference error")
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
-
-    @pytest.mark.asyncio
-    async def test_available_prediction_invalid_score_returns_unavailable(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        # Build a prediction with an invalid risk score by bypassing Pydantic validation
-        pred = make_prediction(status="available", risk_score=0.5, experiment_id=exp_id)
-        # Monkey-patch the risk_score after construction (simulate corrupt data)
-        object.__setattr__(pred, "risk_score", None)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
-
-    @pytest.mark.asyncio
-    async def test_wrong_model_version_returns_unavailable(self) -> None:
-        ctrl = _make_controller()
+        ctrl, clk, _, _ = _make_controller()
         exp_id = uuid4()
         _register(ctrl, exp_id)
         pred = make_prediction(
             status="unavailable",
+            risk_score=None,
             experiment_id=exp_id,
-            model_version=BAD_MODEL_VERSION,
-            reason="wrong version test",
+            observed_at=clk.now_utc(),
         )
         decision = await ctrl.process_prediction(pred, service_key="identity")
-        # Wrong model version for available predictions → UNAVAILABLE;
-        # but this one is already unavailable so we get UNAVAILABLE anyway
         assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
+        assert decision.proposed_rate_limit_rps is None
 
     @pytest.mark.asyncio
-    async def test_wrong_model_version_on_available_returns_unavailable(self) -> None:
-        ctrl = _make_controller()
+    async def test_failed_prediction_returns_unavailable_decision(self) -> None:
+        ctrl, clk, _, _ = _make_controller()
+        exp_id = uuid4()
+        _register(ctrl, exp_id)
+        pred = make_prediction(
+            status="failed",
+            risk_score=None,
+            experiment_id=exp_id,
+            observed_at=clk.now_utc(),
+        )
+        decision = await ctrl.process_prediction(pred, service_key="identity")
+        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
+        assert decision.proposed_rate_limit_rps is None
+
+    @pytest.mark.asyncio
+    async def test_available_prediction_invalid_score_returns_unavailable(self) -> None:
+        ctrl, clk, _, _ = _make_controller()
+        exp_id = uuid4()
+        _register(ctrl, exp_id)
+        obs = clk.now_utc()
+        bad_pred = PredictionResult.model_construct(
+            id=uuid4(),
+            experiment_id=exp_id,
+            service_id=uuid4(),
+            created_at=obs,
+            observation_window_start=obs,
+            observation_window_end=obs,
+            model_version=GOOD_MODEL_VERSION,
+            status="available",
+            risk_score=float("nan"),
+            risk_label=None,
+            input_features=_valid_features(),
+            reason=None,
+        )
+        decision = await ctrl.process_prediction(bad_pred, service_key="identity")
+        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
+        assert decision.proposed_rate_limit_rps is None
+
+    @pytest.mark.asyncio
+    async def test_wrong_model_version_returns_unavailable(self) -> None:
+        ctrl, clk, _, _ = _make_controller()
         exp_id = uuid4()
         _register(ctrl, exp_id)
         pred = make_prediction(
             status="available",
             risk_score=0.80,
-            experiment_id=exp_id,
             model_version=BAD_MODEL_VERSION,
+            experiment_id=exp_id,
+            observed_at=clk.now_utc(),
         )
         decision = await ctrl.process_prediction(pred, service_key="identity")
         assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
-        assert "model version" in decision.reason.lower()
+        assert "version" in decision.reason.lower()
 
     @pytest.mark.asyncio
     async def test_no_experiment_registered_returns_unavailable(self) -> None:
-        ctrl = _make_controller()
-        # Deliberately do NOT register the experiment
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=uuid4())
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
-        assert "not registered" in decision.reason.lower()
-
-    @pytest.mark.asyncio
-    async def test_no_experiment_id_in_prediction_returns_unavailable(self) -> None:
-        ctrl = _make_controller()
+        ctrl, clk, _, _ = _make_controller()
         pred = make_prediction(
-            status="unavailable",
-            experiment_id=None,
-            reason="no experiment",
+            status="available",
+            risk_score=0.80,
+            experiment_id=uuid4(),
+            observed_at=clk.now_utc(),
         )
         decision = await ctrl.process_prediction(pred, service_key="identity")
         assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
 
+    @pytest.mark.asyncio
+    async def test_no_experiment_id_in_prediction_returns_unavailable(self) -> None:
+        ctrl, clk, _, _ = _make_controller()
+        pred = make_prediction(
+            status="available",
+            risk_score=0.80,
+            experiment_id=None,
+            observed_at=clk.now_utc(),
+        )
+        decision = await ctrl.process_prediction(pred, service_key="identity")
+        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
+
+    @pytest.mark.asyncio
+    async def test_missing_or_stale_input_features_returns_unavailable_and_resets_recovery(self) -> None:
+        ctrl, clk, tm, _ = _make_controller()
+        assert tm is not None
+        tm.update_service_policy("identity", 64.0)
+        exp_id = uuid4()
+        _register(ctrl, exp_id)
+
+        # Accumulate 2 valid low-risk samples
+        for _ in range(2):
+            d = await ctrl.process_prediction(
+                make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+                service_key="identity",
+            )
+            assert d.decision_state == ControllerDecisionState.MONITOR
+            clk.advance(1.0)
+
+        # Empty input_features -> UNAVAILABLE and resets low-risk streak
+        d_missing = await ctrl.process_prediction(
+            make_prediction(
+                status="available",
+                risk_score=0.10,
+                experiment_id=exp_id,
+                input_features={},
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert d_missing.decision_state == ControllerDecisionState.UNAVAILABLE
+        st = ctrl.get_service_state(exp_id, "identity")
+        assert st is not None and st.consecutive_low_risk_samples == 0
+
+        # Stale input (> 3.0s old) -> UNAVAILABLE
+        clk.advance(1.0)
+        d_stale = await ctrl.process_prediction(
+            make_prediction(
+                status="available",
+                risk_score=0.80,
+                experiment_id=exp_id,
+                observed_at=clk.now_utc() - timedelta(seconds=3.5),
+            ),
+            service_key="identity",
+        )
+        assert d_stale.decision_state == ControllerDecisionState.UNAVAILABLE
+
+        # All-null input_features (nulls kept as null, never zero-filled) -> UNAVAILABLE
+        clk.advance(1.0)
+        d_nulls = await ctrl.process_prediction(
+            make_prediction(
+                status="available",
+                risk_score=0.80,
+                experiment_id=exp_id,
+                input_features={"cpu": None, "latencyMs": None, "rps": None, "errorRate": None, "queueDepth": None},
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert d_nulls.decision_state == ControllerDecisionState.UNAVAILABLE
+
+    @pytest.mark.asyncio
+    async def test_missing_traffic_manager_holds_without_baseline_fallback(self) -> None:
+        ctrl, clk, _, _ = _make_controller(with_traffic_manager=False)
+        exp_id = uuid4()
+        _register(ctrl, exp_id)
+        decision = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.90, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert decision.decision_state == ControllerDecisionState.HOLD
+        assert decision.proposed_rate_limit_rps is None
+
 
 # ---------------------------------------------------------------------------
-# B. Risk interpretation
+# B. Risk band interpretation & action mapping
 # ---------------------------------------------------------------------------
 
 
 class TestRiskInterpretation:
     @pytest.mark.asyncio
-    async def test_score_at_critical_band_produces_reduce(self) -> None:
-        ctrl = _make_controller()
+    @pytest.mark.parametrize(
+        "score,expected_state",
+        [
+            (0.75, ControllerDecisionState.REDUCE),
+            (0.70, ControllerDecisionState.REDUCE),
+            (0.55, ControllerDecisionState.REDUCE),
+            (0.45, ControllerDecisionState.REDUCE),
+            (0.449, ControllerDecisionState.HOLD),
+            (0.35, ControllerDecisionState.HOLD),
+            (0.30, ControllerDecisionState.HOLD),
+        ],
+    )
+    async def test_risk_bands_map_to_expected_decision_state(
+        self, score: float, expected_state: ControllerDecisionState
+    ) -> None:
+        ctrl, clk, _, _ = _make_controller()
         exp_id = uuid4()
         _register(ctrl, exp_id)
-        pred = make_prediction(status="available", risk_score=0.75, experiment_id=exp_id)
+        pred = make_prediction(
+            status="available", risk_score=score, experiment_id=exp_id, observed_at=clk.now_utc()
+        )
         decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.REDUCE
+        assert decision.decision_state == expected_state
 
     @pytest.mark.asyncio
-    async def test_score_at_elevated_band_produces_reduce(self) -> None:
-        ctrl = _make_controller()
+    async def test_low_risk_below_baseline_maps_to_monitor_until_recovery(self) -> None:
+        ctrl, clk, tm, _ = _make_controller()
+        assert tm is not None
+        tm.update_service_policy("identity", 64.0)
         exp_id = uuid4()
         _register(ctrl, exp_id)
-        pred = make_prediction(status="available", risk_score=0.55, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.REDUCE
-
-    @pytest.mark.asyncio
-    async def test_score_at_watch_band_produces_hold(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        pred = make_prediction(status="available", risk_score=0.35, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.HOLD
-
-    @pytest.mark.asyncio
-    async def test_score_below_watch_produces_monitor_until_stability(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        # First low-risk sample: should be MONITOR (not enough consecutive)
-        pred = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
+        pred = make_prediction(
+            status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()
+        )
         decision = await ctrl.process_prediction(pred, service_key="identity")
         assert decision.decision_state == ControllerDecisionState.MONITOR
 
-    @pytest.mark.asyncio
-    async def test_score_exactly_at_critical_boundary(self) -> None:
-        """Score = 0.70 is at the critical lower bound → reduce_high."""
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        pred = make_prediction(status="available", risk_score=0.70, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.REDUCE
-
-    @pytest.mark.asyncio
-    async def test_score_exactly_at_elevated_boundary(self) -> None:
-        """Score = 0.45 is at the elevated lower bound → reduce_low."""
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        pred = make_prediction(status="available", risk_score=0.45, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.REDUCE
-
-    @pytest.mark.asyncio
-    async def test_score_exactly_at_watch_boundary(self) -> None:
-        """Score = 0.30 is at the watch lower bound → HOLD."""
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id)
-        pred = make_prediction(status="available", risk_score=0.30, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.HOLD
-
 
 # ---------------------------------------------------------------------------
-# C. Decision behavior
+# C. Decision behavior, cooldown, recovery, and 1 Hz gate
 # ---------------------------------------------------------------------------
 
 
 class TestDecisionBehavior:
     @pytest.mark.asyncio
-    async def test_fixed_mode_never_produces_reduce(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id, mode="fixed")
-        pred = make_prediction(status="available", risk_score=0.95, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.HOLD
-        assert "fixed" in decision.reason.lower()
-
-    @pytest.mark.asyncio
-    async def test_fixed_mode_never_produces_recover(self) -> None:
-        """Fixed-mode experiments must never produce RECOVER, even with 10+ consecutive low-risk samples."""
-        ctrl = _make_controller()
+    async def test_fixed_mode_never_produces_reduce_or_recover(self) -> None:
+        ctrl, clk, tm, _ = _make_controller()
+        assert tm is not None
         exp_id = uuid4()
         _register(ctrl, exp_id, mode="fixed", baselines={"identity": 80.0})
-        # Simulate 15 consecutive low-risk samples (below recovery threshold 0.30)
-        for _ in range(15):
-            pred = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-            decision = await ctrl.process_prediction(pred, service_key="identity")
-            assert decision.decision_state == ControllerDecisionState.HOLD, (
-                f"Fixed-mode must never produce {decision.decision_state.value}; got {decision.reason}"
-            )
-            assert "fixed" in decision.reason.lower()
 
-    @pytest.mark.asyncio
-    async def test_reduce_decrements_rate_by_correct_pct(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0})
-        # Critical band: 20% reduction from 80 → 64
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.REDUCE
-        assert decision.proposed_rate_limit_rps is not None
-        assert abs(decision.proposed_rate_limit_rps - 64.0) < 0.001
-
-    @pytest.mark.asyncio
-    async def test_reduce_clamps_at_minimum_floor(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        # Set baseline to 100, run many reductions to hit the 25% floor
-        _register(ctrl, exp_id, baselines={"identity": 100.0})
-        for _ in range(20):
-            pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-            decision = await ctrl.process_prediction(pred, service_key="identity")
-            # Advance mock clock to bypass cooldown
-            ctrl._monotonic_clock = lambda: ctrl._monotonic_clock() + 100  # noqa: B023
-        # After many reductions, rate must not go below 25% of baseline (25 RPS)
-        state = ctrl.get_service_state(exp_id, "identity")
-        assert state is not None
-        assert state.current_rps >= 25.0 - 0.001
-
-    @pytest.mark.asyncio
-    async def test_cooldown_prevents_successive_reduce(self) -> None:
-        """Two consecutive reductions without elapsed cooldown: second is HOLD."""
-        # Use a mutable clock that we advance manually
-        mono_time = [1000.0]
-
-        def _mono() -> float:
-            return mono_time[0]
-
-        ctrl = AdaptiveController(
-            risk_policy=DEFAULT_RISK_POLICY,
-            expected_model_version=GOOD_MODEL_VERSION,
-            clock=_utc,
-            monotonic_clock=_mono,
+        d_high = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.95, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
         )
+        assert d_high.decision_state == ControllerDecisionState.HOLD
+        assert "fixed" in d_high.reason.lower()
+
+        for _ in range(15):
+            clk.advance(1.0)
+            d_low = await ctrl.process_prediction(
+                make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+                service_key="identity",
+            )
+            assert d_low.decision_state == ControllerDecisionState.HOLD
+        assert tm.snapshot("identity").refill_rate == 80.0
+
+    @pytest.mark.asyncio
+    async def test_reduce_decrements_rate_and_clamps_at_floor(self) -> None:
+        reg = ServiceRegistry.from_defaults()
+        ctrl, clk, tm, tracker = _make_controller(registry=reg)
+        assert tm is not None
         exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0})
+        _register(ctrl, exp_id, baselines={"identity": 100.0}, traffic_manager=tm)
 
-        # First reduce
-        pred1 = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d1 = await ctrl.process_prediction(pred1, service_key="identity")
+        for _ in range(15):
+            d, ed, _ = await ctrl.evaluate_prediction_locked(
+                make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+                service_key="identity",
+            )
+            if d.decision_state == ControllerDecisionState.REDUCE:
+                _apply_and_ack(ctrl, exp_id, d, ed, registry=reg, tm=tm, tracker=tracker)
+            clk.advance(6.0)
+
+        assert tm.snapshot("identity").refill_rate == pytest.approx(25.0)
+        # Next critical evaluation at floor -> HOLD
+        d_floor = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d_floor.decision_state == ControllerDecisionState.HOLD
+        assert d_floor.proposed_rate_limit_rps is None
+
+    @pytest.mark.asyncio
+    async def test_cooldown_prevents_successive_reduce_after_applied(self) -> None:
+        reg = ServiceRegistry.from_defaults()
+        ctrl, clk, tm, tracker = _make_controller(registry=reg)
+        assert tm is not None
+        exp_id = uuid4()
+        _register(ctrl, exp_id, baselines={"identity": 80.0}, traffic_manager=tm)
+
+        d1, ed1, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
         assert d1.decision_state == ControllerDecisionState.REDUCE
+        _apply_and_ack(ctrl, exp_id, d1, ed1, registry=reg, tm=tm, tracker=tracker)
 
-        # Second reduce immediately (cooldown not elapsed: 5 seconds default)
-        mono_time[0] += 2.0  # Only 2 seconds elapsed; cooldown is 5 seconds
-        pred2 = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d2 = await ctrl.process_prediction(pred2, service_key="identity")
+        # 2s later (< 5s cooldown, >= 1s eval interval) -> HOLD (mapped from COOLDOWN_BLOCKED) with no rate
+        clk.advance(2.0)
+        d2 = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
         assert d2.decision_state == ControllerDecisionState.HOLD
+        assert d2.proposed_rate_limit_rps is None
         assert "cooldown" in d2.reason.lower()
 
     @pytest.mark.asyncio
-    async def test_recovery_requires_consecutive_low_risk_samples(self) -> None:
-        ctrl = _make_controller()
+    async def test_gradual_recovery_requires_10_samples_then_10s_wait_and_10s_interval(self) -> None:
+        reg = ServiceRegistry.from_defaults()
+        ctrl, clk, tm, tracker = _make_controller(registry=reg)
+        assert tm is not None
         exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0})
+        _register(ctrl, exp_id, baselines={"identity": 80.0}, traffic_manager=tm)
 
-        # First reduce to put the rate below baseline
-        pred_high = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        await ctrl.process_prediction(pred_high, service_key="identity")
-
-        # Send 9 low-risk samples (need 10 consecutive per default policy)
-        for i in range(9):
-            pred_low = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-            decision = await ctrl.process_prediction(pred_low, service_key="identity")
-            # Should be MONITOR while building up consecutive count
-            assert decision.decision_state == ControllerDecisionState.MONITOR, (
-                f"Sample {i+1}: expected MONITOR, got {decision.decision_state}"
-            )
-
-    @pytest.mark.asyncio
-    async def test_recovery_step_increases_rate_toward_baseline(self) -> None:
-        """After 10 consecutive low-risk samples from a reduced state, RECOVER is produced."""
-        mono_time = [1000.0]
-
-        def _mono() -> float:
-            return mono_time[0]
-
-        ctrl = AdaptiveController(
-            risk_policy=DEFAULT_RISK_POLICY,
-            expected_model_version=GOOD_MODEL_VERSION,
-            clock=_utc,
-            monotonic_clock=_mono,
+        # Reduce 80 -> 64 and apply
+        d_red, ed_red, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
         )
-        exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0})
+        assert d_red.decision_state == ControllerDecisionState.REDUCE
+        _apply_and_ack(ctrl, exp_id, d_red, ed_red, registry=reg, tm=tm, tracker=tracker)
 
-        # Reduce first
-        pred_high = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d_reduce = await ctrl.process_prediction(pred_high, service_key="identity")
-        assert d_reduce.decision_state == ControllerDecisionState.REDUCE
-        reduced_rate = d_reduce.proposed_rate_limit_rps
-        assert reduced_rate is not None
+        clk.advance(10.0)
+        # Samples 1..9: MONITOR; Sample 10: enters recovery and waits 10s (MONITOR)
+        for i in range(10):
+            d_mon = await ctrl.process_prediction(
+                make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+                service_key="identity",
+            )
+            assert d_mon.decision_state == ControllerDecisionState.MONITOR, f"sample {i + 1}"
+            assert d_mon.proposed_rate_limit_rps is None
+            clk.advance(1.0)
 
-        # Advance past cooldown
-        mono_time[0] += 100.0
+        # Still only 9s after entering recovery -> MONITOR (waiting 10s)
+        clk.advance(8.0)  # total 9s since sample 10
+        d_wait9 = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d_wait9.decision_state == ControllerDecisionState.MONITOR
 
-        # Send 10 consecutive low-risk samples to trigger recovery
-        decision = None
-        for _ in range(10):
-            pred_low = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-            decision = await ctrl.process_prediction(pred_low, service_key="identity")
+        # 10s elapsed since entering recovery -> RECOVER step 1 (+10% of 80 = 72)
+        clk.advance(1.0)
+        d_rec1, ed_rec1, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d_rec1.decision_state == ControllerDecisionState.RECOVER
+        assert d_rec1.proposed_rate_limit_rps == pytest.approx(72.0)
+        _apply_and_ack(ctrl, exp_id, d_rec1, ed_rec1, registry=reg, tm=tm, tracker=tracker)
 
-        assert decision is not None
-        assert decision.decision_state == ControllerDecisionState.RECOVER
-        assert decision.proposed_rate_limit_rps is not None
-        # Rate should have gone up from the reduced rate
-        assert decision.proposed_rate_limit_rps > reduced_rate
+        # 1s later -> MONITOR (waiting 10s interval)
+        clk.advance(1.0)
+        d_rec_wait = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d_rec_wait.decision_state == ControllerDecisionState.MONITOR
 
     @pytest.mark.asyncio
     async def test_already_at_baseline_does_not_produce_recover(self) -> None:
-        mono_time = [1000.0]
-
-        def _mono() -> float:
-            return mono_time[0]
-
-        ctrl = AdaptiveController(
-            risk_policy=DEFAULT_RISK_POLICY,
-            expected_model_version=GOOD_MODEL_VERSION,
-            clock=_utc,
-            monotonic_clock=_mono,
-        )
+        ctrl, clk, _, _ = _make_controller()
         exp_id = uuid4()
         _register(ctrl, exp_id, baselines={"identity": 80.0})
-        # Rate is already at baseline; 10 consecutive low-risk samples should produce HOLD not RECOVER
-
+        decision = None
         for _ in range(10):
-            pred_low = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-            decision = await ctrl.process_prediction(pred_low, service_key="identity")
-
+            decision = await ctrl.process_prediction(
+                make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+                service_key="identity",
+            )
+            clk.advance(1.0)
         assert decision is not None
         assert decision.decision_state == ControllerDecisionState.HOLD
-        assert "already at baseline" in decision.reason.lower()
+        assert decision.proposed_rate_limit_rps is None
 
     @pytest.mark.asyncio
-    async def test_recovery_interval_prevents_successive_steps(self) -> None:
-        """Two consecutive recovery steps without elapsed recovery interval are blocked."""
-        mono_time = [1000.0]
+    async def test_skipped_cycle_under_interval_produces_no_control_event(self) -> None:
+        repo = AsyncMock()
+        repo.insert_control_event.return_value = True
+        ctrl, clk, _, _ = _make_controller(repo=repo)
+        exp_id = uuid4()
+        _register(ctrl, exp_id)
 
-        def _mono() -> float:
-            return mono_time[0]
-
-        ctrl = AdaptiveController(
-            risk_policy=DEFAULT_RISK_POLICY,
-            expected_model_version=GOOD_MODEL_VERSION,
-            clock=_utc,
-            monotonic_clock=_mono,
+        d1 = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.35, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
         )
-        exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 100.0})
+        assert d1.skipped is False
+        assert repo.insert_control_event.call_count == 1
 
-        # Reduce first (need to push rate down below baseline)
-        pred_high = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        await ctrl.process_prediction(pred_high, service_key="identity")
-
-        mono_time[0] += 100.0  # past cooldown
-
-        # Trigger recovery with 10 consecutive low-risk samples
-        for _ in range(10):
-            pred_low = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-            d = await ctrl.process_prediction(pred_low, service_key="identity")
-        assert d.decision_state == ControllerDecisionState.RECOVER
-
-        # Immediately try another recovery step (recovery interval = 10 seconds default)
-        mono_time[0] += 1.0  # Only 1 second elapsed; recovery interval is 10 seconds
-        pred_low2 = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-        d2 = await ctrl.process_prediction(pred_low2, service_key="identity")
-        assert d2.decision_state == ControllerDecisionState.MONITOR
-        assert "interval" in d2.reason.lower() or "recovery" in d2.reason.lower()
-
-    @pytest.mark.asyncio
-    async def test_duplicate_proposal_prevented(self) -> None:
-        """Proposing the identical rate twice in a row is blocked."""
-        # This requires clamping to floor so both proposals would compute the same value
-        mono_time = [1000.0]
-
-        def _mono() -> float:
-            return mono_time[0]
-
-        # Use a policy where the floor is high enough to trigger dedup
-        policy = RiskPolicy(min_rate_factor=0.90)  # Very high floor
-
-        ctrl = AdaptiveController(
-            risk_policy=policy,
-            expected_model_version=GOOD_MODEL_VERSION,
-            clock=_utc,
-            monotonic_clock=_mono,
+        # 0.4s later -> SKIPPED, no control_event written
+        clk.advance(0.4)
+        d_skip = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
         )
-        exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 100.0})
-
-        # First reduction: 20% from 100 = 80; but floor is 90% of 100 = 90, so clamps to 90
-        pred1 = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d1 = await ctrl.process_prediction(pred1, service_key="identity")
-        assert d1.decision_state == ControllerDecisionState.REDUCE
-
-        # Advance past cooldown
-        mono_time[0] += 100.0
-
-        # Second reduction: same floor (90), so same proposed rate → dedup
-        pred2 = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d2 = await ctrl.process_prediction(pred2, service_key="identity")
-        # Should be HOLD because rate is already at minimum floor
-        assert d2.decision_state == ControllerDecisionState.HOLD
+        assert d_skip.skipped is True
+        assert repo.insert_control_event.call_count == 1
 
     @pytest.mark.asyncio
-    async def test_high_risk_followed_by_low_risk_stops_recovery(self) -> None:
-        """If a high-risk sample arrives during recovery accumulation, counter resets."""
-        ctrl = _make_controller()
+    async def test_high_risk_resets_recovery_streak(self) -> None:
+        ctrl, clk, tm, _ = _make_controller()
+        assert tm is not None
+        tm.update_service_policy("identity", 64.0)
         exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0})
+        _register(ctrl, exp_id)
 
-        # Reduce first
-        pred_high = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        await ctrl.process_prediction(pred_high, service_key="identity")
-
-        # Accumulate 5 low-risk samples
         for _ in range(5):
-            pred_low = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-            await ctrl.process_prediction(pred_low, service_key="identity")
+            await ctrl.process_prediction(
+                make_prediction(status="available", risk_score=0.10, experiment_id=exp_id, observed_at=clk.now_utc()),
+                service_key="identity",
+            )
+            clk.advance(1.0)
 
-        # High-risk sample interrupts recovery accumulation
-        pred_high2 = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        await ctrl.process_prediction(pred_high2, service_key="identity")
-
-        # State should have reset consecutive_low_risk_samples
+        await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
         state = ctrl.get_service_state(exp_id, "identity")
         assert state is not None
         assert state.consecutive_low_risk_samples == 0
 
 
 # ---------------------------------------------------------------------------
-# D. Isolation
+# D. Isolation & lifecycle cleanup
 # ---------------------------------------------------------------------------
 
 
 class TestIsolation:
     @pytest.mark.asyncio
-    async def test_two_services_in_same_experiment_isolated(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0, "worker": 30.0})
-
-        # Reduce identity
-        pred_identity = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d_identity = await ctrl.process_prediction(pred_identity, service_key="identity")
-
-        # Worker should start fresh at baseline, unaffected by identity's reduction
-        pred_worker = make_prediction(status="available", risk_score=0.10, experiment_id=exp_id)
-        d_worker = await ctrl.process_prediction(pred_worker, service_key="worker")
-
-        # Worker is at baseline, 10 low-risk samples required; first should be MONITOR
-        assert d_worker.decision_state == ControllerDecisionState.MONITOR
-        state_identity = ctrl.get_service_state(exp_id, "identity")
-        state_worker = ctrl.get_service_state(exp_id, "worker")
-        assert state_identity is not None and state_worker is not None
-        # Identity should have been reduced; worker should still be at baseline
-        assert state_identity.current_rps < 80.0
-        assert abs(state_worker.current_rps - 30.0) < 0.001
-
-    @pytest.mark.asyncio
-    async def test_two_experiments_isolated(self) -> None:
-        ctrl = _make_controller()
+    async def test_two_services_and_two_experiments_isolated(self) -> None:
+        ctrl, clk, tm, _ = _make_controller()
+        assert tm is not None
         exp_a = uuid4()
         exp_b = uuid4()
-        _register(ctrl, exp_a, baselines={"identity": 80.0})
-        _register(ctrl, exp_b, baselines={"identity": 80.0})
+        _register(ctrl, exp_a)
+        _register(ctrl, exp_b)
 
-        # Reduce in experiment A
-        pred_a = make_prediction(status="available", risk_score=0.80, experiment_id=exp_a)
-        await ctrl.process_prediction(pred_a, service_key="identity")
+        d_id = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_a, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d_id.decision_state == ControllerDecisionState.REDUCE
 
-        # Experiment B state should be unaffected
-        state_b = ctrl.get_service_state(exp_b, "identity")
-        # State hasn't been initialized yet (no predictions processed for B)
-        assert state_b is None
-
-        # Send a low-risk prediction to B — should start fresh
-        pred_b = make_prediction(status="available", risk_score=0.10, experiment_id=exp_b)
-        d_b = await ctrl.process_prediction(pred_b, service_key="identity")
-        assert d_b.decision_state == ControllerDecisionState.MONITOR
-
-        state_b_after = ctrl.get_service_state(exp_b, "identity")
-        assert state_b_after is not None
-        assert abs(state_b_after.current_rps - 80.0) < 0.001  # Still at baseline
+        d_worker = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.10, experiment_id=exp_a, observed_at=clk.now_utc()),
+            service_key="worker",
+        )
+        assert d_worker.decision_state == ControllerDecisionState.HOLD
+        assert ctrl.get_service_state(exp_b, "identity") is None
 
     @pytest.mark.asyncio
-    async def test_close_experiment_clears_state(self) -> None:
-        ctrl = _make_controller()
+    async def test_close_experiment_clears_engine_coordinator_and_state(self) -> None:
+        ctrl, clk, _, _ = _make_controller()
         exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0})
-
-        # Create some state
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        await ctrl.process_prediction(pred, service_key="identity")
+        _register(ctrl, exp_id)
+        await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
         assert ctrl.get_service_state(exp_id, "identity") is not None
 
-        # Close experiment
         ctrl.close_experiment(exp_id)
-
         assert ctrl.get_service_state(exp_id, "identity") is None
-        assert exp_id not in ctrl._state
-        assert exp_id not in ctrl._policy_modes
-        assert exp_id not in ctrl._baselines
-
-    @pytest.mark.asyncio
-    async def test_state_does_not_leak_across_experiments(self) -> None:
-        ctrl = _make_controller()
-        exp_a = uuid4()
-        exp_b = uuid4()
-        _register(ctrl, exp_a, baselines={"identity": 80.0})
-
-        pred_a = make_prediction(status="available", risk_score=0.80, experiment_id=exp_a)
-        await ctrl.process_prediction(pred_a, service_key="identity")
-
-        ctrl.close_experiment(exp_a)
-
-        # Register second experiment; it should start fresh
-        _register(ctrl, exp_b, baselines={"identity": 80.0})
-        state_b = ctrl.get_service_state(exp_b, "identity")
-        assert state_b is None  # Not yet initialized; no predictions for exp_b yet
+        assert str(exp_id) not in ctrl.stats()["activeExperiments"]
+        assert not ctrl.is_experiment_open(exp_id)
 
 
 # ---------------------------------------------------------------------------
-# E. Failure handling
+# E. Failure handling & evidence integrity
 # ---------------------------------------------------------------------------
 
 
 class TestFailureHandling:
     @pytest.mark.asyncio
-    async def test_persistence_failure_does_not_disrupt_decision(self) -> None:
-        failing_repo = AsyncMock()
-        failing_repo.insert_control_event.side_effect = RuntimeError("DB is down")
+    async def test_persistence_failure_marks_evidence_incomplete_and_does_not_disrupt_decision(self) -> None:
+        repo = AsyncMock()
+        repo.insert_control_event.side_effect = RuntimeError("DB down")
+        incomplete_calls = []
 
-        ctrl = AdaptiveController(
-            repository=failing_repo,
-            expected_model_version=GOOD_MODEL_VERSION,
-            clock=_utc,
+        ctrl, clk, _, _ = _make_controller(
+            repo=repo,
+            evidence_incomplete_callback=lambda eid, r: incomplete_calls.append((eid, r)),
         )
         exp_id = uuid4()
         _register(ctrl, exp_id)
 
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        # Should not raise even though persistence fails
-        decision = await ctrl.process_prediction(pred, service_key="identity")
+        decision = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
         assert decision.decision_state == ControllerDecisionState.REDUCE
-        # Persistence failure should be counted
-        assert ctrl.stats()["persistenceFailures"] >= 1
+        assert ctrl.stats()["persistenceFailures"] == 1
+        assert len(incomplete_calls) == 1
+        assert incomplete_calls[0][0] == exp_id
 
     @pytest.mark.asyncio
-    async def test_missing_baseline_returns_unavailable(self) -> None:
-        ctrl = _make_controller()
-        exp_id = uuid4()
-        # Register with only "worker"; "identity" is missing
-        ctrl.register_experiment(exp_id, "adaptive", {"worker": 30.0})
+    async def test_persistence_returning_false_marks_evidence_incomplete(self) -> None:
+        repo = AsyncMock()
+        repo.insert_control_event.return_value = False
+        incomplete_calls = []
 
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
-        assert decision.decision_state == ControllerDecisionState.UNAVAILABLE
-        assert "baseline" in decision.reason.lower()
-
-    @pytest.mark.asyncio
-    async def test_controller_exception_returns_failed_decision(self) -> None:
-        """Simulate an internal exception inside the controller evaluation."""
-        ctrl = _make_controller()
+        ctrl, clk, _, _ = _make_controller(
+            repo=repo,
+            evidence_incomplete_callback=lambda eid, r: incomplete_calls.append((eid, r)),
+        )
         exp_id = uuid4()
         _register(ctrl, exp_id)
 
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
+        await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert ctrl.stats()["persistenceFailures"] == 1
+        assert len(incomplete_calls) == 1
 
-        # Patch the internal evaluation to raise
-        with patch.object(ctrl, "_process_prediction_safe", side_effect=RuntimeError("unexpected")):
+    @pytest.mark.asyncio
+    async def test_controller_exception_returns_failed_decision(self) -> None:
+        ctrl, clk, _, _ = _make_controller()
+        exp_id = uuid4()
+        _register(ctrl, exp_id)
+        pred = make_prediction(
+            status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()
+        )
+        with MagicMock() as _:
+            ctrl._coordinators[exp_id] = MagicMock()
+            ctrl._coordinators[exp_id].decide.side_effect = RuntimeError("bug")
             decision = await ctrl.process_prediction(pred, service_key="identity")
-
         assert decision.decision_state == ControllerDecisionState.FAILED
-        assert "error" in decision.reason.lower()
+        assert "RuntimeError" in decision.reason
 
 
 # ---------------------------------------------------------------------------
-# F. Gateway safety
+# F. Gateway safety & API dict shape
 # ---------------------------------------------------------------------------
 
 
 class TestGatewaySafety:
     @pytest.mark.asyncio
-    async def test_decision_does_not_modify_traffic_manager(self) -> None:
-        """Controller must NOT call TrafficManager in Phase 3."""
-        mock_tm = MagicMock()
-        ctrl = _make_controller()
+    async def test_process_prediction_does_not_modify_traffic_manager(self) -> None:
+        reg = ServiceRegistry.from_defaults()
+        tm = FakeTrafficManager.from_config({s.key: s.configured_rps_limit for s in reg.list()})
+        ctrl, clk, _, _ = _make_controller(registry=reg, traffic_manager=tm)
         exp_id = uuid4()
         _register(ctrl, exp_id)
-
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        await ctrl.process_prediction(pred, service_key="identity")
-
-        # TrafficManager should never have been touched
-        mock_tm.update_service_policy.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_process_prediction_does_not_raise(self) -> None:
-        """process_prediction must never raise an exception."""
-        ctrl = _make_controller()
-        # Send all kinds of bad inputs
-        for exp_id_val, risk_score, status in [
-            (None, 0.5, "unavailable"),
-            (uuid4(), 0.80, "available"),
-            (uuid4(), None, "unavailable"),
-        ]:
-            if status == "unavailable":
-                pred = make_prediction(
-                    status="unavailable",
-                    experiment_id=exp_id_val,
-                    reason="test",
-                )
-            else:
-                pred = make_prediction(
-                    status="available",
-                    risk_score=risk_score,
-                    experiment_id=exp_id_val,
-                )
-            # Should not raise, regardless of state
-            decision = await ctrl.process_prediction(pred, service_key="identity")
-            assert decision is not None
-
-    @pytest.mark.asyncio
-    async def test_proposed_rate_limit_uses_correct_version_increment(self) -> None:
-        """Each REDUCE or RECOVER decision should increment the policy version."""
-        mono_time = [1000.0]
-
-        def _mono() -> float:
-            return mono_time[0]
-
-        ctrl = AdaptiveController(
-            risk_policy=DEFAULT_RISK_POLICY,
-            expected_model_version=GOOD_MODEL_VERSION,
-            clock=_utc,
-            monotonic_clock=_mono,
+        await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
         )
-        exp_id = uuid4()
-        _register(ctrl, exp_id, baselines={"identity": 80.0})
+        assert tm.policy_updates == []
 
-        pred1 = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d1 = await ctrl.process_prediction(pred1, service_key="identity")
+    @pytest.mark.asyncio
+    async def test_proposed_version_increments_from_version_tracker_only_when_applied(self) -> None:
+        reg = ServiceRegistry.from_defaults()
+        ctrl, clk, tm, tracker = _make_controller(registry=reg)
+        assert tm is not None
+        exp_id = uuid4()
+        _register(ctrl, exp_id, baselines={"identity": 80.0}, traffic_manager=tm)
+
+        d1, ed1, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
         assert d1.proposed_policy_version == 1
 
-        # Advance past cooldown and do another reduction
-        mono_time[0] += 100.0
-        pred2 = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        d2 = await ctrl.process_prediction(pred2, service_key="identity")
-        if d2.decision_state == ControllerDecisionState.REDUCE:
-            assert d2.proposed_policy_version == 2
+        # Not applied yet -> next evaluation still proposes version 1
+        clk.advance(6.0)
+        d1_again, ed1_again, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d1_again.proposed_policy_version == 1
+        _apply_and_ack(ctrl, exp_id, d1_again, ed1_again, registry=reg, tm=tm, tracker=tracker)
+
+        # After applied -> version 2
+        clk.advance(6.0)
+        d2, _, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert d2.proposed_policy_version == 2
 
     @pytest.mark.asyncio
-    async def test_decision_api_dict_shape(self) -> None:
-        """to_api_dict() must include all required fields."""
-        ctrl = _make_controller()
+    async def test_decision_api_dict_shape_preserves_policy_version_and_correlation_id(self) -> None:
+        ctrl, clk, _, _ = _make_controller()
         exp_id = uuid4()
         _register(ctrl, exp_id)
-        pred = make_prediction(status="available", risk_score=0.80, experiment_id=exp_id)
-        decision = await ctrl.process_prediction(pred, service_key="identity")
+        decision = await ctrl.process_prediction(
+            make_prediction(status="available", risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
         d = decision.to_api_dict()
-
         required_keys = {
             "id", "experimentId", "serviceId", "serviceKey",
             "predictionId", "modelVersion", "riskPolicyVersion",
@@ -776,4 +781,5 @@ class TestGatewaySafety:
         }
         assert required_keys.issubset(d.keys())
         assert d["decisionState"] == "reduce"
-        assert d["riskPolicyVersion"] == "v1-trd-defaults-proposed"
+        assert d["riskPolicyVersion"] == RISK_POLICY_VERSION
+        assert UUID(d["correlationId"]) == decision.correlation_id

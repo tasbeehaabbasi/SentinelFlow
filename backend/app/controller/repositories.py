@@ -278,7 +278,16 @@ class PolicyStateRepository:
             $5, $6, $7, '{}'::jsonb,
             now(), 'controller', false
         )
-        ON CONFLICT DO NOTHING
+        ON CONFLICT (
+            service_id,
+            COALESCE(experiment_id, '00000000-0000-0000-0000-000000000000'::uuid),
+            version
+        ) DO UPDATE SET
+            rate_limit_rps = EXCLUDED.rate_limit_rps,
+            queue_capacity = EXCLUDED.queue_capacity,
+            priority = EXCLUDED.priority,
+            created_at = now()
+        WHERE public.policy_states.is_active = false
         RETURNING id
         """
         async with self._pool.acquire() as conn:
@@ -325,7 +334,16 @@ class PolicyStateRepository:
                         $5, $6, $7, '{}'::jsonb,
                         now(), 'controller', true
                     )
-                    ON CONFLICT DO NOTHING
+                    ON CONFLICT (
+                        service_id,
+                        COALESCE(experiment_id, '00000000-0000-0000-0000-000000000000'::uuid),
+                        version
+                    ) DO UPDATE SET
+                        rate_limit_rps = EXCLUDED.rate_limit_rps,
+                        queue_capacity = EXCLUDED.queue_capacity,
+                        priority = EXCLUDED.priority,
+                        is_active = true,
+                        created_at = now()
                     RETURNING id
                     """,
                     uuid4(),

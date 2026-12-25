@@ -1,59 +1,30 @@
 """Integration bridge between PredictionCoordinator and AdaptiveController.
 
-Phase 4: connects valid REDUCE and RECOVER controller decisions to the existing
-Gateway policy-application boundary (``apply_policy_proposal`` in
-``app.gateway.policy``).
-
-Responsibility boundaries (preserved from Phase 3):
-- HOLD, MONITOR, UNAVAILABLE, and FAILED decisions never reach the Gateway.
-- Fixed-mode experiments never produce REDUCE/RECOVER; the controller enforces
-  this upstream, so the integration never needs to filter them separately.
-- The existing ``apply_policy_proposal()`` validates bounds (25–100% of baseline),
-  monotonic version, rate floor (≥1 RPS), service existence, and policy mode; this
-  integration relies on that validation rather than duplicating it.
-- Gateway enforcement failures are logged, counted, and recorded in the control
-  event (``status='failed'``); they never raise and never disrupt request forwarding.
-- Persistence failures are caught and counted but never disrupt enforcement.
-
-Approval status of risk thresholds:
-  Risk bands (0.30/0.45/0.70) and step sizes (20%/10%/+10%) are TRD §9 / PRD §6.3
-  defaults, implemented per the M7 implementation plan requirement to "apply policy
-  atomically at gateway". The ``RiskPolicy.version`` string remains
-  ``'v1-trd-defaults-proposed'`` to document that experimental calibration is still
-  pending, as noted in AGENTS.md §11.
+Connects per-(experiment, service) serialized decision evaluation, event/policy
+proposal persistence, authorization-gated synchronous Gateway application via
+`execute_policy_application`, engine acknowledgement, and lifecycle limit resets.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Callable, Dict, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Dict, Optional
 from uuid import UUID
 
-from app.controller.controller import AdaptiveController
-from app.controller.models import ControllerDecision, ControllerDecisionState
 from app.controller.authorization import AutomaticEnforcementGate
+from app.controller.controller import AdaptiveController
+from app.controller.coordinator import execute_policy_application
+from app.controller.engine_models import ControlDecision
+from app.controller.models import ControllerDecision, ControllerDecisionState
+from app.gateway.policy import PolicyProposal, PolicyVersionTracker
 from app.predictor.contracts import PredictionResult
 
 logger = logging.getLogger(__name__)
 
 
-@runtime_checkable
-class PolicyApplierTarget(Protocol):
-    """Minimal interface the enforcement path requires from the gateway policy module."""
-
-    def apply(
-        self,
-        *,
-        service_key: str,
-        proposed_rate_limit_rps: float,
-        version: int,
-        reason: str,
-    ) -> "_EnforcementResult": ...
-
-
 class _EnforcementResult:
-    """Lightweight result returned by ``EnforcementTarget.apply()``."""
+    """Lightweight result returned by `GatewayPolicyEnforcer.apply()`."""
 
     def __init__(
         self,
@@ -70,19 +41,14 @@ class _EnforcementResult:
 
 
 class GatewayPolicyEnforcer:
-    """Thin adapter from ``apply_policy_proposal()`` to the enforcement interface.
-
-    Constructed with the live gateway registry, traffic manager, and version tracker;
-    called by ``ControllerIntegration`` when a REDUCE or RECOVER decision should be
-    forwarded to the Gateway policy boundary.
-    """
+    """Adapter calling the single `execute_policy_application` boundary."""
 
     def __init__(
         self,
         *,
         registry: Any,
         traffic_manager: Any,
-        version_tracker: Any,
+        version_tracker: PolicyVersionTracker,
         authorization_gate: Optional[AutomaticEnforcementGate] = None,
     ) -> None:
         self._registry = registry
@@ -98,9 +64,7 @@ class GatewayPolicyEnforcer:
         version: int,
         reason: str,
     ) -> _EnforcementResult:
-        """Call apply_policy_proposal() and translate the result to an _EnforcementResult."""
-        from app.gateway.policy import PolicyProposal, apply_policy_proposal
-
+        """Validate authorization gate and apply via `execute_policy_application`."""
         if not self._authorization_gate.enabled:
             return _EnforcementResult(
                 status="rejected",
@@ -116,48 +80,36 @@ class GatewayPolicyEnforcer:
             policy_mode="adaptive",
             reason=reason,
         )
-        try:
-            result = apply_policy_proposal(
-                proposal,
-                registry=self._registry,
-                traffic_manager=self._traffic_manager,
-                version_tracker=self._version_tracker,
-            )
-        except Exception as exc:
-            return _EnforcementResult(
-                status="failed",
-                applied_rate_rps=None,
-                applied_version=None,
-                reason=f"apply_policy_proposal raised {type(exc).__name__}",
-            )
-
-        if result.status == "applied":
+        status, application, msg = execute_policy_application(
+            proposal,
+            registry=self._registry,
+            traffic_manager=self._traffic_manager,
+            version_tracker=self._version_tracker,
+        )
+        if status == "applied" and application is not None:
             return _EnforcementResult(
                 status="applied",
-                applied_rate_rps=result.applied_rate_limit_rps,
-                applied_version=version,
-                reason=result.reason,
+                applied_rate_rps=application.applied_rate_limit_rps,
+                applied_version=application.version,
+                reason=msg or application.reason,
+            )
+        if status == "rejected":
+            return _EnforcementResult(
+                status="rejected",
+                applied_rate_rps=None,
+                applied_version=None,
+                reason=msg or "Policy proposal was rejected by Gateway.",
             )
         return _EnforcementResult(
-            status="rejected",
+            status="failed",
             applied_rate_rps=None,
             applied_version=None,
-            reason=result.reason,
+            reason=msg or "Gateway reported policy application failure.",
         )
 
 
 class ControllerIntegration:
-    """Receives PredictionResult objects, evaluates them through the AdaptiveController,
-    and — for REDUCE or RECOVER decisions in adaptive experiments — forwards the proposal
-    to the Gateway policy-application boundary.
-
-    Phase 4 enforcement requires BOTH:
-    1. ``enforcer`` is not None (the GatewayPolicyEnforcer is wired)
-    2. ``enforcement_enabled`` is True (explicit authorization gate)
-
-    Default: ``enforcement_enabled=False`` (proposal-only mode).
-    Missing configuration always means disabled.
-    """
+    """Orchestrates serialized decide -> persist -> apply -> acknowledge -> persist cycles."""
 
     def __init__(
         self,
@@ -170,6 +122,8 @@ class ControllerIntegration:
         control_event_repository: Optional[Any] = None,
         policy_state_repository: Optional[Any] = None,
         registry: Optional[Any] = None,
+        traffic_manager: Optional[Any] = None,
+        evidence_incomplete_callback: Optional[Callable[[UUID, str], None]] = None,
     ) -> None:
         gate = authorization_gate or AutomaticEnforcementGate(
             enabled=bool(enforcement_enabled)
@@ -181,7 +135,16 @@ class ControllerIntegration:
         self._enforcement_enabled = gate.enabled
         self._control_event_repo = control_event_repository
         self._policy_state_repo = policy_state_repository
-        self._registry = registry  # ServiceRegistry for auto-registering experiments
+        self._registry = (
+            registry if registry is not None else getattr(enforcer, "_registry", None)
+        )
+        self._traffic_manager = (
+            traffic_manager
+            if traffic_manager is not None
+            else getattr(enforcer, "_traffic_manager", None)
+        )
+        self._evidence_incomplete_callback = evidence_incomplete_callback
+
         self._dispatch_errors: int = 0
         self._dispatched: int = 0
         self._enforcement_applied: int = 0
@@ -189,9 +152,47 @@ class ControllerIntegration:
         self._enforcement_failed: int = 0
         self._persistence_update_failures: int = 0
         self._duplicate_predictions_skipped: int = 0
+
+        self._started_reset_ids: set[UUID] = set()
+        self._latest_reset_experiment_id: Optional[UUID] = None
         self._closed_experiment_ids: set[UUID] = set()
         self._seen_prediction_ids: set[UUID] = set()
         self._pending_tasks: dict[UUID, set[asyncio.Task[Any]]] = {}
+
+    # ------------------------------------------------------------------ #
+    # Experiment lifecycle & baseline rate resets                          #
+    # ------------------------------------------------------------------ #
+
+    def _reset_gateway_limits_to_baseline(
+        self,
+        service_baselines: Optional[Dict[str, float]] = None,
+    ) -> None:
+        """Reset every service's Token Bucket limit to baseline without resetting version_tracker."""
+        tm = self._traffic_manager
+        reg = self._registry
+        if tm is None or reg is None:
+            return
+        update_fn = getattr(tm, "update_service_policy", None)
+        list_fn = getattr(reg, "list", None)
+        if not callable(update_fn) or not callable(list_fn):
+            return
+
+        baselines = service_baselines or {}
+        for svc in list_fn():
+            key = getattr(svc, "key", None)
+            if not isinstance(key, str) or not key:
+                continue
+            target_rate = baselines.get(key, getattr(svc, "configured_rps_limit", None))
+            if target_rate is None:
+                continue
+            try:
+                update_fn(key, float(target_rate))
+            except Exception as exc:
+                logger.warning(
+                    "Failed resetting Gateway rate limit for service=%s: %s",
+                    key,
+                    type(exc).__name__,
+                )
 
     def register_experiment_explicit(
         self,
@@ -199,22 +200,34 @@ class ControllerIntegration:
         policy_mode: str,
         service_baselines: Optional[Dict[str, float]] = None,
     ) -> None:
-        """Register an experiment with its known policy_mode before predictions arrive.
+        """Register an experiment once and reset Gateway limits at initial start."""
+        if experiment_id in self._closed_experiment_ids:
+            return
 
-        This is the preferred call path; it avoids the auto-detect approximation
-        in ``_auto_register_experiment()``.  Called from the monitoring router
-        or lifecycle hook when an experiment transitions to 'running'.
-        """
         if service_baselines is None:
             service_baselines = {}
-            if self._registry is not None:
+            if self._registry is not None and callable(getattr(self._registry, "list", None)):
                 for svc in self._registry.list():
                     service_baselines[svc.key] = svc.configured_rps_limit
+
         self._controller.register_experiment(experiment_id, policy_mode, service_baselines)
 
+        # Reset at most once per started experiment (router.py secondary call is a no-op).
+        if experiment_id not in self._started_reset_ids:
+            self._started_reset_ids.add(experiment_id)
+            self._latest_reset_experiment_id = experiment_id
+            self._reset_gateway_limits_to_baseline(service_baselines)
+
     def close_experiment(self, experiment_id: UUID) -> None:
-        """Release all controller state for a finished experiment."""
+        """Close experiment controller state and reset limits only if it was latest start."""
+        if experiment_id in self._closed_experiment_ids:
+            return
         self._closed_experiment_ids.add(experiment_id)
+
+        if self._latest_reset_experiment_id == experiment_id:
+            self._latest_reset_experiment_id = None
+            self._reset_gateway_limits_to_baseline()
+
         self._controller.close_experiment(experiment_id)
         for task in tuple(self._pending_tasks.pop(experiment_id, ())):
             if not task.done():
@@ -254,11 +267,10 @@ class ControllerIntegration:
 
             task.add_done_callback(_discard)
         except RuntimeError:
-            # No running event loop (e.g. during tests with sync code)
             self._dispatch_errors += 1
 
     # ------------------------------------------------------------------ #
-    # Internal async dispatch and enforcement                              #
+    # Serialized decide -> persist -> apply -> acknowledge -> persist      #
     # ------------------------------------------------------------------ #
 
     async def _dispatch(self, prediction: PredictionResult) -> None:
@@ -274,25 +286,86 @@ class ControllerIntegration:
             )
             return
 
-        # No policy mode is inferred here. Lifecycle registration is required
-        # before prediction dispatch; an unregistered experiment fails closed.
+        await self._run_cycle(prediction, service_key=service_key, count_dispatch=True)
+
+    async def apply_phase4_policy_proposal(
+        self,
+        prediction: PredictionResult,
+        *,
+        service_key: str,
+        policy_applier: Any = None,
+    ) -> ControllerDecision:
+        """Evaluate and enforce a prediction synchronously under the per-service lock."""
+        return await self._run_cycle(
+            prediction,
+            service_key=service_key,
+            count_dispatch=False,
+        )
+
+    async def _run_cycle(
+        self,
+        prediction: PredictionResult,
+        *,
+        service_key: str,
+        count_dispatch: bool,
+    ) -> ControllerDecision:
+        exp_id = prediction.experiment_id
+        if isinstance(exp_id, UUID):
+            async with self._controller.get_service_lock(exp_id, service_key):
+                return await self._run_cycle_locked(
+                    prediction,
+                    service_key=service_key,
+                    count_dispatch=count_dispatch,
+                )
+        return await self._run_cycle_locked(
+            prediction,
+            service_key=service_key,
+            count_dispatch=count_dispatch,
+        )
+
+    async def _run_cycle_locked(
+        self,
+        prediction: PredictionResult,
+        *,
+        service_key: str,
+        count_dispatch: bool,
+    ) -> ControllerDecision:
+        exp_id = prediction.experiment_id
+        if exp_id is not None and exp_id in self._closed_experiment_ids:
+            return self._controller._make_decision(
+                prediction=prediction,
+                service_key=service_key,
+                decision_state=ControllerDecisionState.UNAVAILABLE,
+                reason="Experiment is closed; late prediction cannot change policy.",
+            )
 
         try:
-            decision = await self._controller.process_prediction(
-                prediction, service_key=service_key
+            decision, engine_decision, _ = await self._controller.evaluate_prediction_locked(
+                prediction,
+                service_key=service_key,
             )
-            self._dispatched += 1
+            if count_dispatch:
+                self._dispatched += 1
         except Exception as exc:
-            self._dispatch_errors += 1
+            if count_dispatch:
+                self._dispatch_errors += 1
             logger.error(
                 "Controller dispatch error for service=%s: %s",
                 service_key,
                 type(exc).__name__,
             )
-            return
+            return self._controller._make_decision(
+                prediction=prediction,
+                service_key=service_key,
+                decision_state=ControllerDecisionState.FAILED,
+                reason=f"Controller processing error: {type(exc).__name__}",
+            )
+
+        if decision.skipped:
+            return decision
 
         try:
-            await self._maybe_enforce(decision)
+            await self._maybe_enforce_locked(decision, engine_decision=engine_decision)
         except Exception as exc:
             self._enforcement_failed += 1
             logger.error(
@@ -301,28 +374,23 @@ class ControllerIntegration:
                 str(decision.id),
                 type(exc).__name__,
             )
-    async def _maybe_enforce(self, decision: ControllerDecision) -> None:
-        """Forward REDUCE or RECOVER decisions to the Gateway, if authorized.
+        return decision
 
-        Two conditions BOTH required:
-        1. self._enforcer is not None (GatewayPolicyEnforcer is wired)
-        2. self._enforcement_enabled is True (explicit authorization gate)
-
-        HOLD, MONITOR, UNAVAILABLE, and FAILED decisions are never enforced
-        regardless of the authorization state.
-        """
-        if decision.experiment_id is not None and (
-            decision.experiment_id in self._closed_experiment_ids
-        ):
+    async def _maybe_enforce_locked(
+        self,
+        decision: ControllerDecision,
+        *,
+        engine_decision: Optional[ControlDecision] = None,
+    ) -> None:
+        exp_id = decision.experiment_id
+        if exp_id is not None and exp_id in self._closed_experiment_ids:
             return
         if decision.decision_state not in (
             ControllerDecisionState.REDUCE,
             ControllerDecisionState.RECOVER,
         ):
-            return  # Not an actionable proposal
-
+            return
         if decision.proposed_rate_limit_rps is None or decision.proposed_policy_version is None:
-            # Should not happen for REDUCE/RECOVER, but guard defensively
             logger.warning(
                 "REDUCE/RECOVER decision %s has no proposed rate; skipping enforcement.",
                 str(decision.id),
@@ -331,14 +399,18 @@ class ControllerIntegration:
 
         await self._record_policy_proposal(decision)
 
-        # Authorization gate: proposal persistence is allowed, application is not.
         if self._enforcer is None or not self._authorization_gate.enabled:
             return
 
-        # --- Enforce via the Gateway policy boundary (sync, runs in executor) ---
+        # Recheck experiment open state synchronously immediately before applying (no await between).
+        if exp_id is not None and (
+            exp_id in self._closed_experiment_ids
+            or not self._controller.is_experiment_open(exp_id)
+        ):
+            return
+
         try:
-            result = await asyncio.to_thread(
-                self._enforcer.apply,
+            result = self._enforcer.apply(
                 service_key=decision.service_key,
                 proposed_rate_limit_rps=decision.proposed_rate_limit_rps,
                 version=decision.proposed_policy_version,
@@ -352,6 +424,10 @@ class ControllerIntegration:
                 str(decision.id),
                 type(exc).__name__,
             )
+            if exp_id is not None:
+                self._controller.acknowledge_decision(
+                    exp_id, engine_decision, applied=False
+                )
             await self._record_enforcement_outcome(
                 decision,
                 _EnforcementResult(
@@ -363,7 +439,6 @@ class ControllerIntegration:
             )
             return
 
-        # --- Count outcomes ---
         if result.status == "applied":
             self._enforcement_applied += 1
             logger.info(
@@ -390,20 +465,31 @@ class ControllerIntegration:
                 str(decision.id),
             )
 
-        # --- Persist the enforcement outcome into the existing control_event row ---
+        if exp_id is not None:
+            self._controller.acknowledge_decision(
+                exp_id, engine_decision, applied=(result.status == "applied")
+            )
+
         await self._record_enforcement_outcome(decision, result)
+
+    # ------------------------------------------------------------------ #
+    # Persistence & incomplete-evidence marking                            #
+    # ------------------------------------------------------------------ #
+
+    def _mark_evidence_incomplete(self, experiment_id: Optional[UUID], reason: str) -> None:
+        if experiment_id is None or self._evidence_incomplete_callback is None:
+            return
+        try:
+            self._evidence_incomplete_callback(experiment_id, reason)
+        except Exception:
+            pass
 
     async def _record_enforcement_outcome(
         self,
         decision: ControllerDecision,
         result: _EnforcementResult,
     ) -> None:
-        """Update the persisted control_event row's status and applied_policy fields.
-
-        A database row alone is never treated as proof that enforcement succeeded;
-        this call just records what actually happened to the existing proposed row.
-        Persistence failures here are counted and logged but never re-raised.
-        """
+        """Update persisted control_event outcome and activate policy_states only if applied."""
         if self._control_event_repo is None:
             control_event_updated = True
         else:
@@ -417,12 +503,24 @@ class ControllerIntegration:
             except Exception as exc:
                 control_event_updated = False
                 self._persistence_update_failures += 1
+                self._mark_evidence_incomplete(
+                    decision.experiment_id,
+                    f"control_event_update_failed: {type(exc).__name__}",
+                )
                 logger.warning(
                     "Failed to update control_event applied_policy (%s, decision=%s): %s",
                     type(exc).__name__,
                     str(decision.id),
                     str(exc)[:120],
                 )
+            else:
+                if control_event_updated is not True:
+                    control_event_updated = False
+                    self._persistence_update_failures += 1
+                    self._mark_evidence_incomplete(
+                        decision.experiment_id,
+                        "control_event_update_lost",
+                    )
 
         if result.status == "applied" and control_event_updated:
             await self._activate_policy_state(decision, result)
@@ -438,7 +536,7 @@ class ControllerIntegration:
                 service = self._registry.get(decision.service_key)
                 if service is not None:
                     priority = str(service.priority)
-            await self._policy_state_repo.insert_runtime_proposal(
+            inserted = await self._policy_state_repo.insert_runtime_proposal(
                 service_id=decision.service_id,
                 experiment_id=decision.experiment_id,
                 version=decision.proposed_policy_version,
@@ -447,11 +545,23 @@ class ControllerIntegration:
             )
         except Exception as exc:
             self._persistence_update_failures += 1
+            self._mark_evidence_incomplete(
+                decision.experiment_id,
+                f"policy_state_proposal_failed: {type(exc).__name__}",
+            )
             logger.warning(
                 "Failed to persist proposed policy_state (%s, decision=%s): %s",
                 type(exc).__name__,
                 str(decision.id),
                 str(exc)[:120],
+            )
+            return
+
+        if inserted is not True:
+            self._persistence_update_failures += 1
+            self._mark_evidence_incomplete(
+                decision.experiment_id,
+                "policy_state_proposal_lost",
             )
 
     async def _activate_policy_state(
@@ -469,7 +579,7 @@ class ControllerIntegration:
                 service = self._registry.get(decision.service_key)
                 if service is not None:
                     priority = str(service.priority)
-            await self._policy_state_repo.activate_runtime_policy(
+            activated = await self._policy_state_repo.activate_runtime_policy(
                 service_id=decision.service_id,
                 experiment_id=decision.experiment_id,
                 version=result.applied_version,
@@ -478,49 +588,24 @@ class ControllerIntegration:
             )
         except Exception as exc:
             self._persistence_update_failures += 1
+            self._mark_evidence_incomplete(
+                decision.experiment_id,
+                f"policy_state_activation_failed: {type(exc).__name__}",
+            )
             logger.warning(
                 "Failed to persist applied policy_state (%s, decision=%s): %s",
                 type(exc).__name__,
                 str(decision.id),
                 str(exc)[:120],
             )
+            return
 
-    # ------------------------------------------------------------------ #
-    # Phase 4 enforcement interface (now real, guard removed)              #
-    # ------------------------------------------------------------------ #
-
-    async def apply_phase4_policy_proposal(
-        self,
-        prediction: PredictionResult,
-        *,
-        service_key: str,
-        policy_applier: Any = None,
-    ) -> ControllerDecision:
-        """Evaluate a prediction and enforce the resulting proposal if appropriate.
-
-        This is the formally activated Phase 4 entry point. When ``self._enforcer``
-        is set, REDUCE and RECOVER decisions are forwarded to the Gateway policy
-        boundary. When it is None, the method behaves as a pure Phase 3 observer
-        (proposal only, no enforcement).
-
-        ``policy_applier`` is accepted for backwards-compatibility with any existing
-        callers but is ignored; enforcement is handled by ``self._enforcer``.
-        """
-        if prediction.experiment_id is not None and (
-            prediction.experiment_id in self._closed_experiment_ids
-        ):
-            return self._controller._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=None,
-                decision_state=ControllerDecisionState.UNAVAILABLE,
-                reason="Experiment is closed; late prediction cannot change policy.",
+        if activated is not True:
+            self._persistence_update_failures += 1
+            self._mark_evidence_incomplete(
+                decision.experiment_id,
+                "policy_state_activation_lost",
             )
-        decision = await self._controller.process_prediction(
-            prediction, service_key=service_key
-        )
-        await self._maybe_enforce(decision)
-        return decision
 
     async def shutdown(self) -> None:
         """Cancel outstanding callback dispatch tasks during application shutdown."""
@@ -529,10 +614,6 @@ class ControllerIntegration:
                 if not task.done():
                     task.cancel()
             await asyncio.sleep(0)
-
-    # ------------------------------------------------------------------ #
-    # Introspection                                                        #
-    # ------------------------------------------------------------------ #
 
     def stats(self) -> Dict[str, Any]:
         return {

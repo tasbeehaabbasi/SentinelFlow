@@ -73,27 +73,6 @@ class PolicySnapshot:
         }
 
 
-@dataclass
-class ServiceControllerState:
-    """Per-service, per-experiment mutable controller state."""
-    service_key: str
-    experiment_id: UUID
-    baseline_rps: float
-    current_rps: float
-    current_version: int = 0
-    # Hysteresis counters
-    consecutive_low_risk_samples: int = 0
-    consecutive_high_risk_samples: int = 0
-    # Timing
-    last_policy_change_monotonic: float = 0.0
-    last_recovery_step_monotonic: float = 0.0
-    # State flags
-    in_recovery: bool = False
-    # Proposal dedup: track last proposed rate to avoid duplicate proposals
-    last_proposed_rps: Optional[float] = None
-    last_proposed_version: int = 0
-
-
 @dataclass(frozen=True)
 class ControllerDecision:
     """Immutable record of one controller evaluation cycle output."""
@@ -115,6 +94,8 @@ class ControllerDecision:
     risk_score_used: Optional[float] = None
     # Correlation across related events
     correlation_id: UUID = field(default_factory=uuid4)
+    # Internal-only marker for engine SKIPPED cycles (no event / no enforcement)
+    skipped: bool = False
 
     def to_api_dict(self) -> Dict[str, Any]:
         return {

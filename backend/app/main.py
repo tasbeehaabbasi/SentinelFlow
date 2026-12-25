@@ -247,6 +247,7 @@ def create_app(
 
         # Phase 3+4: Adaptive Controller with Gateway policy enforcement
         from app.controller.controller import AdaptiveController
+        from app.controller.engine_models import ControllerConfig
         from app.controller.integration import ControllerIntegration, GatewayPolicyEnforcer
         from app.controller.repositories import (
             ControlEventRepository,
@@ -262,7 +263,12 @@ def create_app(
                 policy_state_repo = PolicyStateRepository(db_pool.pool)
 
         adaptive_controller = AdaptiveController(
+            config=ControllerConfig(evaluation_jitter_tolerance_seconds=0.15),
+            registry=reg,
+            traffic_manager=manager,
+            version_tracker=policy_tracker,
             repository=control_event_repo,
+            evidence_incomplete_callback=mark_prediction_evidence_incomplete,
             expected_model_version=EXPECTED_PREDICTOR_MODEL_VERSION,
         )
 
@@ -315,6 +321,8 @@ def create_app(
             control_event_repository=control_event_repo,
             policy_state_repository=policy_state_repo,
             registry=reg,
+            traffic_manager=manager,
+            evidence_incomplete_callback=mark_prediction_evidence_incomplete,
         )
 
         # Wire the prediction callback: after a prediction is successfully persisted,

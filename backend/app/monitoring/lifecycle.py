@@ -126,14 +126,6 @@ class ExperimentLifecycle:
         """Start collector and confirm Locust startup before marking experiment running."""
         async with self._lock:
             current = await self._require_experiment(experiment_id)
-            if self._controller_integration is not None:
-                try:
-                    self._controller_integration.register_experiment_explicit(
-                        experiment_id,
-                        current.policy_mode,
-                    )
-                except Exception:
-                    pass
             collector_active_id = getattr(self._collector, "active_experiment_id", None)
             if (
                 current.status == "running"
@@ -167,6 +159,15 @@ class ExperimentLifecycle:
                 plan = None
                 if self._degradation_orchestrator is not None:
                     plan = await self._degradation_orchestrator.prepare(current)
+
+                if self._controller_integration is not None:
+                    try:
+                        self._controller_integration.register_experiment_explicit(
+                            experiment_id,
+                            current.policy_mode,
+                        )
+                    except Exception:
+                        pass
 
                 await self._collector.start(experiment_id)
                 collector_started = True

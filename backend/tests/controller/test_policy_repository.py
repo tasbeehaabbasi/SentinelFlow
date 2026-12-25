@@ -82,8 +82,29 @@ async def test_insert_runtime_proposal_persists_non_active_snapshot() -> None:
     assert "INSERT INTO public.policy_states" in fetchrow_sql
     assert "'runtime'" in fetchrow_sql
     assert "false" in fetchrow_sql
+    assert "ON CONFLICT (" in fetchrow_sql
+    assert "COALESCE(experiment_id, '00000000-0000-0000-0000-000000000000'::uuid)" in fetchrow_sql
+    assert "DO UPDATE SET" in fetchrow_sql
+    assert "WHERE public.policy_states.is_active = false" in fetchrow_sql
     assert fetchrow_args[1] == service_id
     assert fetchrow_args[2] == experiment_id
+
+
+@pytest.mark.asyncio
+async def test_insert_runtime_proposal_returns_false_if_conflict_is_active_row() -> None:
+    connection = _Connection()
+    connection.return_row = None  # WHERE is_active = false suppresses overwrite
+    repo = PolicyStateRepository(_Pool(connection))
+
+    inserted = await repo.insert_runtime_proposal(
+        service_id=uuid4(),
+        experiment_id=uuid4(),
+        version=2,
+        rate_limit_rps=64.0,
+        priority="critical",
+    )
+
+    assert inserted is False
 
 
 @pytest.mark.asyncio
@@ -107,7 +128,11 @@ async def test_activate_runtime_policy_deactivates_and_inserts_active_snapshot()
         if "INSERT INTO public.policy_states" in call[1][0]
     ]
     assert len(insert_calls) == 1
-    assert "true" in insert_calls[0][1][0]
+    sql = insert_calls[0][1][0]
+    assert "true" in sql
+    assert "ON CONFLICT (" in sql
+    assert "COALESCE(experiment_id, '00000000-0000-0000-0000-000000000000'::uuid)" in sql
+    assert "is_active = true" in sql
 
 
 @pytest.mark.asyncio

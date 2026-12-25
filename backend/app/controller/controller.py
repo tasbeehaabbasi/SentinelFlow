@@ -1,86 +1,230 @@
-"""Adaptive Controller — interprets prediction evidence and produces bounded policy proposals.
-
-RESPONSIBILITY BOUNDARY (Phase 3):
-- Receives PredictionResult evidence from the PredictionCoordinator.
-- Evaluates calibrated risk scores against the configured risk policy.
-- Applies hysteresis, stability, cooldown, and recovery rules.
-- Produces ControllerDecision objects with proposed rate-limit changes.
-- Persists decisions as control_events in the database.
-- Does NOT apply policy to the Gateway. That is Phase 4.
-- Does NOT forward requests. Does NOT modify admission behavior.
-- Fixed-mode experiments do not generate REDUCE or RECOVER proposals.
-
-Approval status: Policy proposals are generated but NOT automatically enforced.
-Phase 4 will connect apply_policy_proposal() after formal approval.
-"""
+"""Experiment-scoped Adaptive Controller wrapping the deterministic engine and coordinator."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import math
 import time
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Tuple
 from uuid import UUID, uuid4
 
+from app.controller.coordinator import (
+    ControllerCoordinator,
+    CoordinatorDecisionStep,
+)
+from app.controller.engine import AdaptiveControllerEngine
+from app.controller.engine_models import (
+    ControlDecision,
+    ControllerConfig,
+    DecisionAction,
+    PredictionInput,
+    ServiceControlState,
+    ServiceMetricsInput,
+)
 from app.controller.models import (
     ControllerDecision,
     ControllerDecisionState,
     PolicySnapshot,
-    ServiceControllerState,
 )
-from app.controller.risk_policy import DEFAULT_RISK_POLICY, RiskPolicy
+from app.gateway.config import DEFAULT_SERVICE_PROFILES
+from app.gateway.policy import PolicyProposal, PolicyVersionTracker
+from app.gateway.registry import ServiceRecord, ServiceRegistry
 from app.predictor.contracts import PredictionResult
 
 logger = logging.getLogger(__name__)
 
+# Version of the calibrated gradient-boosting model pinned for M7.
 EXPECTED_MODEL_VERSION = (
     "sf-degradation-gradient_boosting-f888a052b6-calibrated-sigmoid-81fd296c9e"
 )
+RISK_POLICY_VERSION = "v1-trd-defaults-proposed"
+DEFAULT_METRIC_STALENESS_SECONDS = 3.0
+_PLACEHOLDER_EXPERIMENT_ID = UUID("00000000-0000-0000-0000-000000000000")
 
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class AdaptiveController:
-    """Interprets calibrated prediction evidence and produces bounded, versioned policy proposals.
+def _build_experiment_registry(
+    base_registry: Optional[Any],
+    service_baselines: Dict[str, float],
+) -> ServiceRegistry:
+    """Construct an experiment-scoped read-only ServiceRegistry from configured baselines."""
+    records_by_key: Dict[str, ServiceRecord] = {}
+    if base_registry is not None and callable(getattr(base_registry, "list", None)):
+        for svc in base_registry.list():
+            key = str(getattr(svc, "key", "")).strip()
+            if not key:
+                continue
+            limit = service_baselines.get(key, getattr(svc, "configured_rps_limit", 1.0))
+            records_by_key[key] = ServiceRecord(
+                key=key,
+                name=str(getattr(svc, "name", key)),
+                base_url=str(getattr(svc, "base_url", "http://127.0.0.1:8000")),
+                priority=str(getattr(svc, "priority", "normal")),
+                configured_rps_limit=float(limit),
+                enabled=bool(getattr(svc, "enabled", True)),
+                health_endpoint=str(getattr(svc, "health_endpoint", "/health")),
+                metrics_endpoint=str(getattr(svc, "metrics_endpoint", "/metrics")),
+            )
 
-    One instance is wired into the application lifespan. It maintains per-service,
-    per-experiment state to enforce hysteresis, cooldown, and recovery rules.
-    It never modifies the Gateway's active request-admission behavior directly.
-    """
+    for key, raw_limit in service_baselines.items():
+        if key in records_by_key:
+            continue
+        if key in DEFAULT_SERVICE_PROFILES:
+            name, priority, _, default_port = DEFAULT_SERVICE_PROFILES[key]
+            base_url = f"http://127.0.0.1:{default_port}"
+        else:
+            name = key
+            priority = "normal"
+            base_url = "http://127.0.0.1:8000"
+        records_by_key[key] = ServiceRecord(
+            key=key,
+            name=name,
+            base_url=base_url,
+            priority=priority,
+            configured_rps_limit=float(raw_limit),
+        )
+
+    return ServiceRegistry(list(records_by_key.values()))
+
+
+def _build_metrics_input(
+    input_features: Any,
+    *,
+    observed_at: datetime,
+    now_utc: datetime,
+    max_staleness_seconds: float = DEFAULT_METRIC_STALENESS_SECONDS,
+) -> Optional[ServiceMetricsInput]:
+    """Build `ServiceMetricsInput` from `PredictionResult.input_features` without zero-filling."""
+    if not isinstance(input_features, dict) or not input_features:
+        return None
+
+    obs = (
+        observed_at.astimezone(timezone.utc)
+        if observed_at.tzinfo is not None
+        else observed_at.replace(tzinfo=timezone.utc)
+    )
+    now = (
+        now_utc.astimezone(timezone.utc)
+        if now_utc.tzinfo is not None
+        else now_utc.replace(tzinfo=timezone.utc)
+    )
+    is_stale = (now - obs).total_seconds() > max_staleness_seconds
+
+    latency = (
+        input_features["latencyMs"]
+        if "latencyMs" in input_features
+        else input_features.get("latency_ms")
+    )
+    error_rate = (
+        input_features["errorRate"]
+        if "errorRate" in input_features
+        else input_features.get("error_rate")
+    )
+    queue_depth = (
+        input_features["queueDepth"]
+        if "queueDepth" in input_features
+        else input_features.get("queue_depth")
+    )
+
+    try:
+        return ServiceMetricsInput(
+            cpu=input_features.get("cpu"),
+            latency_ms=latency,
+            rps=input_features.get("rps"),
+            error_rate=error_rate,
+            queue_depth=queue_depth,
+            observed_at=obs,
+            is_stale=is_stale,
+        )
+    except Exception:
+        return None
+
+
+def _build_prediction_input(prediction: PredictionResult) -> PredictionInput:
+    """Convert `PredictionResult` into the engine's `PredictionInput` contract."""
+    if prediction.status in ("unavailable", "failed"):
+        reason = (prediction.reason or "").strip() or f"Prediction {prediction.status}."
+        return PredictionInput(
+            status=prediction.status,
+            risk_score=None,
+            model_version=prediction.model_version,
+            observation_window_start=prediction.observation_window_start,
+            observation_window_end=prediction.observation_window_end,
+            reason=reason,
+        )
+
+    score = prediction.risk_score
+    if (
+        score is None
+        or isinstance(score, bool)
+        or not math.isfinite(float(score))
+        or float(score) < 0.0
+        or float(score) > 1.0
+    ):
+        return PredictionInput(
+            status="unavailable",
+            risk_score=None,
+            model_version=prediction.model_version,
+            observation_window_start=prediction.observation_window_start,
+            observation_window_end=prediction.observation_window_end,
+            reason="Prediction risk score is invalid or missing.",
+        )
+
+    return PredictionInput(
+        status="available",
+        risk_score=float(score),
+        model_version=prediction.model_version,
+        observation_window_start=prediction.observation_window_start,
+        observation_window_end=prediction.observation_window_end,
+        reason=None,
+    )
+
+
+class AdaptiveController:
+    """Experiment-scoped controller delegating decisions to `AdaptiveControllerEngine` & `ControllerCoordinator`."""
 
     def __init__(
         self,
         *,
-        risk_policy: Optional[RiskPolicy] = None,
+        config: Optional[ControllerConfig] = None,
+        risk_policy_version: str = RISK_POLICY_VERSION,
+        registry: Optional[Any] = None,
+        traffic_manager: Optional[Any] = None,
+        version_tracker: Optional[PolicyVersionTracker] = None,
         repository: Optional[Any] = None,
+        evidence_incomplete_callback: Optional[Callable[[UUID, str], None]] = None,
         expected_model_version: str = EXPECTED_MODEL_VERSION,
         clock: Callable[[], datetime] = _utc_now,
         monotonic_clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._risk_policy = risk_policy or DEFAULT_RISK_POLICY
+        self._config = config or ControllerConfig()
+        self._risk_policy_version = risk_policy_version
+
+        self._registry = registry
+        self._traffic_manager = traffic_manager
+        self._version_tracker = version_tracker or PolicyVersionTracker()
         self._repository = repository
+        self._evidence_incomplete_callback = evidence_incomplete_callback
         self._expected_model_version = expected_model_version
         self._clock = clock
         self._monotonic_clock = monotonic_clock
 
-        # Per-experiment, per-service state: {experiment_id: {service_key: state}}
-        self._state: Dict[UUID, Dict[str, ServiceControllerState]] = {}
-        # Per-experiment policy_mode: {experiment_id: 'fixed' | 'adaptive'}
         self._policy_modes: Dict[UUID, str] = {}
-        # Per-experiment service baseline rates: {experiment_id: {service_key: baseline_rps}}
         self._baselines: Dict[UUID, Dict[str, float]] = {}
-        # Serialization lock per (experiment_id, service_key)
-        self._locks: Dict[tuple, asyncio.Lock] = {}
-        # Persistence counters
+        self._engines: Dict[UUID, AdaptiveControllerEngine] = {}
+        self._coordinators: Dict[UUID, Optional[ControllerCoordinator]] = {}
+        self._locks: Dict[Tuple[UUID, str], asyncio.Lock] = {}
+
         self._persistence_failures: int = 0
         self._decisions_produced: int = 0
 
     # ------------------------------------------------------------------ #
-    # Lifecycle                                                            #
+    # Lifecycle & concurrency primitives                                   #
     # ------------------------------------------------------------------ #
 
     def register_experiment(
@@ -89,34 +233,60 @@ class AdaptiveController:
         policy_mode: str,
         service_baselines: Dict[str, float],
     ) -> None:
-        """Register a new experiment and its service baseline rates.
-
-        Must be called before process_prediction() for this experiment.
-        policy_mode: 'fixed' or 'adaptive'.
-        service_baselines: {service_key: configured_rps_limit}
-        """
+        """Register an experiment with its own isolated engine and coordinator."""
         if not isinstance(experiment_id, UUID):
             raise ValueError("experiment_id must be a UUID")
         if policy_mode not in ("fixed", "adaptive"):
             raise ValueError("policy_mode must be 'fixed' or 'adaptive'")
-        if experiment_id in self._state:
-            return  # idempotent
+        if experiment_id in self._policy_modes:
+            return
+
+        cleaned_baselines = {str(k): float(v) for k, v in service_baselines.items()}
+        engine = AdaptiveControllerEngine(
+            self._config,
+            monotonic_clock=self._monotonic_clock,
+            utc_clock=self._clock,
+        )
+        coordinator: Optional[ControllerCoordinator] = None
+        if self._traffic_manager is not None:
+            exp_registry = _build_experiment_registry(self._registry, cleaned_baselines)
+            coordinator = ControllerCoordinator(
+                engine=engine,
+                registry=exp_registry,
+                traffic_manager=self._traffic_manager,
+                version_tracker=self._version_tracker,
+            )
+
         self._policy_modes[experiment_id] = policy_mode
-        self._baselines[experiment_id] = dict(service_baselines)
-        self._state[experiment_id] = {}
+        self._baselines[experiment_id] = cleaned_baselines
+        self._engines[experiment_id] = engine
+        self._coordinators[experiment_id] = coordinator
 
     def close_experiment(self, experiment_id: UUID) -> None:
-        """Release all state for a completed/cancelled/failed experiment."""
-        self._state.pop(experiment_id, None)
+        """Release all controller state, engines, coordinators, and locks for a run."""
         self._policy_modes.pop(experiment_id, None)
         self._baselines.pop(experiment_id, None)
-        # Clean up locks
+        self._engines.pop(experiment_id, None)
+        self._coordinators.pop(experiment_id, None)
         to_remove = [k for k in self._locks if k[0] == experiment_id]
         for k in to_remove:
             del self._locks[k]
 
+    def is_experiment_open(self, experiment_id: UUID) -> bool:
+        """Return True while `experiment_id` is currently registered and active."""
+        return experiment_id in self._policy_modes
+
+    def get_service_lock(self, experiment_id: UUID, service_key: str) -> asyncio.Lock:
+        """Return the serialization lock covering decide, apply, and acknowledge."""
+        lock_key = (experiment_id, service_key)
+        lock = self._locks.get(lock_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[lock_key] = lock
+        return lock
+
     # ------------------------------------------------------------------ #
-    # Main evaluation entry point                                          #
+    # Evaluation entry points                                              #
     # ------------------------------------------------------------------ #
 
     async def process_prediction(
@@ -125,12 +295,28 @@ class AdaptiveController:
         *,
         service_key: str,
     ) -> ControllerDecision:
-        """Evaluate one prediction and return a decision (never raises).
+        """Evaluate one prediction and persist its event (never raises)."""
+        exp_id = getattr(prediction, "experiment_id", None)
+        if isinstance(exp_id, UUID):
+            async with self.get_service_lock(exp_id, service_key):
+                decision, _, _ = await self.evaluate_prediction_locked(
+                    prediction, service_key=service_key
+                )
+                return decision
+        decision, _, _ = await self.evaluate_prediction_locked(
+            prediction, service_key=service_key
+        )
+        return decision
 
-        Does NOT apply the decision to the Gateway. That is Phase 4.
-        """
+    async def evaluate_prediction_locked(
+        self,
+        prediction: PredictionResult,
+        *,
+        service_key: str,
+    ) -> Tuple[ControllerDecision, Optional[ControlDecision], Optional[PolicyProposal]]:
+        """Evaluate one prediction while caller holds `(experiment_id, service_key)` lock."""
         try:
-            return await self._process_prediction_safe(prediction, service_key=service_key)
+            return await self._evaluate_locked_safe(prediction, service_key=service_key)
         except Exception as exc:
             logger.error(
                 "Controller internal error for service=%s experiment=%s: %s",
@@ -141,366 +327,209 @@ class AdaptiveController:
             decision = self._make_decision(
                 prediction=prediction,
                 service_key=service_key,
-                state=None,
                 decision_state=ControllerDecisionState.FAILED,
                 reason=f"Controller processing error: {type(exc).__name__}",
             )
             await self._persist_decision_safe(decision)
-            return decision
+            return decision, None, None
 
-    async def _process_prediction_safe(
+    async def _evaluate_locked_safe(
         self,
         prediction: PredictionResult,
         *,
         service_key: str,
-    ) -> ControllerDecision:
+    ) -> Tuple[ControllerDecision, Optional[ControlDecision], Optional[PolicyProposal]]:
         exp_id = prediction.experiment_id
-
-        # --- Identity and mode validation ---
         if exp_id is None:
-            return self._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=None,
-                decision_state=ControllerDecisionState.UNAVAILABLE,
-                reason="Prediction has no experiment association.",
-            )
-
-        if exp_id not in self._state:
-            return self._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=None,
-                decision_state=ControllerDecisionState.UNAVAILABLE,
-                reason="Experiment not registered with the controller.",
-            )
-
-        policy_mode = self._policy_modes.get(exp_id, "fixed")
-
-        # Fixed-mode experiments: never produce REDUCE or RECOVER
-        if policy_mode == "fixed":
-            return self._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=None,
-                decision_state=ControllerDecisionState.HOLD,
-                reason="Fixed-mode experiment: adaptive policy changes are not applied.",
-            )
-
-        # --- Model version check ---
-        if prediction.model_version != self._expected_model_version:
-            return self._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=None,
-                decision_state=ControllerDecisionState.UNAVAILABLE,
-                reason=f"Unexpected model version: {prediction.model_version!r}.",
-            )
-
-        # --- Acquire per-service lock to prevent concurrent duplicates ---
-        lock_key = (exp_id, service_key)
-        if lock_key not in self._locks:
-            self._locks[lock_key] = asyncio.Lock()
-        async with self._locks[lock_key]:
-            return await self._evaluate_locked(prediction, service_key=service_key, exp_id=exp_id)
-
-    async def _evaluate_locked(
-        self,
-        prediction: PredictionResult,
-        *,
-        service_key: str,
-        exp_id: UUID,
-    ) -> ControllerDecision:
-        baselines = self._baselines.get(exp_id, {})
-        baseline_rps = baselines.get(service_key)
-        if baseline_rps is None or not math.isfinite(baseline_rps) or baseline_rps <= 0:
             decision = self._make_decision(
                 prediction=prediction,
                 service_key=service_key,
-                state=None,
+                decision_state=ControllerDecisionState.UNAVAILABLE,
+                reason="Prediction has no experiment association.",
+            )
+            await self._persist_decision_safe(decision)
+            return decision, None, None
+
+        if exp_id not in self._policy_modes:
+            decision = self._make_decision(
+                prediction=prediction,
+                service_key=service_key,
+                decision_state=ControllerDecisionState.UNAVAILABLE,
+                reason="Experiment not registered with the controller.",
+            )
+            await self._persist_decision_safe(decision)
+            return decision, None, None
+
+        policy_mode = self._policy_modes[exp_id]
+        if policy_mode == "fixed":
+            return (
+                self._make_decision(
+                    prediction=prediction,
+                    service_key=service_key,
+                    decision_state=ControllerDecisionState.HOLD,
+                    reason="Fixed-mode experiment: adaptive policy changes are not applied.",
+                ),
+                None,
+                None,
+            )
+
+        if prediction.model_version != self._expected_model_version:
+            decision = self._make_decision(
+                prediction=prediction,
+                service_key=service_key,
+                decision_state=ControllerDecisionState.UNAVAILABLE,
+                reason=f"Unexpected model version: {prediction.model_version!r}.",
+            )
+            await self._persist_decision_safe(decision)
+            return decision, None, None
+
+        baselines = self._baselines.get(exp_id, {})
+        baseline_rps = baselines.get(service_key)
+        if baseline_rps is None or not math.isfinite(baseline_rps) or baseline_rps <= 0.0:
+            decision = self._make_decision(
+                prediction=prediction,
+                service_key=service_key,
                 decision_state=ControllerDecisionState.UNAVAILABLE,
                 reason="Service baseline rate is unavailable.",
             )
             await self._persist_decision_safe(decision)
-            return decision
+            return decision, None, None
 
-        # Initialise per-service state if first cycle
-        if service_key not in self._state[exp_id]:
-            self._state[exp_id][service_key] = ServiceControllerState(
-                service_key=service_key,
-                experiment_id=exp_id,
-                baseline_rps=baseline_rps,
-                current_rps=baseline_rps,
-            )
-        state = self._state[exp_id][service_key]
-
-        # --- Handle unavailable/failed prediction ---
-        if prediction.status in ("unavailable", "failed"):
-            # Reset hysteresis counters; hold policy
-            state.consecutive_low_risk_samples = 0
-            state.consecutive_high_risk_samples = 0
-            state.in_recovery = False
+        coordinator = self._coordinators.get(exp_id)
+        if coordinator is None:
+            # Never fabricate active rate limits from baseline when TrafficManager is missing.
             decision = self._make_decision(
                 prediction=prediction,
                 service_key=service_key,
-                state=state,
-                decision_state=ControllerDecisionState.UNAVAILABLE,
-                reason=f"Prediction unavailable: {prediction.reason or 'no reason'}",
+                decision_state=ControllerDecisionState.HOLD,
+                reason="Gateway traffic manager is unavailable; holding policy.",
             )
             await self._persist_decision_safe(decision)
-            return decision
+            return decision, None, None
 
-        # --- Available prediction: validate score ---
-        risk_score = prediction.risk_score
-        if (
-            risk_score is None
-            or isinstance(risk_score, bool)
-            or not math.isfinite(risk_score)
-            or risk_score < 0.0
-            or risk_score > 1.0
-        ):
-            state.consecutive_low_risk_samples = 0
-            state.consecutive_high_risk_samples = 0
-            state.in_recovery = False
+        metrics_input = _build_metrics_input(
+            prediction.input_features,
+            observed_at=prediction.observation_window_end,
+            now_utc=self._clock(),
+        )
+        pred_input = _build_prediction_input(prediction)
+
+        step: CoordinatorDecisionStep = coordinator.decide(
+            service_key=service_key,
+            metrics=metrics_input,
+            prediction=pred_input,
+        )
+
+        engine_decision = step.decision
+        if engine_decision is None:
+            # Missing/invalid Gateway snapshot or registry lookup holds without changing limits.
+            hold_state = (
+                ControllerDecisionState.FAILED
+                if step.status == "failed" and not (step.reason or "").startswith("Gateway ")
+                else ControllerDecisionState.HOLD
+            )
             decision = self._make_decision(
                 prediction=prediction,
                 service_key=service_key,
-                state=state,
-                decision_state=ControllerDecisionState.UNAVAILABLE,
-                reason="Prediction risk score is invalid or missing.",
+                decision_state=hold_state,
+                reason=step.reason or "Gateway active-policy snapshot unavailable; holding.",
             )
             await self._persist_decision_safe(decision)
-            return decision
+            return decision, None, None
 
-        # --- Risk interpretation ---
-        action = self._risk_policy.get_action_for_score(risk_score)
-        now_mono = self._monotonic_clock()
-        decision = self._apply_risk_action(
+        if engine_decision.action == DecisionAction.SKIPPED:
+            return (
+                self._make_decision(
+                    prediction=prediction,
+                    service_key=service_key,
+                    decision_state=ControllerDecisionState.HOLD,
+                    reason=engine_decision.reason,
+                    skipped=True,
+                ),
+                engine_decision,
+                None,
+            )
+
+        decision_state = self._map_decision_state(engine_decision)
+        prev_version = self._version_tracker.last_version(service_key)
+        prev_snapshot = PolicySnapshot(
+            service_key=service_key,
+            rate_limit_rps=engine_decision.previous_rate_limit_rps,
+            version=prev_version,
+        )
+
+        proposal = step.proposal if engine_decision.should_propose else None
+        if step.status == "failed" and proposal is None and engine_decision.should_propose:
+            decision_state = ControllerDecisionState.FAILED
+
+        proposed_rate = (
+            proposal.proposed_rate_limit_rps if proposal is not None else None
+        )
+        proposed_version = proposal.version if proposal is not None else None
+
+        decision = self._make_decision(
             prediction=prediction,
             service_key=service_key,
-            state=state,
-            action=action,
-            risk_score=risk_score,
-            now_mono=now_mono,
-            baseline_rps=baseline_rps,
+            decision_state=decision_state,
+            reason=step.reason or engine_decision.reason,
+            risk_score=engine_decision.risk_score,
+            proposed_rate=proposed_rate,
+            proposed_version=proposed_version,
+            previous_snapshot=prev_snapshot,
         )
         self._decisions_produced += 1
         await self._persist_decision_safe(decision)
-        return decision
+        return decision, engine_decision, proposal
 
-    def _apply_risk_action(
-        self,
-        *,
-        prediction: PredictionResult,
-        service_key: str,
-        state: ServiceControllerState,
-        action: str,
-        risk_score: float,
-        now_mono: float,
-        baseline_rps: float,
-    ) -> ControllerDecision:
-        policy = self._risk_policy
-        cooldown = policy.cooldown_seconds
-
-        if action in ("reduce_high", "reduce_low"):
-            state.consecutive_low_risk_samples = 0
-            state.in_recovery = False
-            state.consecutive_high_risk_samples += 1
-
-            if state.consecutive_high_risk_samples < policy.consecutive_high_risk_before_reduce:
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.MONITOR,
-                    reason=f"Risk score {risk_score:.3f} in reduction band; waiting for stability ({state.consecutive_high_risk_samples}/{policy.consecutive_high_risk_before_reduce}).",
-                    risk_score=risk_score,
-                )
-
-            # Cooldown check
-            time_since_last = now_mono - state.last_policy_change_monotonic
-            if state.last_policy_change_monotonic > 0 and time_since_last < cooldown:
-                remaining = cooldown - time_since_last
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.HOLD,
-                    reason=f"Risk score {risk_score:.3f} warrants reduction but cooldown active ({remaining:.1f}s remaining).",
-                    risk_score=risk_score,
-                )
-
-            new_rps = policy.compute_reduced_rate(state.current_rps, action, baseline_rps)
-
-            # Dedup: don't re-propose the identical rate
+    @staticmethod
+    def _map_decision_state(engine_decision: ControlDecision) -> ControllerDecisionState:
+        action = engine_decision.action
+        if action == DecisionAction.REDUCE:
+            return ControllerDecisionState.REDUCE
+        if action == DecisionAction.RECOVERY_STEP:
+            return ControllerDecisionState.RECOVER
+        if action == DecisionAction.HOLD:
             if (
-                state.last_proposed_rps is not None
-                and abs(new_rps - state.last_proposed_rps) < 0.001
+                engine_decision.recovery_active
+                or engine_decision.consecutive_low_risk_samples > 0
             ):
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.HOLD,
-                    reason=f"Risk score {risk_score:.3f}: proposed rate {new_rps:.2f} RPS is identical to last proposal; holding.",
-                    risk_score=risk_score,
-                )
+                return ControllerDecisionState.MONITOR
+            return ControllerDecisionState.HOLD
+        if action == DecisionAction.COOLDOWN_BLOCKED:
+            return ControllerDecisionState.HOLD
+        if action == DecisionAction.INPUT_UNAVAILABLE:
+            return ControllerDecisionState.UNAVAILABLE
+        return ControllerDecisionState.HOLD
 
-            # Also skip if rate would not actually change
-            if abs(new_rps - state.current_rps) < 0.001:
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.HOLD,
-                    reason=f"Risk score {risk_score:.3f}: rate already at minimum floor ({state.current_rps:.2f} RPS); holding.",
-                    risk_score=risk_score,
-                )
-
-            new_version = state.current_version + 1
-            prev_snapshot = PolicySnapshot(
-                service_key=service_key,
-                rate_limit_rps=state.current_rps,
-                version=state.current_version,
-            )
-            # Update tracking state
-            state.last_proposed_rps = new_rps
-            state.last_proposed_version = new_version
-            state.current_rps = new_rps
-            state.current_version = new_version
-            state.last_policy_change_monotonic = now_mono
-
-            reduction_pct = policy.high_reduction_pct if action == "reduce_high" else policy.low_reduction_pct
-            return self._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=state,
-                decision_state=ControllerDecisionState.REDUCE,
-                reason=f"Risk score {risk_score:.3f} >= {policy.band_critical if action == 'reduce_high' else policy.band_elevated} threshold: proposing {reduction_pct*100:.0f}% reduction to {new_rps:.2f} RPS.",
-                risk_score=risk_score,
-                proposed_rate=new_rps,
-                proposed_version=new_version,
-                previous_snapshot=prev_snapshot,
-            )
-
-        elif action == "hold":
-            state.consecutive_high_risk_samples = 0
-            state.consecutive_low_risk_samples = 0
-            state.in_recovery = False
-            return self._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=state,
-                decision_state=ControllerDecisionState.HOLD,
-                reason=f"Risk score {risk_score:.3f} in watch band ({policy.band_watch}–{policy.band_elevated}): holding policy.",
-                risk_score=risk_score,
-            )
-
-        else:  # recover_candidate
-            state.consecutive_high_risk_samples = 0
-            state.consecutive_low_risk_samples += 1
-
-            if state.consecutive_low_risk_samples < policy.consecutive_low_risk_before_recover:
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.MONITOR,
-                    reason=f"Risk score {risk_score:.3f} below recovery threshold; waiting for stability ({state.consecutive_low_risk_samples}/{policy.consecutive_low_risk_before_recover}).",
-                    risk_score=risk_score,
-                )
-
-            # Already at baseline
-            if abs(state.current_rps - baseline_rps) < 0.001:
-                state.in_recovery = False
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.HOLD,
-                    reason=f"Risk score {risk_score:.3f}: already at baseline ({baseline_rps:.2f} RPS).",
-                    risk_score=risk_score,
-                )
-
-            # Recovery interval check
-            time_since_recovery = now_mono - state.last_recovery_step_monotonic
-            if state.last_recovery_step_monotonic > 0 and time_since_recovery < policy.recovery_interval_seconds:
-                remaining = policy.recovery_interval_seconds - time_since_recovery
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.MONITOR,
-                    reason=f"Risk score {risk_score:.3f}: recovery interval not elapsed ({remaining:.1f}s remaining).",
-                    risk_score=risk_score,
-                )
-
-            # Cooldown check for recovery
-            time_since_last = now_mono - state.last_policy_change_monotonic
-            if state.last_policy_change_monotonic > 0 and time_since_last < cooldown:
-                remaining = cooldown - time_since_last
-                return self._make_decision(
-                    prediction=prediction,
-                    service_key=service_key,
-                    state=state,
-                    decision_state=ControllerDecisionState.MONITOR,
-                    reason=f"Risk score {risk_score:.3f}: cooldown active ({remaining:.1f}s remaining); deferring recovery.",
-                    risk_score=risk_score,
-                )
-
-            new_rps = policy.compute_recovery_rate(state.current_rps, baseline_rps)
-
-            new_version = state.current_version + 1
-            prev_snapshot = PolicySnapshot(
-                service_key=service_key,
-                rate_limit_rps=state.current_rps,
-                version=state.current_version,
-            )
-            state.in_recovery = True
-            state.last_proposed_rps = new_rps
-            state.last_proposed_version = new_version
-            state.current_rps = new_rps
-            state.current_version = new_version
-            state.last_policy_change_monotonic = now_mono
-            state.last_recovery_step_monotonic = now_mono
-
-            return self._make_decision(
-                prediction=prediction,
-                service_key=service_key,
-                state=state,
-                decision_state=ControllerDecisionState.RECOVER,
-                reason=f"Risk score {risk_score:.3f} sustained below threshold: proposing recovery step to {new_rps:.2f} RPS.",
-                risk_score=risk_score,
-                proposed_rate=new_rps,
-                proposed_version=new_version,
-                previous_snapshot=prev_snapshot,
-            )
+    def acknowledge_decision(
+        self,
+        experiment_id: UUID,
+        engine_decision: Optional[ControlDecision],
+        *,
+        applied: bool,
+    ) -> Optional[str]:
+        """Forward the Gateway application outcome to the experiment's coordinator."""
+        if engine_decision is None:
+            return None
+        coordinator = self._coordinators.get(experiment_id)
+        if coordinator is None:
+            return None
+        return coordinator.acknowledge(engine_decision, applied=applied)
 
     def _make_decision(
         self,
         *,
         prediction: PredictionResult,
         service_key: str,
-        state: Optional[ServiceControllerState],
         decision_state: ControllerDecisionState,
         reason: str,
         risk_score: Optional[float] = None,
         proposed_rate: Optional[float] = None,
         proposed_version: Optional[int] = None,
         previous_snapshot: Optional[PolicySnapshot] = None,
+        skipped: bool = False,
     ) -> ControllerDecision:
-        exp_id = prediction.experiment_id
-        if exp_id is None:
-            # Create a placeholder UUID for no-experiment predictions
-            exp_id = UUID("00000000-0000-0000-0000-000000000000")
-
-        if previous_snapshot is None and state is not None:
-            previous_snapshot = PolicySnapshot(
-                service_key=service_key,
-                rate_limit_rps=state.current_rps,
-                version=state.current_version,
-            )
-
+        exp_id = prediction.experiment_id or _PLACEHOLDER_EXPERIMENT_ID
         return ControllerDecision(
             id=uuid4(),
             experiment_id=exp_id,
@@ -508,7 +537,7 @@ class AdaptiveController:
             service_key=service_key,
             prediction_id=prediction.id,
             model_version=prediction.model_version,
-            risk_policy_version=self._risk_policy.version,
+            risk_policy_version=self._risk_policy_version,
             previous_policy=previous_snapshot,
             decision_state=decision_state,
             reason=reason,
@@ -516,24 +545,47 @@ class AdaptiveController:
             proposed_rate_limit_rps=proposed_rate,
             proposed_policy_version=proposed_version,
             risk_score_used=risk_score,
+            skipped=skipped,
         )
 
     # ------------------------------------------------------------------ #
     # Persistence                                                          #
     # ------------------------------------------------------------------ #
 
+    def _mark_evidence_incomplete(self, experiment_id: UUID, reason: str) -> None:
+        if experiment_id == _PLACEHOLDER_EXPERIMENT_ID:
+            return
+        if self._evidence_incomplete_callback is None:
+            return
+        try:
+            self._evidence_incomplete_callback(experiment_id, reason)
+        except Exception:
+            pass
+
     async def _persist_decision_safe(self, decision: ControllerDecision) -> None:
         if self._repository is None:
             return
         try:
-            await self._repository.insert_control_event(decision)
+            inserted = await self._repository.insert_control_event(decision)
         except Exception as exc:
             self._persistence_failures += 1
+            self._mark_evidence_incomplete(
+                decision.experiment_id,
+                f"control_event_persist_failed: {type(exc).__name__}",
+            )
             logger.warning(
                 "Controller persistence failed (%s, decision=%s): %s",
                 type(exc).__name__,
                 str(decision.id),
                 str(exc)[:120],
+            )
+            return
+
+        if inserted is not True:
+            self._persistence_failures += 1
+            self._mark_evidence_incomplete(
+                decision.experiment_id,
+                "control_event_insert_rejected_or_lost",
             )
 
     # ------------------------------------------------------------------ #
@@ -542,14 +594,17 @@ class AdaptiveController:
 
     def get_service_state(
         self, experiment_id: UUID, service_key: str
-    ) -> Optional[ServiceControllerState]:
-        return self._state.get(experiment_id, {}).get(service_key)
+    ) -> Optional[ServiceControlState]:
+        engine = self._engines.get(experiment_id)
+        if engine is None:
+            return None
+        return engine.get_state(service_key)
 
     def stats(self) -> Dict[str, Any]:
         return {
             "decisionsProduced": self._decisions_produced,
             "persistenceFailures": self._persistence_failures,
-            "activeExperiments": list(str(e) for e in self._state),
-            "riskPolicyVersion": self._risk_policy.version,
+            "activeExperiments": [str(e) for e in self._policy_modes],
+            "riskPolicyVersion": self._risk_policy_version,
             "expectedModelVersion": self._expected_model_version,
         }
