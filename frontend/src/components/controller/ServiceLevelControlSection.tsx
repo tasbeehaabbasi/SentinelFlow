@@ -11,9 +11,9 @@ const PRIORITY_LABEL = { critical: "High", normal: "Normal", background: "Low" }
 
 export function ServiceLevelControlSection({ states }: ServiceLevelControlSectionProps) {
   return (
-    <SurfaceCard asMotion={false} aria-label="Service-Level Control">
+    <SurfaceCard accent asMotion={false} aria-label="Service-Level Control">
       <div className="mb-4 border-b border-white/12 pb-3">
-        <EyebrowLabel>Service-level control</EyebrowLabel>
+        <EyebrowLabel accent>Service-level control</EyebrowLabel>
         <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
           Five service control slots
         </h2>

@@ -55,17 +55,25 @@ const BADGE_META: Record<
 export function EyebrowLabel({
   children,
   className = "",
+  accent = false,
 }: {
   children: ReactNode;
   className?: string;
+  accent?: boolean;
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-2.5 font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.2em] text-zinc-300 uppercase ${className}`}
+      className={`inline-flex items-center gap-2.5 font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.2em] uppercase ${
+        accent ? "text-[#DCEDFF]" : "text-zinc-300"
+      } ${className}`}
     >
       <span
         aria-hidden="true"
-        className="inline-block h-[7px] w-[7px] shrink-0 rounded-full bg-white shadow-[0_0_10px_#ffffff]"
+        className={`inline-block h-[7px] w-[7px] shrink-0 rounded-full ${
+          accent
+            ? "bg-[#DCEDFF] shadow-[0_0_10px_#8CC0FF]"
+            : "bg-white shadow-[0_0_10px_#ffffff]"
+        }`}
       />
       <span>{children}</span>
     </span>
@@ -135,11 +143,13 @@ export function PageHeader({
   title,
   description,
   actions,
+  accent = false,
 }: {
   eyebrow?: string;
   title: string;
   description?: string;
   actions?: ReactNode;
+  accent?: boolean;
 }) {
   const reduced = useReducedMotion();
   const [decoded, setDecoded] = useState<string>(title);
@@ -199,7 +209,7 @@ export function PageHeader({
       className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-6"
     >
       <div>
-        {eyebrow && <EyebrowLabel>{eyebrow}</EyebrowLabel>}
+        {eyebrow && <EyebrowLabel accent={accent}>{eyebrow}</EyebrowLabel>}
         <h1 className="relative mt-2 font-['Space_Grotesk',sans-serif] text-2xl leading-[1.12] font-medium tracking-[-0.02em] text-white sm:text-4xl">
           <span className={decoding ? "opacity-0" : undefined}>{title}</span>
           {decoding && (
@@ -225,14 +235,24 @@ function updatePointerSpotlight(e: PointerEvent<HTMLElement>) {
   e.currentTarget.style.setProperty("--y", `${e.clientY - rect.top}px`);
 }
 
-function CardOrnament() {
+function CardOrnament({ accent = false }: { accent?: boolean }) {
   return (
     <span
       aria-hidden="true"
       className="pointer-events-none absolute top-[18px] right-[18px] flex items-center"
     >
-      <span className="h-[6px] w-[6px] rounded-full bg-white transition-all duration-300 group-hover:scale-125 group-hover:shadow-[0_0_12px_#ffffff]" />
-      <span className="h-[1px] w-[20px] bg-white/35 transition-colors duration-300 group-hover:bg-white/75" />
+      <span
+        className={`h-[6px] w-[6px] rounded-full bg-white transition-all duration-300 group-hover:scale-125 ${
+          accent
+            ? "group-hover:bg-[#DCEDFF] group-hover:shadow-[0_0_12px_#8CC0FF]"
+            : "group-hover:shadow-[0_0_12px_#ffffff]"
+        }`}
+      />
+      <span
+        className={`h-[1px] w-[20px] bg-white/35 transition-colors duration-300 ${
+          accent ? "group-hover:bg-[#DCEDFF]/75" : "group-hover:bg-white/75"
+        }`}
+      />
     </span>
   );
 }
@@ -242,6 +262,7 @@ export function SurfaceCard({
   className = "",
   asMotion = true,
   interactive = false,
+  accent = false,
   onClick,
   ...rest
 }: {
@@ -249,13 +270,20 @@ export function SurfaceCard({
   className?: string;
   asMotion?: boolean;
   interactive?: boolean;
+  accent?: boolean;
   onClick?: () => void;
   "aria-label"?: string;
 }) {
   const isClickable = interactive || typeof onClick === "function";
-  const baseClass = `group relative block rounded-[20px] border border-white/12 bg-[#0a0a0ce6] p-6 transition-[border-color,transform] duration-300 hover:border-white/25 ${
+  const baseClass = `group relative block rounded-[20px] border border-white/12 bg-[#0a0a0ce6] p-6 transition-[border-color,box-shadow,transform] duration-300 ${
+    accent
+      ? "hover:border-[#DCEDFF]/45 hover:shadow-[0_0_24px_rgba(140,192,255,0.1)]"
+      : "hover:border-white/25"
+  } ${
     isClickable
-      ? "cursor-pointer text-left hover:-translate-y-[3px] hover:border-white/40 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
+      ? accent
+        ? "cursor-pointer text-left hover:-translate-y-[3px] hover:border-[#DCEDFF]/65 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
+        : "cursor-pointer text-left hover:-translate-y-[3px] hover:border-white/40 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
       : ""
   } ${className}`;
 
@@ -275,7 +303,7 @@ export function SurfaceCard({
         className={baseClass}
         {...rest}
       >
-        <CardOrnament />
+        <CardOrnament accent={accent} />
         {children}
       </motion.button>
     );
@@ -284,7 +312,7 @@ export function SurfaceCard({
   if (!asMotion) {
     return (
       <div onPointerMove={updatePointerSpotlight} style={style} className={baseClass} {...rest}>
-        <CardOrnament />
+        <CardOrnament accent={accent} />
         {children}
       </div>
     );
@@ -298,7 +326,7 @@ export function SurfaceCard({
       className={baseClass}
       {...rest}
     >
-      <CardOrnament />
+      <CardOrnament accent={accent} />
       {children}
     </motion.article>
   );
@@ -421,12 +449,17 @@ export function FlowChain({
 export function ActionButton({
   children,
   className = "",
+  accent = false,
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement>) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { accent?: boolean }) {
   return (
     <button
       {...props}
-      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-[#0a0a0ce6] px-4 py-2 font-['IBM_Plex_Mono',monospace] text-xs font-medium text-white transition-colors hover:border-white hover:bg-white/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-[#0a0a0ce6] px-4 py-2 font-['IBM_Plex_Mono',monospace] text-xs font-medium text-white transition-colors ${
+        accent
+          ? "hover:border-[#DCEDFF]/70 hover:bg-[#DCEDFF]/10 hover:text-[#DCEDFF] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
+          : "hover:border-white hover:bg-white/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
+      } disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
     >
       {children}
     </button>

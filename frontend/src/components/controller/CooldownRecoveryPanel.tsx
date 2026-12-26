@@ -37,11 +37,11 @@ export function CooldownRecoveryPanel({ recovery }: CooldownRecoveryPanelProps) 
   ];
 
   return (
-    <SurfaceCard asMotion={false} aria-label="Cooldown and Recovery" className="flex h-full flex-col justify-between">
+    <SurfaceCard accent asMotion={false} aria-label="Cooldown and Recovery" className="flex h-full flex-col justify-between">
       <div>
         <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/12 pb-3">
           <div>
-            <EyebrowLabel>Cooldown and recovery</EyebrowLabel>
+            <EyebrowLabel accent>Cooldown and recovery</EyebrowLabel>
             <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
               Recovery ring
             </h2>
@@ -67,7 +67,7 @@ export function CooldownRecoveryPanel({ recovery }: CooldownRecoveryPanelProps) 
                 cy="60"
                 r={RING_RADIUS}
                 fill="none"
-                stroke="#ffffff"
+                stroke="#DCEDFF"
                 strokeWidth="8"
                 strokeLinecap="round"
                 strokeDasharray={RING_CIRCUMFERENCE}

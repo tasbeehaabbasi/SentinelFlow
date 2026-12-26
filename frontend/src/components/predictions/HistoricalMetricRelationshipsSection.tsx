@@ -72,11 +72,11 @@ export function HistoricalMetricRelationshipsSection({
   const maxLatency = Math.max(50, ...rpsLatencyPoints.map((point) => point.latencyMs * 1.15));
 
   return (
-    <SurfaceCard asMotion={false} aria-label="Historical Metric Relationships">
+    <SurfaceCard accent asMotion={false} aria-label="Historical Metric Relationships">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/12 pb-3.5">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <EyebrowLabel>Historical Metric Relationships</EyebrowLabel>
+            <EyebrowLabel accent>Historical Metric Relationships</EyebrowLabel>
             <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-white uppercase">
               Measured
             </span>
@@ -95,7 +95,7 @@ export function HistoricalMetricRelationshipsSection({
             aria-label="Select monitoring service"
             value={selectedServiceKey}
             onChange={(event) => onSelectServiceKey(event.target.value as ConstellationServiceId)}
-            className="rounded-xl border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
+            className="rounded-xl border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-[#DCEDFF] focus:outline-none"
           >
             {CONSTELLATION_SERVICES.map((service) => (
               <option key={service.id} value={service.id}>
@@ -108,7 +108,7 @@ export function HistoricalMetricRelationshipsSection({
             aria-label="Select experiment run"
             value={selectedExperimentId}
             onChange={(event) => onSelectExperimentId(event.target.value)}
-            className="max-w-[260px] rounded-xl border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
+            className="max-w-[260px] rounded-xl border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-[#DCEDFF] focus:outline-none"
           >
             <option value="service-latest">Latest service window</option>
             {experiments.map((experiment) => (
@@ -118,8 +118,8 @@ export function HistoricalMetricRelationshipsSection({
             ))}
           </select>
 
-          <ActionButton type="button" onClick={onRefresh}>
-            <RefreshCw className={`h-3.5 w-3.5 text-white ${loading ? "animate-spin" : ""}`} />
+          <ActionButton accent type="button" onClick={onRefresh}>
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin text-[#DCEDFF]" : "text-white"}`} />
             <span>Refresh</span>
           </ActionButton>
         </div>

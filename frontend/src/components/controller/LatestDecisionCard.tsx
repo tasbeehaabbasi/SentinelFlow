@@ -38,9 +38,9 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
           : "Applied / Rejected / Failed";
 
   return (
-    <SurfaceCard asMotion={false} aria-label="Latest Controller Decision" className="h-full">
+    <SurfaceCard accent asMotion={false} aria-label="Latest Controller Decision" className="h-full">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <EyebrowLabel>Latest controller decision</EyebrowLabel>
+        <EyebrowLabel accent>Latest controller decision</EyebrowLabel>
         <span className="rounded-full border border-white/25 bg-white/10 px-3 py-1 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.12em] text-white uppercase">
           {hasDecision ? formatAction(decision.action) : "Awaiting controller integration"}
         </span>

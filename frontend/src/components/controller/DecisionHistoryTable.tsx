@@ -12,10 +12,10 @@ interface DecisionHistoryTableProps {
 
 export function DecisionHistoryTable({ records, apiAvailable, error }: DecisionHistoryTableProps) {
   return (
-    <SurfaceCard asMotion={false} aria-label="Decision History">
+    <SurfaceCard accent asMotion={false} aria-label="Decision History">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/12 pb-3">
         <div>
-          <EyebrowLabel>Decision history</EyebrowLabel>
+          <EyebrowLabel accent>Decision history</EyebrowLabel>
           <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
             Control audit log
           </h2>

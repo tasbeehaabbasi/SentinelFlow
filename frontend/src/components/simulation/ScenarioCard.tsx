@@ -23,12 +23,12 @@ export function ScenarioCard({
       aria-pressed={selected || running}
       disabled={switching}
       onClick={() => onSelect(scenario.key)}
-      className={`group flex min-h-0 w-full cursor-pointer flex-col justify-between rounded-[20px] border bg-[#0a0a0ce6] p-5 text-left transition-[border-color,transform] duration-200 hover:-translate-y-[2px] focus-visible:outline focus-visible:outline-1 focus-visible:outline-white disabled:cursor-wait disabled:opacity-80 ${
+      className={`group flex min-h-0 w-full cursor-pointer flex-col justify-between rounded-[20px] border bg-[#0a0a0ce6] p-5 text-left transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-[2px] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF] disabled:cursor-wait disabled:opacity-80 ${
         running
-          ? "border-2 border-white bg-white/[0.06]"
+          ? "border-2 border-[#DCEDFF] bg-[#DCEDFF]/[0.07] shadow-[0_0_22px_rgba(140,192,255,0.16)]"
           : selected
-            ? "border-2 border-white/80 bg-white/[0.04]"
-            : "border-white/12 hover:border-white/45"
+            ? "border-2 border-[#DCEDFF]/80 bg-[#DCEDFF]/[0.04] shadow-[0_0_18px_rgba(140,192,255,0.12)]"
+            : "border-white/12 hover:border-[#DCEDFF]/45 hover:shadow-[0_0_20px_rgba(140,192,255,0.1)]"
       }`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -37,17 +37,17 @@ export function ScenarioCard({
         </h3>
 
         {running ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white bg-white px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.06em] text-black uppercase">
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#DCEDFF] bg-[#DCEDFF] px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.06em] text-black uppercase">
             <Activity className="h-3 w-3 animate-pulse" aria-hidden="true" />
             Running
           </span>
         ) : selected && switching ? (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/40 px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-zinc-200 uppercase">
-            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#DCEDFF]/50 px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-[#DCEDFF] uppercase">
+            <Loader2 className="h-3 w-3 animate-spin text-[#DCEDFF]" aria-hidden="true" />
             Starting…
           </span>
         ) : selected ? (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/50 px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-white uppercase">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#DCEDFF]/60 px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-[#DCEDFF] uppercase">
             <Check className="h-3 w-3" aria-hidden="true" />
             Selected
           </span>

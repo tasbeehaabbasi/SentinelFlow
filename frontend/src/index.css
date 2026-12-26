@@ -12,6 +12,8 @@
   --color-heavy-compute: #C58BFF;
   --color-warning: #FFE66D;
   --color-danger: #FF2938;
+  --color-node-accent: #DCEDFF;
+  --color-node-glow: #8CC0FF;
 }
 
 html {

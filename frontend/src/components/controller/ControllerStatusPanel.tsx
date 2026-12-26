@@ -10,10 +10,10 @@ interface ControllerStatusPanelProps {
 export function ControllerStatusPanel({ status, pendingMessage }: ControllerStatusPanelProps) {
   const available = Boolean(status?.available);
   return (
-    <SurfaceCard asMotion={false} aria-label="Controller Status">
+    <SurfaceCard accent asMotion={false} aria-label="Controller Status">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/12 pb-3">
         <div>
-          <EyebrowLabel>Controller status</EyebrowLabel>
+          <EyebrowLabel accent>Controller status</EyebrowLabel>
           <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-lg font-medium tracking-[-0.02em] text-white">
             Adaptive controller
           </h2>

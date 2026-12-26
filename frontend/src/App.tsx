@@ -252,7 +252,7 @@ export function App() {
             type="button"
             onClick={leaveToNetwork}
             aria-label="Back to network"
-            className="group sticky top-3 left-3 z-50 mt-3 ml-3 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-white/80 transition-colors hover:text-white focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
+            className="group sticky top-3 left-3 z-50 mt-3 ml-3 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-white/80 transition-colors hover:text-[#DCEDFF] hover:drop-shadow-[0_0_8px_rgba(140,192,255,0.45)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
           >
             <ArrowLeft
               className="h-5 w-5 transition-transform duration-200 group-hover:-translate-x-0.5"

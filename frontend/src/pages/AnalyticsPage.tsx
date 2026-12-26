@@ -74,14 +74,15 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <PageHeader
+        accent
         eyebrow="Analytics"
         title="Analytics"
         description="Experiment and service filters, fixed-versus-adaptive policy comparison, measured metric relationships, and raw historical samples."
       />
 
       <section aria-label="Analytics scope" className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <SurfaceCard asMotion={false} className="lg:col-span-7">
-          <EyebrowLabel>Scope filters</EyebrowLabel>
+        <SurfaceCard accent asMotion={false} className="lg:col-span-7">
+          <EyebrowLabel accent>Scope filters</EyebrowLabel>
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
             <label className="min-w-0 flex-1 text-[10px] tracking-[0.08em] text-zinc-300 uppercase">
               Experiment
@@ -89,7 +90,7 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
                 aria-label="Select analytics experiment"
                 value={model.selectedExperimentId}
                 onChange={(event) => model.setSelectedExperimentId(event.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-white focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-[#DCEDFF] focus:outline-none"
               >
                 <option value="latest-window">Latest service window</option>
                 {model.experiments.map((experiment) => (
@@ -107,7 +108,7 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
                 onChange={(event) =>
                   model.setSelectedServiceKey(event.target.value as typeof model.selectedServiceKey)
                 }
-                className="mt-1.5 w-full rounded-xl border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-white focus:outline-none"
+                className="mt-1.5 w-full rounded-xl border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-[#DCEDFF] focus:outline-none"
               >
                 {CONSTELLATION_SERVICES.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -142,8 +143,8 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
           </div>
         </SurfaceCard>
 
-        <SurfaceCard asMotion={false} className="lg:col-span-5">
-          <EyebrowLabel>Recorded experiments by scenario</EyebrowLabel>
+        <SurfaceCard accent asMotion={false} className="lg:col-span-5">
+          <EyebrowLabel accent>Recorded experiments by scenario</EyebrowLabel>
           <p className="mt-1.5 text-[11px] text-zinc-400">Catalogue counts. Not operational measurements.</p>
           <ul className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
             {SIMULATION_SCENARIOS.map((item) => {
@@ -161,10 +162,10 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
         </SurfaceCard>
       </section>
 
-      <SurfaceCard asMotion={false} aria-label="Fixed versus adaptive comparison">
+      <SurfaceCard accent asMotion={false} aria-label="Fixed versus adaptive comparison">
         <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/12 pb-3">
           <div>
-            <EyebrowLabel>Policy comparison</EyebrowLabel>
+            <EyebrowLabel accent>Policy comparison</EyebrowLabel>
             <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
               Fixed versus adaptive runs
             </h2>
@@ -248,10 +249,10 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
         onRefresh={relationships.refreshMetrics}
       />
 
-      <SurfaceCard asMotion={false} aria-label="Historical records">
+      <SurfaceCard accent asMotion={false} aria-label="Historical records">
         <div className="flex flex-wrap items-end justify-between gap-2 border-b border-white/12 pb-3">
           <div>
-            <EyebrowLabel>Historical records</EyebrowLabel>
+            <EyebrowLabel accent>Historical records</EyebrowLabel>
             <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
               Samples behind the selected scope
             </h2>

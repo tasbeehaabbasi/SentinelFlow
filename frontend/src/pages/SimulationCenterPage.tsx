@@ -57,6 +57,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
     <div className="min-h-screen bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
       <main className="mx-auto max-w-[1180px] space-y-6 px-6 pt-8 pb-20">
         <PageHeader
+          accent
           eyebrow="02 · Experiments"
           title="Simulation Center"
           description="Execute controlled gateway traffic scenarios, monitor live system health, and compare experiment outcomes."
@@ -117,7 +118,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
           </motion.section>
 
           {/* Active Run Panel with existing controls */}
-          <SurfaceCard asMotion={false} className="lg:col-span-5">
+          <SurfaceCard accent asMotion={false} className="lg:col-span-5">
             <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
               {runningExperiment ? "Active run" : "Scenario run panel"}
             </span>
@@ -200,10 +201,10 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
                   role="tab"
                   aria-selected={selected}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`cursor-pointer rounded-full border px-4 py-2 font-['IBM_Plex_Mono',monospace] text-xs transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-white ${
+                  className={`cursor-pointer rounded-full border px-4 py-2 font-['IBM_Plex_Mono',monospace] text-xs transition-all focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF] ${
                     selected
-                      ? "border-white bg-white font-medium text-black"
-                      : "border-white/25 bg-[#0a0a0ce6] text-white hover:border-white/60"
+                      ? "border-[#DCEDFF] bg-[#DCEDFF] font-medium text-black shadow-[0_0_16px_rgba(140,192,255,0.22)]"
+                      : "border-white/25 bg-[#0a0a0ce6] text-white hover:border-[#DCEDFF]/55"
                   }`}
                 >
                   {tab.label}

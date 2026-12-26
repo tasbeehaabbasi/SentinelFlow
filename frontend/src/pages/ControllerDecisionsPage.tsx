@@ -15,6 +15,7 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <PageHeader
+        accent
         eyebrow="Adaptive control"
         title="Controller Decisions"
         description="Proposed, validated, applied, rejected, and failed rate-limit actions alongside cooldown recovery and per-service control slots."
@@ -34,10 +35,10 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
         }
       />
 
-      <SurfaceCard asMotion={false} aria-label="Experiment context">
+      <SurfaceCard accent asMotion={false} aria-label="Experiment context">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-[240px]">
-            <EyebrowLabel>Context source</EyebrowLabel>
+            <EyebrowLabel accent>Context source</EyebrowLabel>
             <p className="mt-1.5 text-xs text-zinc-400">
               {selected
                 ? `Run ${selected.id.slice(0, 8)} · ${SCENARIO_TITLE_BY_KEY[selected.scenarioKey]} (${selected.policyMode})`
@@ -53,7 +54,7 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
               value={selected?.id ?? ""}
               onChange={(event) => model.setSelectedExperimentId(event.target.value)}
               disabled={model.experimentsLoading || model.experiments.length === 0}
-              className="rounded-xl border border-white/15 bg-black px-3 py-2 text-xs text-zinc-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white disabled:opacity-50"
+              className="rounded-xl border border-white/15 bg-black px-3 py-2 text-xs text-zinc-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF] disabled:opacity-50"
             >
               {model.experiments.length === 0 ? (
                 <option value="">No persisted experiments</option>

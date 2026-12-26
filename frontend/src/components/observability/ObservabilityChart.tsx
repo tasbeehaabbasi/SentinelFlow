@@ -135,7 +135,7 @@ export function ObservabilityChart({
 
   const gradId = `sf-grad-${title.replace(/[^a-zA-Z0-9]/g, "")}`;
 
-  const strokeColor = MONOCHROME_CHART_COLORS.primary;
+  const strokeColor = "#DCEDFF";
   const strokeDash = DASH_PATTERN[linePattern];
 
   return (
@@ -216,8 +216,8 @@ export function ObservabilityChart({
           >
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.2" />
-                <stop offset="100%" stopColor="#ffffff" stopOpacity="0.01" />
+                <stop offset="0%" stopColor="#8CC0FF" stopOpacity="0.22" />
+                <stop offset="100%" stopColor="#DCEDFF" stopOpacity="0.01" />
               </linearGradient>
             </defs>
 
