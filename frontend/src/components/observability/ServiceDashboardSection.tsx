@@ -1,4 +1,11 @@
-import { ArrowUp, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUp,
+  CheckCircle2,
+  HelpCircle,
+  RefreshCw,
+  XCircle,
+} from "lucide-react";
 import type { ConstellationServiceConfig } from "../../types/constellation";
 import type { MetricSample, ServiceTelemetryState } from "../../services/observabilityApi";
 import { ObservabilityChart } from "./ObservabilityChart";
@@ -13,16 +20,16 @@ interface ServiceDashboardSectionProps {
 }
 
 const PRIORITY_STYLE = {
-  critical: "border-[#00D6FF]/35 bg-[#0050FF]/15 text-[#00D6FF]",
-  normal: "border-white/15 bg-white/[0.04] text-white/80",
-  background: "border-white/10 bg-white/[0.02] text-white/55",
+  critical: "border-white/35 bg-[#0a0a0ad9] text-white",
+  normal: "border-white/20 bg-[#0a0a0ad9] text-zinc-200",
+  background: "border-white/15 bg-[#0a0a0ad9] text-zinc-400",
 } as const;
 
 const HEALTH_META = {
-  healthy: { label: "Healthy", dot: "bg-[#00D6FF]", text: "text-[#00D6FF]" },
-  degraded: { label: "Degraded", dot: "bg-amber-400", text: "text-amber-300" },
-  unavailable: { label: "Unavailable", dot: "bg-rose-400", text: "text-rose-300" },
-  unknown: { label: "No Data", dot: "bg-white/35", text: "text-white/55" },
+  healthy: { label: "Healthy", Icon: CheckCircle2, text: "text-white" },
+  degraded: { label: "Degraded", Icon: AlertTriangle, text: "text-zinc-200" },
+  unavailable: { label: "Unavailable", Icon: XCircle, text: "text-white" },
+  unknown: { label: "No Data", Icon: HelpCircle, text: "text-zinc-400" },
 } as const;
 
 function fmtNum(val: number | null | undefined, digits = 1, suffix = ""): string {
@@ -49,9 +56,9 @@ function freshnessLabel(freshness: ServiceTelemetryState["freshness"]): string {
 }
 
 function freshnessClass(freshness: ServiceTelemetryState["freshness"]): string {
-  if (freshness === "fresh") return "text-[#00D6FF]";
-  if (freshness === "stale") return "text-amber-300";
-  return "text-white/55";
+  if (freshness === "fresh") return "text-white";
+  if (freshness === "stale") return "text-zinc-300";
+  return "text-zinc-500";
 }
 
 function evidenceText(telemetry: ServiceTelemetryState): string {
@@ -76,7 +83,6 @@ function GaugeBar({
   valueText,
   ratio,
   meta,
-  color = "bg-[#00D6FF]",
 }: {
   label: string;
   valueText: string;
@@ -90,22 +96,22 @@ function GaugeBar({
       : 0;
 
   return (
-    <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#0A171E]/85 p-2.5">
+    <div className="flex flex-col justify-between border border-white/15 bg-[#0a0a0ad9] p-2.5">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[10px] font-medium tracking-[0.08em] text-white/45 uppercase">
+        <span className="font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.08em] text-zinc-400 uppercase">
           {label}
         </span>
-        <span className="text-sm font-semibold tracking-[-0.02em] text-white tabular-nums xl:text-base">
+        <span className="font-['IBM_Plex_Mono',monospace] text-sm font-medium text-white tabular-nums xl:text-base">
           {valueText}
         </span>
       </div>
-      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+      <div className="mt-2 h-1.5 w-full overflow-hidden bg-white/10">
         <div
-          className={`h-full rounded-full transition-[width] duration-300 ${color}`}
+          className="h-full bg-white transition-[width] duration-300"
           style={{ width: `${ratio === null ? 0 : pct}%` }}
         />
       </div>
-      <p className="mt-1 truncate text-[10px] text-white/40">{meta}</p>
+      <p className="mt-1 truncate text-[10px] text-zinc-400">{meta}</p>
     </div>
   );
 }
@@ -125,18 +131,18 @@ function HeaderActions({
         type="button"
         onClick={onRefresh}
         disabled={refreshing}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-white/80 transition-colors hover:border-[#00D6FF]/50 hover:text-white disabled:opacity-50"
+        className="inline-flex cursor-pointer items-center gap-1.5 border border-white/25 bg-[#0a0a0ad9] px-3 py-1.5 font-['IBM_Plex_Mono',monospace] text-[11px] font-medium text-white transition-colors hover:border-white hover:bg-white/10 disabled:opacity-50"
       >
-        <RefreshCw className={`h-3 w-3 text-[#00D6FF] ${refreshing ? "animate-spin" : ""}`} />
+        <RefreshCw className={`h-3 w-3 text-white ${refreshing ? "animate-spin" : ""}`} />
         <span>Refresh</span>
       </button>
       <button
         type="button"
         onClick={onBackToConstellation}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-white/80 transition-colors hover:border-[#00D6FF]/50 hover:text-white"
+        className="inline-flex cursor-pointer items-center gap-1.5 border border-white/25 bg-[#0a0a0ad9] px-3 py-1.5 font-['IBM_Plex_Mono',monospace] text-[11px] font-medium text-white transition-colors hover:border-white hover:bg-white/10"
       >
-        <ArrowUp className="h-3 w-3 text-[#00D6FF]" />
-        <span>Constellation</span>
+        <ArrowUp className="h-3 w-3 text-white" />
+        <span>Back to top</span>
       </button>
     </div>
   );
@@ -150,20 +156,21 @@ function ServiceBadges({
   telemetry: ServiceTelemetryState;
 }) {
   const health = HEALTH_META[telemetry.derivedHealth];
+  const HealthIcon = health.Icon;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="text-[11px] font-medium tracking-[0.2em] text-[#00D6FF] uppercase">
+      <span className="font-['IBM_Plex_Mono',monospace] text-[11px] font-medium tracking-[0.2em] text-zinc-300 uppercase">
         Service {service.index} · {service.id}
       </span>
       <span
-        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium tracking-[0.1em] uppercase ${PRIORITY_STYLE[service.priority]}`}
+        className={`inline-flex items-center border px-2 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.1em] uppercase ${PRIORITY_STYLE[service.priority]}`}
       >
         {service.priority}
       </span>
       <span
-        className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-0.5 text-[10px] font-medium ${health.text}`}
+        className={`inline-flex items-center gap-1.5 border border-white/20 bg-[#0a0a0ad9] px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium ${health.text}`}
       >
-        <span className={`h-1.5 w-1.5 rounded-full ${health.dot}`} />
+        <HealthIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
         {health.label}
       </span>
     </div>
@@ -190,15 +197,15 @@ function MetadataPairs({
       }
     >
       <div className={compact ? "col-span-2" : ""}>
-        <dt className="text-[9.5px] tracking-[0.08em] text-white/40 uppercase">
+        <dt className="text-[9.5px] tracking-[0.08em] text-zinc-400 uppercase">
           Workload Route{service.workloadRoutes.length > 1 ? "s" : ""}
         </dt>
-        <dd className="mt-0.5 truncate font-medium text-white/85">
+        <dd className="mt-0.5 truncate font-medium text-zinc-100">
           {service.workloadRoutes.join(" · ")}
         </dd>
       </div>
       <div>
-        <dt className="text-[9.5px] tracking-[0.08em] text-white/40 uppercase">
+        <dt className="text-[9.5px] tracking-[0.08em] text-zinc-400 uppercase">
           Data Freshness
         </dt>
         <dd className={`mt-0.5 font-medium ${freshnessClass(telemetry.freshness)}`}>
@@ -206,26 +213,26 @@ function MetadataPairs({
         </dd>
       </div>
       <div>
-        <dt className="text-[9.5px] tracking-[0.08em] text-white/40 uppercase">
+        <dt className="text-[9.5px] tracking-[0.08em] text-zinc-400 uppercase">
           Last Observed
         </dt>
-        <dd className="mt-0.5 font-medium text-white/80 tabular-nums">
+        <dd className="mt-0.5 font-medium text-zinc-200 tabular-nums">
           {fmtUtc(primary?.observedAt)}
         </dd>
       </div>
       <div>
-        <dt className="text-[9.5px] tracking-[0.08em] text-white/40 uppercase">
+        <dt className="text-[9.5px] tracking-[0.08em] text-zinc-400 uppercase">
           Evidence Integrity
         </dt>
-        <dd className="mt-0.5 truncate font-medium text-white/80">
+        <dd className="mt-0.5 truncate font-medium text-zinc-200">
           {evidenceText(telemetry)}
         </dd>
       </div>
       <div>
-        <dt className="text-[9.5px] tracking-[0.08em] text-white/40 uppercase">
+        <dt className="text-[9.5px] tracking-[0.08em] text-zinc-400 uppercase">
           Internal Endpoint
         </dt>
-        <dd className="mt-0.5 truncate font-mono text-[10px] text-white/65">
+        <dd className="mt-0.5 truncate font-mono text-[10px] text-zinc-300">
           {service.internalUrl}
         </dd>
       </div>
@@ -255,27 +262,27 @@ function IdentityLayout({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-12">
       {/* Left vertical command rail */}
-      <aside className="flex min-h-0 flex-col justify-between gap-2 rounded-2xl border border-white/10 bg-[#0A171E]/85 p-3.5 lg:col-span-3">
+      <aside className="flex min-h-0 flex-col justify-between gap-2 rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-3.5 lg:col-span-3">
         <div>
           <ServiceBadges service={service} telemetry={telemetry} />
           <h2 className="mt-1.5 text-xl font-semibold tracking-[-0.03em] text-white xl:text-2xl">
             {service.displayName}
           </h2>
-          <p className="mt-1 text-[11.5px] leading-snug text-white/60">
+          <p className="mt-1 text-[11.5px] leading-snug text-zinc-400">
             {service.responsibility}
           </p>
 
-          <div className="mt-3 border-t border-white/10 pt-2.5">
-            <p className="text-[10px] font-medium tracking-[0.14em] text-white/45 uppercase">
+          <div className="mt-3 border-t border-white/15 pt-2.5">
+            <p className="text-[10px] font-medium tracking-[0.14em] text-zinc-400 uppercase">
               P95 Verification Latency
             </p>
-            <p className="mt-0.5 text-2xl font-semibold tracking-[-0.03em] text-[#00D6FF] tabular-nums xl:text-3xl">
+            <p className="mt-0.5 text-2xl font-semibold tracking-[-0.03em] text-white tabular-nums xl:text-3xl">
               {fmtNum(primary?.latencyMs, 0, " ms")}
             </p>
-            <p className="mt-0.5 text-[10px] text-white/40">Trailing 10s gateway window</p>
+            <p className="mt-0.5 text-[10px] text-zinc-400">Trailing 10s gateway window</p>
           </div>
 
-          <dl className="mt-2.5 divide-y divide-white/[0.07] border-y border-white/[0.07] text-[11.5px]">
+          <dl className="mt-2.5 divide-y divide-white/[0.07] border-y border-starlight/[0.07] text-[11.5px]">
             <div className="flex items-center justify-between py-1.5">
               <dt className="text-white/50">Throughput (RPS)</dt>
               <dd className="font-semibold text-white tabular-nums">
@@ -284,7 +291,7 @@ function IdentityLayout({
             </div>
             <div className="flex items-center justify-between py-1.5">
               <dt className="text-white/50">Baseline Limit</dt>
-              <dd className="font-medium text-white/75 tabular-nums">
+              <dd className="font-medium text-zinc-200 tabular-nums">
                 {service.baselineRps} RPS
               </dd>
             </div>
@@ -317,7 +324,7 @@ function IdentityLayout({
 
         <div className="space-y-2.5">
           <MetadataPairs service={service} telemetry={telemetry} primary={primary} compact />
-          <div className="flex items-center gap-2 border-t border-white/10 pt-2.5">
+          <div className="flex items-center gap-2 border-t border-white/15 pt-2.5">
             <HeaderActions
               onRefresh={onRefresh}
               onBackToConstellation={onBackToConstellation}
@@ -336,7 +343,7 @@ function IdentityLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.latencyMs}
           kind="area"
-          color="#00D6FF"
+          color="#f4f4f5"
           referenceValue={1000}
           referenceLabel="1000 ms label threshold"
           loading={telemetry.loading}
@@ -352,7 +359,7 @@ function IdentityLayout({
             samples={telemetry.gatewaySamples}
             accessor={(s) => s.rps}
             kind="line"
-            color="#38BDF8"
+            color="#f4f4f5"
             referenceValue={service.baselineRps}
             referenceLabel={`${service.baselineRps} RPS`}
             loading={telemetry.loading}
@@ -367,7 +374,7 @@ function IdentityLayout({
             samples={telemetry.gatewaySamples}
             accessor={(s) => s.errorRate}
             kind="bar"
-            color="#0050FF"
+            color="#f4f4f5"
             referenceValue={0.05}
             referenceLabel="5%"
             fixedMax={0.35}
@@ -408,14 +415,14 @@ function CoreApiLayout({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-2.5">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-2.5">
         <div>
           <ServiceBadges service={service} telemetry={telemetry} />
           <div className="mt-1 flex flex-wrap items-baseline gap-3">
             <h2 className="text-2xl font-semibold tracking-[-0.03em] text-white">
               {service.displayName}
             </h2>
-            <p className="text-xs text-white/55">{service.responsibility}</p>
+            <p className="text-xs text-zinc-400">{service.responsibility}</p>
           </div>
         </div>
         <HeaderActions
@@ -434,7 +441,7 @@ function CoreApiLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.rps}
           kind="area"
-          color="#00D6FF"
+          color="#f4f4f5"
           referenceValue={service.baselineRps}
           referenceLabel={`${service.baselineRps} RPS`}
           loading={telemetry.loading}
@@ -449,7 +456,7 @@ function CoreApiLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.queueDepth}
           kind="bar"
-          color="#0050FF"
+          color="#f4f4f5"
           referenceValue={50}
           referenceLabel="Cap 50"
           fixedMax={55}
@@ -461,18 +468,18 @@ function CoreApiLayout({
       </div>
 
       {/* Central inline operational metric ribbon (no 6-card grid) */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/10 bg-[#0A171E]/85 px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/15 bg-[#0a0a0ad9] px-4 py-2">
         <div className="flex flex-wrap items-center gap-6">
           <div>
-            <span className="block text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <span className="block text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
               RPS Utilization
             </span>
-            <span className="text-base font-semibold text-[#00D6FF] tabular-nums">
+            <span className="text-base font-semibold text-white tabular-nums">
               {rpsUtil !== null ? `${Math.round(rpsUtil * 100)}%` : "—"}
             </span>
           </div>
           <div>
-            <span className="block text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <span className="block text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
               P95 Latency
             </span>
             <span className="text-base font-semibold text-white tabular-nums">
@@ -480,7 +487,7 @@ function CoreApiLayout({
             </span>
           </div>
           <div>
-            <span className="block text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <span className="block text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
               Error Ratio
             </span>
             <span className="text-base font-semibold text-white tabular-nums">
@@ -488,7 +495,7 @@ function CoreApiLayout({
             </span>
           </div>
           <div>
-            <span className="block text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <span className="block text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
               Samples (10s)
             </span>
             <span className="text-base font-semibold text-white tabular-nums">
@@ -500,7 +507,7 @@ function CoreApiLayout({
           {service.workloadRoutes.map((route) => (
             <span
               key={route}
-              className="rounded-md border border-[#00D6FF]/25 bg-[#0050FF]/10 px-2.5 py-1 font-mono text-[11px] text-white/85"
+              className="rounded-md border border-accent/25 bg-zinc-200/10 px-2.5 py-1 font-mono text-[11px] text-zinc-100"
             >
               {route}
             </span>
@@ -517,7 +524,7 @@ function CoreApiLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.latencyMs}
           kind="line"
-          color="#38BDF8"
+          color="#f4f4f5"
           referenceValue={1000}
           referenceLabel="1000 ms"
           loading={telemetry.loading}
@@ -525,14 +532,14 @@ function CoreApiLayout({
           emptyMessage={emptyMsg}
           className="min-h-[160px] lg:col-span-7 lg:min-h-0"
         />
-        <div className="flex min-h-0 flex-col justify-between gap-2 rounded-xl border border-white/10 bg-[#0A171E]/85 p-3 lg:col-span-5">
+        <div className="flex min-h-0 flex-col justify-between gap-2 rounded-xl border border-white/15 bg-[#0a0a0ad9] p-3 lg:col-span-5">
           <div className="grid grid-cols-2 gap-2">
             <GaugeBar
               label="Simulated CPU"
               valueText={fmtNum(svc?.cpu, 1, "%")}
               ratio={svc?.cpu !== null && svc?.cpu !== undefined ? svc.cpu / 100 : null}
               meta="Service-level indicator"
-              color="bg-[#0050FF]"
+              color="bg-zinc-200"
             />
             <GaugeBar
               label="Queue Fill"
@@ -541,7 +548,7 @@ function CoreApiLayout({
               meta="Per-service queue cap"
             />
           </div>
-          <div className="border-t border-white/10 pt-2">
+          <div className="border-t border-white/15 pt-2">
             <MetadataPairs service={service} telemetry={telemetry} primary={primary} compact={false} />
           </div>
         </div>
@@ -572,38 +579,38 @@ function QueryLayout({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-2.5">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/15 pb-2.5">
         <div>
           <ServiceBadges service={service} telemetry={telemetry} />
           <h2 className="mt-1 text-2xl font-semibold tracking-[-0.03em] text-white">
             {service.displayName}
           </h2>
-          <p className="mt-0.5 text-xs text-white/55">{service.responsibility}</p>
+          <p className="mt-0.5 text-xs text-zinc-400">{service.responsibility}</p>
         </div>
 
         {/* Borderless inline editorial counters (distinct from boxed KPI cards) */}
         <div className="flex flex-wrap items-center gap-6">
           <div>
-            <span className="block text-[10px] tracking-[0.12em] text-white/45 uppercase">
+            <span className="block text-[10px] tracking-[0.12em] text-zinc-400 uppercase">
               Throughput
             </span>
-            <span className="text-xl font-semibold text-[#00D6FF] tabular-nums">
+            <span className="text-xl font-semibold text-white tabular-nums">
               {fmtNum(primary?.rps, 1)}
-              <span className="ml-1 text-[11px] font-normal text-white/45">rps</span>
+              <span className="ml-1 text-[11px] font-normal text-zinc-400">rps</span>
             </span>
           </div>
-          <div className="h-7 w-[1px] bg-white/10" />
+          <div className="h-7 w-[1px] bg-starlight/10" />
           <div>
-            <span className="block text-[10px] tracking-[0.12em] text-white/45 uppercase">
+            <span className="block text-[10px] tracking-[0.12em] text-zinc-400 uppercase">
               P95 Latency
             </span>
             <span className="text-xl font-semibold text-white tabular-nums">
               {fmtNum(primary?.latencyMs, 0, " ms")}
             </span>
           </div>
-          <div className="h-7 w-[1px] bg-white/10" />
+          <div className="h-7 w-[1px] bg-starlight/10" />
           <div>
-            <span className="block text-[10px] tracking-[0.12em] text-white/45 uppercase">
+            <span className="block text-[10px] tracking-[0.12em] text-zinc-400 uppercase">
               Error Rate
             </span>
             <span className="text-xl font-semibold text-white tabular-nums">
@@ -626,7 +633,7 @@ function QueryLayout({
         samples={telemetry.gatewaySamples}
         accessor={(s) => s.rps}
         kind="area"
-        color="#00D6FF"
+        color="#f4f4f5"
         referenceValue={service.baselineRps}
         referenceLabel={`${service.baselineRps} RPS limit`}
         loading={telemetry.loading}
@@ -644,7 +651,7 @@ function QueryLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.latencyMs}
           kind="line"
-          color="#38BDF8"
+          color="#f4f4f5"
           loading={telemetry.loading}
           error={telemetry.error}
           emptyMessage={emptyMsg}
@@ -657,7 +664,7 @@ function QueryLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.queueDepth}
           kind="bar"
-          color="#0050FF"
+          color="#f4f4f5"
           referenceValue={50}
           referenceLabel="Cap 50"
           fixedMax={55}
@@ -666,54 +673,54 @@ function QueryLayout({
           emptyMessage={emptyMsg}
           className="min-h-[170px] lg:min-h-0"
         />
-        <div className="flex min-h-0 flex-col justify-between rounded-xl border border-white/10 bg-[#0A171E]/85 p-3.5">
+        <div className="flex min-h-0 flex-col justify-between rounded-xl border border-white/15 bg-[#0a0a0ad9] p-3.5">
           <div>
             <h3 className="text-[13px] font-semibold text-white">
               Query Window Diagnostics
             </h3>
-            <p className="mt-0.5 text-[11px] text-white/45">
+            <p className="mt-0.5 text-[11px] text-zinc-400">
               Derived solely from fetched backend samples
             </p>
             <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-[11px]">
               <div>
-                <dt className="text-white/45">Min P95 Observed</dt>
+                <dt className="text-zinc-400">Min P95 Observed</dt>
                 <dd className="font-semibold text-white tabular-nums">
                   {fmtNum(latRange.min, 0, " ms")}
                 </dd>
               </div>
               <div>
-                <dt className="text-white/45">Max P95 Observed</dt>
+                <dt className="text-zinc-400">Max P95 Observed</dt>
                 <dd className="font-semibold text-white tabular-nums">
                   {fmtNum(latRange.max, 0, " ms")}
                 </dd>
               </div>
               <div>
-                <dt className="text-white/45">Simulated CPU</dt>
+                <dt className="text-zinc-400">Simulated CPU</dt>
                 <dd className="font-semibold text-white tabular-nums">
                   {fmtNum(svc?.cpu, 1, "%")}
                 </dd>
               </div>
               <div>
-                <dt className="text-white/45">Samples (10s)</dt>
+                <dt className="text-zinc-400">Samples (10s)</dt>
                 <dd className="font-semibold text-white tabular-nums">
                   {primary?.sampleCount ?? "—"}
                 </dd>
               </div>
             </dl>
           </div>
-          <div className="mt-2.5 border-t border-white/10 pt-2.5 text-[11px]">
+          <div className="mt-2.5 border-t border-white/15 pt-2.5 text-[11px]">
             <div className="flex justify-between">
-              <span className="text-white/45">Freshness</span>
+              <span className="text-zinc-400">Freshness</span>
               <span className={freshnessClass(telemetry.freshness)}>
                 {freshnessLabel(telemetry.freshness)}
               </span>
             </div>
             <div className="mt-1 flex justify-between">
-              <span className="text-white/45">Evidence</span>
-              <span className="text-white/80">{evidenceText(telemetry)}</span>
+              <span className="text-zinc-400">Evidence</span>
+              <span className="text-zinc-200">{evidenceText(telemetry)}</span>
             </div>
             <div className="mt-1 flex justify-between">
-              <span className="text-white/45">Route · Port</span>
+              <span className="text-zinc-400">Route · Port</span>
               <span className="font-mono text-[10.5px] text-white/70">
                 GET /search · :8003
               </span>
@@ -746,14 +753,14 @@ function WorkerLayout({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-2.5">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-2.5">
         <div>
           <ServiceBadges service={service} telemetry={telemetry} />
           <div className="mt-1 flex flex-wrap items-baseline gap-3">
             <h2 className="text-2xl font-semibold tracking-[-0.03em] text-white">
               {service.displayName}
             </h2>
-            <p className="text-xs text-white/55">{service.responsibility}</p>
+            <p className="text-xs text-zinc-400">{service.responsibility}</p>
           </div>
         </div>
         <HeaderActions
@@ -773,7 +780,7 @@ function WorkerLayout({
             samples={telemetry.gatewaySamples}
             accessor={(s) => s.queueDepth}
             kind="bar"
-            color="#00D6FF"
+            color="#f4f4f5"
             referenceValue={50}
             referenceLabel="Cap 50"
             fixedMax={55}
@@ -789,7 +796,7 @@ function WorkerLayout({
             samples={telemetry.gatewaySamples}
             accessor={(s) => s.rps}
             kind="line"
-            color="#38BDF8"
+            color="#f4f4f5"
             referenceValue={service.baselineRps}
             referenceLabel={`${service.baselineRps} RPS`}
             loading={telemetry.loading}
@@ -817,32 +824,32 @@ function WorkerLayout({
           />
 
           <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-xl border border-white/10 bg-[#0A171E]/85 p-2.5">
-              <p className="text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <div className="rounded-xl border border-white/15 bg-[#0a0a0ad9] p-2.5">
+              <p className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
                 P95 Latency
               </p>
               <p className="mt-0.5 text-base font-semibold text-white tabular-nums xl:text-lg">
                 {fmtNum(primary?.latencyMs, 0, " ms")}
               </p>
             </div>
-            <div className="rounded-xl border border-white/10 bg-[#0A171E]/85 p-2.5">
-              <p className="text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <div className="rounded-xl border border-white/15 bg-[#0a0a0ad9] p-2.5">
+              <p className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
                 Error Ratio
               </p>
               <p className="mt-0.5 text-base font-semibold text-white tabular-nums xl:text-lg">
                 {fmtErr(primary?.errorRate)}
               </p>
             </div>
-            <div className="rounded-xl border border-white/10 bg-[#0A171E]/85 p-2.5">
-              <p className="text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <div className="rounded-xl border border-white/15 bg-[#0a0a0ad9] p-2.5">
+              <p className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
                 Simulated CPU
               </p>
-              <p className="mt-0.5 text-base font-semibold text-[#00D6FF] tabular-nums xl:text-lg">
+              <p className="mt-0.5 text-base font-semibold text-white tabular-nums xl:text-lg">
                 {fmtNum(svc?.cpu, 1, "%")}
               </p>
             </div>
-            <div className="rounded-xl border border-white/10 bg-[#0A171E]/85 p-2.5">
-              <p className="text-[10px] tracking-[0.08em] text-white/45 uppercase">
+            <div className="rounded-xl border border-white/15 bg-[#0a0a0ad9] p-2.5">
+              <p className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
                 Samples (10s)
               </p>
               <p className="mt-0.5 text-base font-semibold text-white tabular-nums xl:text-lg">
@@ -858,7 +865,7 @@ function WorkerLayout({
             samples={telemetry.serviceSamples}
             accessor={(s) => s.cpu}
             kind="area"
-            color="#0050FF"
+            color="#f4f4f5"
             fixedMax={100}
             loading={telemetry.loading}
             error={telemetry.error}
@@ -866,15 +873,15 @@ function WorkerLayout({
             className="min-h-[150px] flex-1 lg:min-h-0"
           />
 
-          <div className="rounded-xl border border-white/10 bg-[#0A171E]/65 px-3 py-2 text-[11px]">
+          <div className="rounded-xl border border-white/15 bg-surface/65 px-3 py-2 text-[11px]">
             <div className="flex justify-between">
-              <span className="text-white/45">Route · Freshness</span>
+              <span className="text-zinc-400">Route · Freshness</span>
               <span className={freshnessClass(telemetry.freshness)}>
                 POST /jobs · {freshnessLabel(telemetry.freshness)}
               </span>
             </div>
             <div className="mt-1 flex justify-between">
-              <span className="text-white/45">Evidence · Endpoint</span>
+              <span className="text-zinc-400">Evidence · Endpoint</span>
               <span className="font-mono text-[10px] text-white/70">
                 {evidenceText(telemetry)} · :8004
               </span>
@@ -907,14 +914,14 @@ function HeavyComputeLayout({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-2.5">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 pb-2.5">
         <div>
           <ServiceBadges service={service} telemetry={telemetry} />
           <div className="mt-1 flex flex-wrap items-baseline gap-3">
             <h2 className="text-2xl font-semibold tracking-[-0.03em] text-white">
               {service.displayName}
             </h2>
-            <p className="text-xs text-white/55">{service.responsibility}</p>
+            <p className="text-xs text-zinc-400">{service.responsibility}</p>
           </div>
         </div>
         <HeaderActions
@@ -957,7 +964,7 @@ function HeavyComputeLayout({
                 : null
             }
             meta="Global cap: 200"
-            color="bg-[#0050FF]"
+            color="bg-zinc-200"
           />
           <GaugeBar
             label="Error Ratio"
@@ -968,7 +975,7 @@ function HeavyComputeLayout({
                 : null
             }
             meta="Degraded label: ≥5%"
-            color="bg-amber-400"
+            color="bg-zinc-300"
           />
         </div>
 
@@ -979,7 +986,7 @@ function HeavyComputeLayout({
           samples={telemetry.serviceSamples}
           accessor={(s) => s.cpu}
           kind="area"
-          color="#00D6FF"
+          color="#f4f4f5"
           referenceValue={90}
           referenceLabel="Degraded floor 90%"
           fixedMax={100}
@@ -999,7 +1006,7 @@ function HeavyComputeLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.latencyMs}
           kind="line"
-          color="#38BDF8"
+          color="#f4f4f5"
           referenceValue={1000}
           referenceLabel="1000 ms"
           loading={telemetry.loading}
@@ -1014,7 +1021,7 @@ function HeavyComputeLayout({
           samples={telemetry.gatewaySamples}
           accessor={(s) => s.errorRate}
           kind="bar"
-          color="#0050FF"
+          color="#f4f4f5"
           referenceValue={0.05}
           referenceLabel="5%"
           fixedMax={0.35}
@@ -1024,7 +1031,7 @@ function HeavyComputeLayout({
           emptyMessage={emptyMsg}
           className="min-h-[170px] lg:col-span-4 lg:min-h-0"
         />
-        <div className="flex min-h-0 flex-col justify-between rounded-xl border border-white/10 bg-[#0A171E]/85 p-3.5 lg:col-span-3">
+        <div className="flex min-h-0 flex-col justify-between rounded-xl border border-white/15 bg-[#0a0a0ad9] p-3.5 lg:col-span-3">
           <h3 className="text-[13px] font-semibold text-white">Compute Node Context</h3>
           <MetadataPairs service={service} telemetry={telemetry} primary={primary} compact />
         </div>
@@ -1055,8 +1062,8 @@ export function ServiceDashboardSection({
       data-service-dashboard={service.id}
       data-layout-variant={service.dashboardVariant}
       aria-label={`${service.displayName} Observability Dashboard`}
-      className={`scroll-mt-14 border-t border-white/10 bg-[#071318] px-5 py-6 sm:px-8 lg:flex lg:h-[100dvh] lg:max-h-[100dvh] lg:min-h-[640px] lg:scroll-mt-0 lg:flex-col lg:overflow-hidden lg:px-7 lg:py-4 ${
-        isSelected ? "ring-1 ring-[#00D6FF]/30 ring-inset" : ""
+      className={`scroll-mt-14 border-t border-white/15 bg-transparent px-5 py-6 sm:px-8 lg:flex lg:h-[100dvh] lg:max-h-[100dvh] lg:min-h-[640px] lg:scroll-mt-0 lg:flex-col lg:overflow-hidden lg:px-7 lg:py-4 ${
+        isSelected ? "ring-1 ring-white/30 ring-inset" : ""
       }`}
     >
       {service.dashboardVariant === "identity" && <IdentityLayout {...layoutProps} />}

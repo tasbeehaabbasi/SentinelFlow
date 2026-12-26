@@ -1,7 +1,14 @@
 import { useState } from "react";
-import { Sidebar, useSidebarSessionState } from "../components/Sidebar";
-import { ServicesConstellationSection } from "../components/constellation/ServicesConstellationSection";
+import { ArrowDownRight } from "lucide-react";
+import { motion } from "framer-motion";
 import { ServiceDashboardSection } from "../components/observability/ServiceDashboardSection";
+import {
+  ActionButton,
+  INNER_STAGGER_CONTAINER,
+  INNER_STAGGER_ITEM,
+  PageHeader,
+  StatusBadge,
+} from "../components/ui/InnerPagePrimitives";
 import { useServicesObservability } from "../hooks/useServicesObservability";
 import {
   CONSTELLATION_SERVICES,
@@ -15,12 +22,26 @@ interface ServicesPageProps {
   onSelectService?: (destinationId: ConstellationServiceId) => void;
 }
 
+const PRIORITY_LABEL: Record<string, string> = {
+  critical: "High",
+  normal: "Normal",
+  background: "Low",
+};
+
+function fmtRps(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  return `${val.toFixed(1)} RPS`;
+}
+
+function fmtLatency(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  return `${val.toFixed(0)} ms`;
+}
+
 export function ServicesPage({
-  onNavigate,
   serviceData,
   onSelectService,
 }: ServicesPageProps) {
-  const [sidebarExpanded, toggleSidebar] = useSidebarSessionState();
   const [selectedServiceId, setSelectedServiceId] =
     useState<ConstellationServiceId | null>(null);
 
@@ -36,66 +57,139 @@ export function ServicesPage({
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const handleBackToConstellation = () => {
+  const handleBackToTop = () => {
     const el = document.getElementById("services");
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const healthTone = health
+    ? health.status === "healthy"
+      ? "healthy"
+      : "warning"
+    : healthError
+      ? "danger"
+      : "neutral";
+
+  const healthLabel = health
+    ? `Gateway ${health.status} · ${health.serviceCount} services`
+    : healthError
+      ? `Backend unreachable (${healthError})`
+      : "Connecting to /api/v1/health…";
+
   return (
-    <div className="min-h-screen bg-[#071318] text-white">
-      <Sidebar
-        expanded={sidebarExpanded}
-        onToggleExpanded={toggleSidebar}
-        activeId="services"
-        onNavigateTo={onNavigate}
-      />
+    <div className="min-h-screen bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
+      <main>
+        <section
+          id="services"
+          aria-label="SentinelFlow Services"
+          className="mx-auto max-w-[1360px] px-5 pt-8 pb-14 sm:px-8 lg:px-12"
+        >
+          <PageHeader
+            eyebrow="01 · Services"
+            title="Five Simulated Services"
+            description="Select any service below to scroll directly to its observability dashboard."
+            actions={
+              <>
+                <StatusBadge tone={healthTone} label={healthLabel} />
+                <ActionButton
+                  type="button"
+                  onClick={refresh}
+                  disabled={refreshing}
+                >
+                  {refreshing ? "Refreshing…" : "Refresh"}
+                </ActionButton>
+              </>
+            }
+          />
 
-      <main
-        className={`pt-14 transition-[padding] duration-300 ease-out lg:pt-0 ${
-          sidebarExpanded ? "lg:pl-[244px]" : "lg:pl-[72px]"
-        }`}
-      >
-        {/* Minimal real backend connectivity bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#040E12]/90 px-6 py-2 text-[11px] sm:px-10 md:px-14">
-          <div className="flex items-center gap-2 text-white/65">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                health
-                  ? health.status === "healthy"
-                    ? "bg-[#00D6FF]"
-                    : "bg-amber-400"
-                  : "bg-white/35"
-              }`}
-            />
-            <span>
-              {health
-                ? `Gateway ${health.status} · Persistence ${health.components.persistence ?? "unknown"} · ${health.serviceCount} services`
-                : healthError
-                  ? `Backend unreachable (${healthError}) — showing honest unavailable states`
-                  : "Connecting to /api/v1/health…"}
-            </span>
-          </div>
-          {selectedServiceId && (
-            <span className="text-[10px] font-medium tracking-[0.16em] text-[#00D6FF] uppercase">
-              Selected: {selectedServiceId}
-            </span>
-          )}
-        </div>
+          <motion.div
+            variants={INNER_STAGGER_CONTAINER}
+            initial="hidden"
+            animate="visible"
+            aria-label="Service navigation cards"
+            className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5"
+          >
+            {CONSTELLATION_SERVICES.map((svc) => {
+              const cardData = mergedConstellationData[svc.id];
+              const isSelected = selectedServiceId === svc.id;
+              const statusTone =
+                cardData?.status === "healthy"
+                  ? "healthy"
+                  : cardData?.status === "degraded"
+                    ? "warning"
+                    : cardData?.status === "unavailable"
+                      ? "danger"
+                      : "neutral";
+              const statusText =
+                cardData?.status === "healthy"
+                  ? "Healthy"
+                  : cardData?.status === "degraded"
+                    ? "Degraded"
+                    : cardData?.status === "unavailable"
+                      ? "Unavailable"
+                      : "No data";
 
-        {/* Preserved interactive 3D five-service constellation */}
-        <ServicesConstellationSection
-          serviceData={mergedConstellationData}
-          onSelectService={handleSelectService}
-        />
+              return (
+                <motion.button
+                  key={svc.id}
+                  variants={INNER_STAGGER_ITEM}
+                  type="button"
+                  data-service-card={svc.id}
+                  onClick={() => handleSelectService(svc.id)}
+                  className={`group flex cursor-pointer flex-col justify-between border bg-[#0a0a0ad9] p-4 text-left transition-colors hover:border-white/50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white ${
+                    isSelected ? "border-white/65" : "border-white/15"
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-['IBM_Plex_Mono',monospace] text-[11px] text-zinc-400">
+                        {svc.index} · {PRIORITY_LABEL[svc.priority] ?? svc.priority}
+                      </span>
+                      <ArrowDownRight
+                        className="h-3.5 w-3.5 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:translate-y-0.5 group-hover:text-white"
+                        aria-hidden="true"
+                      />
+                    </div>
 
-        {/* Five vertically stacked single-screen (1440×900) real-data service dashboards */}
+                    <h2 className="mt-2.5 text-base font-medium text-white">
+                      {svc.displayName}
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                      {svc.responsibility}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 space-y-2 border-t border-white/10 pt-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-zinc-400">Baseline</span>
+                      <span className="font-['IBM_Plex_Mono',monospace] text-zinc-200 tabular-nums">
+                        {svc.baselineRps} RPS
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-zinc-400">Observed</span>
+                      <span className="font-['IBM_Plex_Mono',monospace] text-white tabular-nums">
+                        {fmtRps(cardData?.metrics.rps)} · {fmtLatency(cardData?.metrics.p95LatencyMs)}
+                      </span>
+                    </div>
+                    <div className="pt-1">
+                      <StatusBadge tone={statusTone} label={statusText} />
+                    </div>
+                  </div>
+                </motion.button>
+              );
+            })}
+          </motion.div>
+        </section>
+
+        {/* Five vertically stacked real-data service dashboards */}
         {CONSTELLATION_SERVICES.map((service) => (
           <ServiceDashboardSection
             key={service.id}
             service={service}
             telemetry={telemetry[service.id]}
             isSelected={selectedServiceId === service.id}
-            onBackToConstellation={handleBackToConstellation}
+            onBackToConstellation={handleBackToTop}
             onRefresh={refresh}
             refreshing={refreshing}
           />
