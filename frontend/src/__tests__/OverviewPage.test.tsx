@@ -1,80 +1,63 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { getHeroStageForProgress } from "../components/ScrollStorytelling";
 
-describe("SentinelFlow OverviewPage", () => {
+describe("SentinelFlow Neural Landing Page & Navigation", () => {
   beforeEach(() => {
-    window.sessionStorage.clear();
+    window.history.pushState(null, "", "/");
     Element.prototype.scrollIntoView = vi.fn();
+    window.scrollTo = vi.fn();
   });
 
-  it("renders the expanded sidebar with Overview active and future routes disabled", () => {
+  it("renders the neural network stage, five cluster buttons, and overview section with no sidebar", () => {
     render(<App />);
 
-    const overviewLink = screen.getByRole("link", { name: "Overview" });
-    expect(overviewLink).toHaveAttribute("aria-current", "page");
-
-    expect(screen.getByText("Services")).toBeInTheDocument();
-    expect(screen.getByText("Experiments")).toBeInTheDocument();
-    expect(screen.getByText("System Status")).toBeInTheDocument();
-  });
-
-  it("collapses and expands the desktop sidebar and persists state for the session", () => {
-    render(<App />);
-
-    const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
-    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
-
-    fireEvent.click(collapseBtn);
-    const expandBtn = screen.getByRole("button", { name: "Expand sidebar" });
-    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
-    expect(window.sessionStorage.getItem("sentinelflow.sidebar.expanded")).toBe("false");
-
-    fireEvent.click(expandBtn);
-    expect(window.sessionStorage.getItem("sentinelflow.sidebar.expanded")).toBe("true");
-  });
-
-  it("renders only the active hero slide initially with no overlapping headings", () => {
-    render(<App />);
-
-    const hero = screen.getByLabelText("SentinelFlow Scroll Storytelling Hero");
-    expect(within(hero).getByText("Intelligent API traffic management.")).toBeInTheDocument();
-    expect(within(hero).queryByText("Predictive infrastructure.")).not.toBeInTheDocument();
-    expect(within(hero).queryByText("Real-time monitoring.")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Primary sidebar")).not.toBeInTheDocument();
     expect(
-      within(hero).queryByText("Control complexity. Enable intelligence."),
+      screen.getByLabelText("SentinelFlow interactive neural network"),
+    ).toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "01 · Services" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "02 · Experiments" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "03 · Predictions" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "04 · Controller" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "05 · Analytics" })).toBeInTheDocument();
+
+    const overview = screen.getByLabelText("SentinelFlow Overview");
+    expect(
+      within(overview).getByText("An adaptive gateway that watches, predicts and responds"),
+    ).toBeInTheDocument();
+    expect(within(overview).getByText("Observe")).toBeInTheDocument();
+    expect(within(overview).getByText("Evaluate")).toBeInTheDocument();
+    expect(within(overview).getByText("80 RPS")).toBeInTheDocument();
+    expect(within(overview).getByText("20 RPS")).toBeInTheDocument();
+  });
+
+  it("opens an inner page directly on refresh/direct link without fly-in and returns via ← network or Esc", () => {
+    window.history.pushState(null, "", "/services");
+    render(<App />);
+
+    expect(screen.queryByLabelText("Primary sidebar")).not.toBeInTheDocument();
+    expect(
+      screen.getByLabelText("SentinelFlow Services"),
+    ).toBeInTheDocument();
+
+    const backBtn = screen.getByRole("button", { name: "← network (Esc)" });
+    fireEvent.click(backBtn);
+    expect(window.location.pathname).toBe("/");
+    expect(
+      screen.queryByRole("button", { name: "← network (Esc)" }),
     ).not.toBeInTheDocument();
-    expect(
-      within(hero).getByLabelText("SentinelFlow interactive sphere sequence"),
-    ).toBeInTheDocument();
   });
 
-  it("maps scroll progress to strictly non-overlapping hero stages", () => {
-    expect(getHeroStageForProgress(0)).toBe("stage1");
-    expect(getHeroStageForProgress(0.159)).toBe("stage1");
-    expect(getHeroStageForProgress(0.16)).toBe("stage2");
-    expect(getHeroStageForProgress(0.429)).toBe("stage2");
-    expect(getHeroStageForProgress(0.43)).toBe("stage3");
-    expect(getHeroStageForProgress(0.739)).toBe("stage3");
-    expect(getHeroStageForProgress(0.74)).toBe("gap");
-    expect(getHeroStageForProgress(0.829)).toBe("gap");
-    expect(getHeroStageForProgress(0.83)).toBe("final");
-    expect(getHeroStageForProgress(1)).toBe("final");
-  });
-
-  it("keeps all three capability pillars and functional Replay control in overview section", () => {
+  it("navigates to a cluster by button click and returns to / on Escape", () => {
     render(<App />);
 
-    const overviewSection = screen.getByLabelText("SentinelFlow Core Loop");
-    expect(
-      within(overviewSection).getByText("Intelligent API traffic management."),
-    ).toBeInTheDocument();
-    expect(
-      within(overviewSection).getByText("Predictive infrastructure."),
-    ).toBeInTheDocument();
-    expect(
-      within(overviewSection).getByText("Real-time monitoring."),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "05 · Analytics" }));
+    expect(window.location.pathname).toBe("/analytics");
+    expect(screen.getByRole("heading", { name: "Analytics" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(window.location.pathname).toBe("/");
   });
 });
