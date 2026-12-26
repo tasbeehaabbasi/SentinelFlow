@@ -1,4 +1,4 @@
-import { Sidebar, useSidebarSessionState } from "../components/Sidebar";
+import { PageHeader, StatusBadge } from "../components/ui/InnerPagePrimitives";
 import { ControllerStatusPanel } from "../components/controller/ControllerStatusPanel";
 import { CooldownRecoveryPanel } from "../components/controller/CooldownRecoveryPanel";
 import { CurrentConditionsSection } from "../components/controller/CurrentConditionsSection";
@@ -13,48 +13,37 @@ interface ControllerDecisionsPageProps {
   onNavigate?: (href: string) => void;
 }
 
-export function ControllerDecisionsPage({ onNavigate }: ControllerDecisionsPageProps) {
-  const [sidebarExpanded, toggleSidebar] = useSidebarSessionState();
+export function ControllerDecisionsPage(_props: ControllerDecisionsPageProps = {}) {
   const model = useControllerDecisions();
   const experiment = model.selectedExperiment;
 
   return (
-    <div className="min-h-screen bg-[#071318] text-white">
-      <Sidebar
-        expanded={sidebarExpanded}
-        onToggleExpanded={toggleSidebar}
-        activeId="controller"
-        onNavigateTo={onNavigate}
-      />
-      <main
-        className={`pt-14 transition-[padding] duration-300 ease-out lg:pt-0 ${
-          sidebarExpanded ? "lg:pl-[244px]" : "lg:pl-[72px]"
-        }`}
-      >
-        <div className="mx-auto max-w-[1440px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
-          <header className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-4">
-            <div>
-              <p className="text-[10px] font-medium tracking-[0.22em] text-[#00D6FF] uppercase">SentinelFlow</p>
-              <h1 className="mt-1 text-2xl font-semibold tracking-[-0.03em] text-white sm:text-3xl">
-                Controller Decisions
-              </h1>
-              <p className="mt-1 max-w-2xl text-xs text-white/60 sm:text-sm">
-                Understand how SentinelFlow evaluates system conditions and manages traffic control decisions.
-              </p>
-            </div>
-            <div className="flex max-w-xl flex-wrap items-center justify-end gap-2 text-[11px]">
-              <span className="rounded-full border border-violet-400/35 bg-violet-500/10 px-3 py-1 font-medium text-violet-200">
-                Controller API: Pending
-              </span>
-              <span className="rounded-full border border-white/10 bg-[#0A171E] px-3 py-1 text-white/65">
-                {model.health
-                  ? `Monitoring: ${model.health.status}`
-                  : model.healthError
-                    ? "Monitoring: Unavailable"
-                    : "Monitoring: Connecting…"}
-              </span>
-            </div>
-          </header>
+    <div className="min-h-screen bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
+      <main>
+        <div className="mx-auto max-w-[1440px] space-y-6 px-4 pt-6 pb-8 sm:px-6 lg:px-8">
+          <PageHeader
+            eyebrow="04 · Controller"
+            title="Controller Decisions"
+            description="Understand how SentinelFlow evaluates system conditions and manages traffic control decisions."
+            actions={
+              <>
+                <StatusBadge
+                  tone={model.availability.enabled ? "healthy" : "neutral"}
+                  label={model.availability.enabled ? "Controller API: Available" : "Controller API: Pending"}
+                />
+                <StatusBadge
+                  tone={model.health ? "healthy" : model.healthError ? "danger" : "neutral"}
+                  label={
+                    model.health
+                      ? `Monitoring: ${model.health.status}`
+                      : model.healthError
+                        ? "Monitoring: Unavailable"
+                        : "Monitoring: Connecting…"
+                  }
+                />
+              </>
+            }
+          />
 
           <section aria-label="Experiment context" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Context
@@ -78,7 +67,7 @@ export function ControllerDecisionsPage({ onNavigate }: ControllerDecisionsPageP
             />
             {model.experiments.length > 0 && (
               <div className="sm:col-span-3">
-                <label className="text-[10px] tracking-[0.08em] text-white/40 uppercase" htmlFor="controller-experiment">
+                <label className="text-[10px] tracking-[0.08em] text-zinc-300 uppercase" htmlFor="controller-experiment">
                   Experiment context
                 </label>
                 <select
@@ -86,7 +75,7 @@ export function ControllerDecisionsPage({ onNavigate }: ControllerDecisionsPageP
                   aria-label="Select experiment context"
                   value={experiment?.id ?? ""}
                   onChange={(event) => model.setSelectedExperimentId(event.target.value)}
-                  className="mt-1 w-full max-w-md rounded-lg border border-white/15 bg-[#071318] px-3 py-1.5 text-xs text-white/90 focus:border-[#00D6FF] focus:outline-none"
+                  className="mt-1 w-full max-w-md rounded-lg border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
                 >
                   {model.experiments.map((row) => (
                     <option key={row.id} value={row.id}>
@@ -128,10 +117,10 @@ export function ControllerDecisionsPage({ onNavigate }: ControllerDecisionsPageP
 
 function Context({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-[#0A171E]/85 px-3.5 py-3">
-      <p className="text-[10px] tracking-[0.1em] text-white/40 uppercase">{label}</p>
+    <div className="rounded-xl border border-white/15 bg-[#0a0a0ad9] px-3.5 py-3">
+      <p className="text-[10px] tracking-[0.1em] text-zinc-400 uppercase">{label}</p>
       <p className="mt-1 text-sm font-semibold text-white">{value}</p>
-      {note && <p className="mt-1 text-[11px] leading-relaxed text-white/45">{note}</p>}
+      {note && <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">{note}</p>}
     </div>
   );
 }

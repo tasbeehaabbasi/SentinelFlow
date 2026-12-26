@@ -9,15 +9,15 @@ interface ControllerStatusPanelProps {
 export function ControllerStatusPanel({ status, pendingMessage }: ControllerStatusPanelProps) {
   const available = Boolean(status?.available);
   return (
-    <section aria-label="Controller Status" className="rounded-2xl border border-white/10 bg-[#0A171E]/85 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+    <section aria-label="Controller Status" className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3">
         <div>
-          <span className="text-[10px] font-medium tracking-[0.18em] text-violet-300 uppercase">
+          <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
             Controller status
           </span>
           <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">Adaptive controller</h2>
         </div>
-        <span className="rounded-full border border-violet-400/35 bg-violet-500/10 px-2.5 py-1 text-[10px] font-medium tracking-[0.08em] text-violet-200 uppercase">
+        <span className="rounded-full border border-white/35 bg-white/35 px-2.5 py-1 text-[10px] font-medium tracking-[0.08em] text-white uppercase">
           {available ? "Available" : "Awaiting controller integration"}
         </span>
       </div>
@@ -35,8 +35,8 @@ export function ControllerStatusPanel({ status, pendingMessage }: ControllerStat
 
 function Tile({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-[#071318]/80 px-3 py-2.5">
-      <dt className="text-[10px] tracking-[0.08em] text-white/40 uppercase">{label}</dt>
+    <div className="rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
+      <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">{label}</dt>
       <dd className="mt-1 truncate text-sm font-semibold text-white" title={value}>
         {value}
       </dd>

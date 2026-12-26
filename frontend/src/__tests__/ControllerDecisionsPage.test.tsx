@@ -126,11 +126,11 @@ describe("ControllerDecisionsPage", () => {
     expect(requested.some((url) => url.includes("/api/v1/controller"))).toBe(false);
   });
 
-  it("opens Controller Decisions from the sidebar", () => {
+  it("opens Controller Decisions from the neural network cluster button", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({}, 404));
     window.history.pushState(null, "", "/");
     render(<App />);
-    fireEvent.click(screen.getByRole("link", { name: "Controller Decisions" }));
+    fireEvent.click(screen.getByRole("button", { name: "04 · Controller" }));
     expect(window.location.pathname).toBe("/controller");
     expect(screen.getByRole("heading", { name: "Controller Decisions" })).toBeInTheDocument();
   });

@@ -1,3 +1,4 @@
+import { Ban, CheckCircle2, Clock, HelpCircle, XCircle } from "lucide-react";
 import { CONSTELLATION_SERVICES } from "../../types/constellation";
 import type { ControllerDecisionDto } from "../../types/controller";
 import { formatAction, formatRate, formatUtc } from "./controllerFormat";
@@ -14,17 +15,29 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
       )
     : undefined;
   const hasDecision = decision !== null;
+  const statusNorm = (decision?.status ?? "").toLowerCase();
+  const OutcomeIcon =
+    statusNorm === "applied"
+      ? CheckCircle2
+      : statusNorm === "rejected"
+        ? Ban
+        : statusNorm === "failed"
+          ? XCircle
+          : statusNorm === "proposed"
+            ? Clock
+            : HelpCircle;
+  const outcomeLabel = statusNorm ? statusNorm.charAt(0).toUpperCase() + statusNorm.slice(1) : "—";
 
   return (
     <section
       aria-label="Latest Controller Decision"
-      className="relative overflow-hidden rounded-2xl border border-[#0050FF]/40 bg-gradient-to-br from-[#0C1C2A] via-[#08151C] to-[#120E24] p-6 sm:p-7"
+      className="relative overflow-hidden rounded-2xl border border-white/25 bg-[#0a0a0ad9] p-6 sm:p-7"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[10px] font-medium tracking-[0.2em] text-[#00D6FF] uppercase">
+        <span className="text-[10px] font-medium tracking-[0.2em] text-white uppercase">
           Latest controller decision
         </span>
-        <span className="rounded-full border border-violet-400/35 bg-violet-500/10 px-2.5 py-0.5 text-[10px] font-medium tracking-[0.08em] text-violet-200 uppercase">
+        <span className="rounded-full border border-white/35 bg-white/35 px-2.5 py-0.5 text-[10px] font-medium tracking-[0.08em] text-white uppercase">
           {hasDecision ? formatAction(decision.action) : "Awaiting controller integration"}
         </span>
       </div>
@@ -37,7 +50,7 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
       >
         {hasDecision ? formatAction(decision.action) : "—"}
       </p>
-      <p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/60">
+      <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-400">
         {hasDecision
           ? (decision.reason ?? "The controller returned a decision without a reason string.")
           : apiAvailable
@@ -58,7 +71,13 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
         />
         <Field label="Previous rate limit" value={formatRate(decision?.previousRateLimitRps)} />
         <Field label="Proposed rate limit" value={formatRate(decision?.proposedRateLimitRps)} />
-        <Field label="Result" value={decision?.status ?? "—"} />
+        <div className="rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
+          <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">Result</dt>
+          <dd className="mt-1 flex items-center gap-1.5 truncate text-sm font-semibold text-white">
+            <OutcomeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{outcomeLabel}</span>
+          </dd>
+        </div>
       </dl>
     </section>
   );
@@ -66,8 +85,8 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
 
 function Field({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-[#071318]/80 px-3 py-2.5">
-      <dt className="text-[10px] tracking-[0.08em] text-white/40 uppercase">{label}</dt>
+    <div className="rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
+      <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">{label}</dt>
       <dd className="mt-1 truncate text-sm font-semibold text-white">{value}</dd>
     </div>
   );
