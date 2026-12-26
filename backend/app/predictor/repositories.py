@@ -124,9 +124,9 @@ class PredictionRepository:
     async def insert_predictions(
         self, predictions: Sequence[PredictionResult]
     ) -> set[UUID]:
-        """Persist a sampling cycle in one statement; return only newly inserted IDs.
+        """Persist one or more sampling cycles; return only newly inserted IDs.
 
-        The coordinator supplies at most one result per canonical service. A single
+        Each cycle retains its own service and observation window. A single
         statement is atomic, and the existing evidence deduplication index remains
         authoritative. No update, retry or callback is performed for a duplicate.
         """

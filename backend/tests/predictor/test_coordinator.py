@@ -425,15 +425,17 @@ class _BatchPredictionRepository:
         return True
 
 
-def _submit_five_services(coordinator: PredictionCoordinator, experiment_id: UUID) -> None:
+def _submit_five_services(
+    coordinator: PredictionCoordinator, experiment_id: UUID, offset: float = 0
+) -> None:
     coordinator.submit_cycle(
         experiment_id=experiment_id,
-        cycle_at=_utc(),
+        cycle_at=_utc(offset),
         targets=tuple(SimpleNamespace(key=key, enabled=True) for key in CANONICAL_SERVICE_KEYS),
         records=tuple(
             row
             for key in CANONICAL_SERVICE_KEYS
-            for row in _records(experiment_id, cycle_at=_utc(), service_key=key)
+            for row in _records(experiment_id, cycle_at=_utc(offset), service_key=key)
         ),
     )
 
@@ -605,5 +607,138 @@ def test_natural_completion_timeout_keeps_evidence_incomplete_and_callbacks_clos
         finally:
             repo.release.set()
             await coordinator.stop()
+
+    asyncio.run(scenario())
+
+
+def test_prediction_backlog_coalesces_only_waiting_cycles_and_preserves_freshness():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository(partial=True)
+        callbacks = []
+        now = [_utc(0.5)]
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(), repository=repo,
+            prediction_callback=callbacks.append, clock=lambda: now[0],
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        coordinator.start()
+        try:
+            _submit_five_services(coordinator, experiment_id)
+            await asyncio.wait_for(repo.entered.wait(), timeout=5.0)
+            # Simulate a slow DB write while the 1 Hz collector keeps sampling.
+            for offset in range(1, 8):
+                _submit_five_services(coordinator, experiment_id, offset)
+            now[0] = _utc(7.5)
+            assert coordinator.stats()["queueSize"] == 7
+            assert callbacks == []
+            repo.release.set()
+            await asyncio.wait_for(coordinator._queue.join(), timeout=5.0)
+            assert [len(batch) for batch in repo.batches] == [5, 25, 10]
+            results = [result for batch in repo.batches for result in batch]
+            assert [result.observation_window_end for result in results] == [
+                _utc(offset) for offset in range(8) for _ in range(5)
+            ]
+            assert all(result.status == "unavailable" and result.risk_score is None
+                       for result in results[5:25])
+            assert all(result.status == "available" for result in results[25:])
+            assert callbacks == [result for batch in repo.batches for result in batch[::2]]
+            assert coordinator.stats()["droppedCycles"] == 0
+            assert coordinator.stats()["queueSize"] == 0
+        finally:
+            repo.release.set()
+            await coordinator.stop()
+
+    asyncio.run(scenario())
+
+
+def test_coalesced_write_failure_marks_all_rows_and_never_dispatches():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository(fail=True)
+        incomplete = []
+        callbacks = []
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(), repository=repo,
+            prediction_callback=callbacks.append,
+            evidence_incomplete_callback=lambda eid, reason: incomplete.append((eid, reason)),
+            clock=lambda: _utc(2.5),
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        for offset in range(3):
+            _submit_five_services(coordinator, experiment_id, offset)
+        repo.release.set()
+        coordinator.start()
+        try:
+            await asyncio.wait_for(coordinator._queue.join(), timeout=5.0)
+            assert [len(batch) for batch in repo.batches] == [15]
+            assert coordinator.stats()["persistenceFailures"] == 15
+            assert incomplete == [(experiment_id, "Prediction persistence failed: RuntimeError")]
+            assert callbacks == []
+        finally:
+            await coordinator.stop()
+
+    asyncio.run(scenario())
+
+
+def test_coalesced_tail_drains_without_callbacks_during_natural_completion():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository()
+        callbacks = []
+        incomplete = []
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(), repository=repo,
+            prediction_callback=callbacks.append,
+            evidence_incomplete_callback=lambda eid, reason: incomplete.append((eid, reason)),
+            clock=lambda: _utc(2.5),
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        for offset in range(3):
+            _submit_five_services(coordinator, experiment_id, offset)
+        coordinator.start()
+        try:
+            await asyncio.wait_for(repo.entered.wait(), timeout=5.0)
+            finishing = asyncio.create_task(coordinator.finish_experiment(experiment_id))
+            await asyncio.sleep(0)
+            assert not finishing.done()
+            repo.release.set()
+            await asyncio.wait_for(finishing, timeout=5.0)
+            assert [len(batch) for batch in repo.batches] == [15]
+            assert callbacks == []
+            assert incomplete == []
+            assert coordinator.stats()["queueSize"] == 0
+            assert coordinator.stats()["skippedCyclesAfterExperimentStop"] == 0
+        finally:
+            repo.release.set()
+            await coordinator.stop()
+
+    asyncio.run(scenario())
+
+
+def test_coalescing_skips_closed_experiment_and_handles_stop_sentinel():
+    async def scenario() -> None:
+        old_id, new_id = uuid4(), uuid4()
+        repo = _BatchPredictionRepository()
+        callbacks = []
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(), repository=repo, prediction_callback=callbacks.append,
+            clock=lambda: _utc(1.5),
+        )
+        coordinator.start_experiment(old_id, _utc())
+        _submit_five_services(coordinator, old_id)
+        coordinator.stop_experiment(old_id)
+        coordinator.start_experiment(new_id, _utc())
+        _submit_five_services(coordinator, new_id)
+        _submit_five_services(coordinator, new_id, 1)
+        repo.release.set()
+        coordinator.start()
+        # stop() enqueues the sentinel before the worker first runs.
+        await coordinator.stop()
+        await asyncio.wait_for(coordinator._queue.join(), timeout=5.0)
+        assert [len(batch) for batch in repo.batches] == [10]
+        assert all(result.experiment_id == new_id for result in callbacks)
+        assert len(callbacks) == 10
+        assert coordinator.stats()["skippedCyclesAfterExperimentStop"] == 1
 
     asyncio.run(scenario())

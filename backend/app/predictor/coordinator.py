@@ -25,6 +25,7 @@ MAX_METRIC_AGE_SECONDS = 3.0
 FUTURE_TOLERANCE_SECONDS = 1.0
 WINDOW_BOUNDARY_TOLERANCE_SECONDS = 1.0
 DEFAULT_CYCLE_QUEUE_SIZE = 64
+MAX_PERSIST_BATCH_CYCLES = 5
 DEFAULT_STOP_TIMEOUT_SECONDS = 5.0
 
 
@@ -306,47 +307,91 @@ class PredictionCoordinator:
 
     async def _run(self) -> None:
         while True:
-            cycle = await self._queue.get()
-            try:
-                if cycle is None:
-                    return
-                if cycle.experiment_id not in (
-                    self._active_experiment_id, self._draining_experiment_id
-                ):
-                    self._skipped_cycles_after_stop += 1
-                    self._mark_evidence_incomplete(
-                        cycle.experiment_id,
-                        "Queued prediction cycle was skipped after experiment stop.",
-                    )
-                    continue
-                self._processing_experiment_id = cycle.experiment_id
-                results: list[PredictionResult] = []
-                for target in cycle.targets:
-                    started = time.perf_counter()
+            first = await self._queue.get()
+            cycles = [first]
+            # Do not wait to fill a batch. Coalesce only cycles already queued
+            # when a write has taken longer than the monitoring interval.
+            if first is not None and callable(getattr(self._repository, "insert_predictions", None)):
+                while len(cycles) < MAX_PERSIST_BATCH_CYCLES:
                     try:
-                        result = await asyncio.to_thread(self._predict, cycle, target)
-                    except Exception as exc:
-                        self._inference_errors += 1
-                        result = self._failure_result(cycle, target, f"Inference error: {type(exc).__name__}")
-                    elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
-                    self._last_processing_latency_ms = elapsed_ms
-                    self._total_processing_latency_ms += elapsed_ms
-                    self._processed_predictions += 1
-                    self._prediction_counts[result.status] += 1
-                    if result.reason:
-                        self._reason_counts[result.reason] = self._reason_counts.get(result.reason, 0) + 1
-                    results.append(result)
-
-                await self._persist_cycle(cycle, results)
+                        item = self._queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    cycles.append(item)
+                    if item is None:
+                        break
+            try:
+                # Capture the eligible experiment before the first await. Do
+                # not mix an old stopped experiment with a new experiment.
+                eligible = self._active_experiment_id or self._draining_experiment_id
+                entries: list[tuple[_PredictionCycle, list[PredictionResult]]] = []
+                for cycle in cycles:
+                    if cycle is None:
+                        break
+                    if cycle.experiment_id != eligible or cycle.experiment_id not in (
+                        self._active_experiment_id, self._draining_experiment_id
+                    ):
+                        self._skipped_cycles_after_stop += 1
+                        self._mark_evidence_incomplete(
+                            cycle.experiment_id,
+                            "Queued prediction cycle was skipped after experiment stop.",
+                        )
+                        continue
+                    self._processing_experiment_id = cycle.experiment_id
+                    entries.append((cycle, await self._build_results(cycle)))
+                if len(entries) == 1:
+                    await self._persist_cycle(*entries[0])
+                elif entries:
+                    await self._persist_pending_cycles(entries)
             except (Exception, asyncio.CancelledError):
-                if cycle is not None:
-                    self._mark_evidence_incomplete(
-                        cycle.experiment_id, "Prediction cycle processing was interrupted."
-                    )
+                for cycle in cycles:
+                    if cycle is not None:
+                        self._mark_evidence_incomplete(
+                            cycle.experiment_id, "Prediction cycle processing was interrupted."
+                        )
                 raise
             finally:
                 self._processing_experiment_id = None
-                self._queue.task_done()
+                for _ in cycles:
+                    self._queue.task_done()
+            if cycles[-1] is None:
+                return
+
+    async def _build_results(self, cycle: _PredictionCycle) -> list[PredictionResult]:
+        results: list[PredictionResult] = []
+        for target in cycle.targets:
+            started = time.perf_counter()
+            try:
+                result = await asyncio.to_thread(self._predict, cycle, target)
+            except Exception as exc:
+                self._inference_errors += 1
+                result = self._failure_result(cycle, target, f"Inference error: {type(exc).__name__}")
+            elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
+            self._last_processing_latency_ms = elapsed_ms
+            self._total_processing_latency_ms += elapsed_ms
+            self._processed_predictions += 1
+            self._prediction_counts[result.status] += 1
+            if result.reason:
+                self._reason_counts[result.reason] = self._reason_counts.get(result.reason, 0) + 1
+            results.append(result)
+        return results
+
+    async def _persist_pending_cycles(
+        self, entries: Sequence[tuple[_PredictionCycle, list[PredictionResult]]]
+    ) -> None:
+        """Commit already-queued cycles together, retaining each evidence identity."""
+        results = [result for _, cycle_results in entries for result in cycle_results]
+        if not results:
+            return
+        try:
+            inserted_ids = await self._repository.insert_predictions(results)
+        except Exception as exc:
+            self._record_persistence_failure(entries[0][0], len(results), exc)
+            return
+        for cycle, cycle_results in entries:
+            for result in cycle_results:
+                if result.id in inserted_ids:
+                    self._dispatch_persisted(cycle, result)
 
     async def _persist_cycle(
         self, cycle: _PredictionCycle, results: Sequence[PredictionResult]
@@ -364,19 +409,9 @@ class PredictionCoordinator:
             )
             return
 
-        # The production repository persists the whole monitoring cycle in one
-        # database round trip rather than waiting for one write per service.
         # Keep the single-row interface for existing injected repositories.
-        insert_batch = getattr(self._repository, "insert_predictions", None)
-        if callable(insert_batch):
-            try:
-                inserted_ids = await insert_batch(results)
-            except Exception as exc:
-                self._record_persistence_failure(cycle, len(results), exc)
-                return
-            for result in results:
-                if result.id in inserted_ids:
-                    self._dispatch_persisted(cycle, result)
+        if callable(getattr(self._repository, "insert_predictions", None)):
+            await self._persist_pending_cycles([(cycle, list(results))])
             return
 
         for result in results:
