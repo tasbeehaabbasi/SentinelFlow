@@ -169,11 +169,11 @@ describe("AnalyticsPage", () => {
     expect(screen.queryByText(/interventions were followed/i)).not.toBeInTheDocument();
   });
 
-  it("navigates to Analytics from the sidebar", () => {
+  it("navigates to Analytics from the neural network cluster button", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({}, 404));
     window.history.pushState(null, "", "/");
     render(<App />);
-    fireEvent.click(screen.getByRole("link", { name: "Analytics" }));
+    fireEvent.click(screen.getByRole("button", { name: "05 · Analytics" }));
     expect(window.location.pathname).toBe("/analytics");
     expect(screen.getByRole("heading", { name: "Analytics" })).toBeInTheDocument();
   });
