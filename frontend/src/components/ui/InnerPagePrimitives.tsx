@@ -1,6 +1,6 @@
-import type { ButtonHTMLAttributes, PointerEvent, ReactNode } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type PointerEvent, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion, useScroll, useTransform } from "framer-motion";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -92,6 +92,44 @@ export function StatusBadge({
   );
 }
 
+const DECODE_GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789·—";
+
+export function WordReveal({
+  text,
+  className = "",
+}: {
+  text: string;
+  className?: string;
+}) {
+  const reduced = useReducedMotion();
+  const canAnimate = typeof IntersectionObserver !== "undefined" && !reduced;
+  if (!canAnimate) {
+    return <span className={className}>{text}</span>;
+  }
+  const words = text.split(" ");
+  return (
+    <span className={className}>
+      {words.map((word, index) => (
+        <motion.span
+          key={`${index}-${word}`}
+          initial={{ opacity: 0, y: 10 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.25 }}
+          transition={{
+            duration: 0.36,
+            delay: Math.min(0.45, index * 0.045),
+            ease: EASE,
+          }}
+          className="inline-block"
+        >
+          {word}
+          {index < words.length - 1 ? "\u00A0" : ""}
+        </motion.span>
+      ))}
+    </span>
+  );
+}
+
 export function PageHeader({
   eyebrow,
   title,
@@ -103,17 +141,72 @@ export function PageHeader({
   description?: string;
   actions?: ReactNode;
 }) {
+  const reduced = useReducedMotion();
+  const [decoded, setDecoded] = useState<string>(title);
+  const [decoding, setDecoding] = useState<boolean>(false);
+  const lastDecodedTitleRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (reduced || typeof window === "undefined") {
+      setDecoding(false);
+      setDecoded(title);
+      return;
+    }
+    if (lastDecodedTitleRef.current === title) return;
+    lastDecodedTitleRef.current = title;
+
+    let rafId = 0;
+    const durationMs = 420;
+    const start = performance.now();
+    setDecoding(true);
+
+    const tick = (now: number) => {
+      if (document.hidden) {
+        setDecoding(false);
+        setDecoded(title);
+        return;
+      }
+      const p = Math.min(1, (now - start) / durationMs);
+      const settledCount = Math.floor(p * title.length);
+      let next = "";
+      for (let i = 0; i < title.length; i++) {
+        const ch = title[i];
+        if (i < settledCount || ch === " ") {
+          next += ch;
+        } else {
+          const idx = (i * 7 + Math.floor((now - start) / 36)) % DECODE_GLYPHS.length;
+          next += DECODE_GLYPHS[idx];
+        }
+      }
+      setDecoded(next);
+      if (p < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        setDecoding(false);
+        setDecoded(title);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [title, reduced]);
+
   return (
     <motion.header
       variants={INNER_STAGGER_ITEM}
-      initial="hidden"
+      initial={reduced ? false : "hidden"}
       animate="visible"
       className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-6"
     >
       <div>
         {eyebrow && <EyebrowLabel>{eyebrow}</EyebrowLabel>}
-        <h1 className="mt-2 font-['Space_Grotesk',sans-serif] text-2xl leading-[1.12] font-medium tracking-[-0.02em] text-white sm:text-4xl">
-          {title}
+        <h1 className="relative mt-2 font-['Space_Grotesk',sans-serif] text-2xl leading-[1.12] font-medium tracking-[-0.02em] text-white sm:text-4xl">
+          <span className={decoding ? "opacity-0" : undefined}>{title}</span>
+          {decoding && (
+            <span aria-hidden="true" className="pointer-events-none absolute inset-0 select-none">
+              {decoded}
+            </span>
+          )}
         </h1>
         {description && (
           <p className="mt-2 max-w-[65ch] text-sm leading-relaxed text-zinc-400">
@@ -138,8 +231,8 @@ function CardOrnament() {
       aria-hidden="true"
       className="pointer-events-none absolute top-[18px] right-[18px] flex items-center"
     >
-      <span className="h-[6px] w-[6px] rounded-full bg-white" />
-      <span className="h-[1px] w-[20px] bg-white/35" />
+      <span className="h-[6px] w-[6px] rounded-full bg-white transition-all duration-300 group-hover:scale-125 group-hover:shadow-[0_0_12px_#ffffff]" />
+      <span className="h-[1px] w-[20px] bg-white/35 transition-colors duration-300 group-hover:bg-white/75" />
     </span>
   );
 }
@@ -160,7 +253,7 @@ export function SurfaceCard({
   "aria-label"?: string;
 }) {
   const isClickable = interactive || typeof onClick === "function";
-  const baseClass = `relative block rounded-[20px] border border-white/12 bg-[#0a0a0ce6] p-6 transition-[border-color,transform] duration-300 ${
+  const baseClass = `group relative block rounded-[20px] border border-white/12 bg-[#0a0a0ce6] p-6 transition-[border-color,transform] duration-300 hover:border-white/25 ${
     isClickable
       ? "cursor-pointer text-left hover:-translate-y-[3px] hover:border-white/40 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
       : ""
@@ -211,6 +304,38 @@ export function SurfaceCard({
   );
 }
 
+function AnimatedScrollSection({
+  children,
+  className,
+  "aria-label": ariaLabel,
+}: {
+  children: ReactNode;
+  className: string;
+  "aria-label"?: string;
+}) {
+  const ref = useRef<HTMLElement | null>(null);
+  const { scrollYProgress } = useScroll({
+    target: ref,
+    offset: ["start end", "end start"],
+  });
+  const scrollOpacity = useTransform(scrollYProgress, [0, 0.14, 0.86, 1], [0.42, 1, 1, 0.42]);
+
+  return (
+    <motion.section
+      ref={ref}
+      aria-label={ariaLabel}
+      style={{ opacity: scrollOpacity }}
+      initial={{ y: 18 }}
+      whileInView={{ y: 0 }}
+      viewport={{ once: true, amount: 0.12 }}
+      transition={{ duration: 0.5, ease: EASE }}
+      className={className}
+    >
+      {children}
+    </motion.section>
+  );
+}
+
 export function ScrollRevealSection({
   children,
   className = "",
@@ -220,7 +345,10 @@ export function ScrollRevealSection({
   className?: string;
   "aria-label"?: string;
 }) {
-  if (typeof IntersectionObserver === "undefined") {
+  const reduced = useReducedMotion();
+  const canAnimate = typeof IntersectionObserver !== "undefined" && !reduced;
+
+  if (!canAnimate) {
     return (
       <section aria-label={ariaLabel} className={className}>
         {children}
@@ -228,16 +356,9 @@ export function ScrollRevealSection({
     );
   }
   return (
-    <motion.section
-      aria-label={ariaLabel}
-      initial={{ opacity: 0, y: 24 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.14 }}
-      transition={{ duration: 0.55, ease: EASE }}
-      className={className}
-    >
+    <AnimatedScrollSection aria-label={ariaLabel} className={className}>
       {children}
-    </motion.section>
+    </AnimatedScrollSection>
   );
 }
 

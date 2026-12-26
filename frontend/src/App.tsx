@@ -1,23 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft } from "lucide-react";
 import { MotionConfig } from "framer-motion";
 import {
   NeuralNetworkCanvas,
   type NeuralRoute,
 } from "./components/neural/NeuralNetworkCanvas";
+import { TransitionParticles } from "./components/neural/TransitionParticles";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ControllerDecisionsPage } from "./pages/ControllerDecisionsPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PredictionsPage } from "./pages/PredictionsPage";
 import { ServicesPage } from "./pages/ServicesPage";
 import { SimulationCenterPage } from "./pages/SimulationCenterPage";
+import { CONSTELLATION_SERVICES, type ConstellationServiceId } from "./types/constellation";
 
 function normalizeRoute(pathname: string): NeuralRoute {
-  if (pathname.startsWith("/services")) return "/services";
-  if (pathname.startsWith("/experiments")) return "/experiments";
-  if (pathname.startsWith("/predictions")) return "/predictions";
-  if (pathname.startsWith("/controller")) return "/controller";
-  if (pathname.startsWith("/analytics")) return "/analytics";
+  const path = pathname.split("?")[0] ?? "/";
+  if (path.startsWith("/services")) return "/services";
+  if (path.startsWith("/experiments")) return "/experiments";
+  if (path.startsWith("/predictions")) return "/predictions";
+  if (path.startsWith("/controller")) return "/controller";
+  if (path.startsWith("/analytics")) return "/analytics";
   return "/";
+}
+
+function parseServiceParam(href: string): ConstellationServiceId | undefined {
+  const queryIndex = href.indexOf("?");
+  if (queryIndex === -1) return undefined;
+  const param = new URLSearchParams(href.slice(queryIndex)).get("service");
+  return CONSTELLATION_SERVICES.some((s) => s.id === param)
+    ? (param as ConstellationServiceId)
+    : undefined;
 }
 
 export function App() {
@@ -25,28 +38,66 @@ export function App() {
     typeof window !== "undefined" ? normalizeRoute(window.location.pathname) : "/",
   );
   const [route, setRoute] = useState<NeuralRoute>(initialRoute);
+  const [selectedService, setSelectedService] = useState<ConstellationServiceId | undefined>(() =>
+    typeof window !== "undefined" ? parseServiceParam(window.location.search) : undefined,
+  );
   // Direct link or refresh to an inner page opens straight away without fly-in
   const [overlayVisible, setOverlayVisible] = useState<boolean>(initialRoute !== "/");
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const backBtnRef = useRef<HTMLButtonElement | null>(null);
+  const savedScrollYRef = useRef<number>(0);
+  const transitionSeqRef = useRef<number>(0);
+  const [particleTransition, setParticleTransition] = useState<{
+    mode: "assemble" | "dissolve";
+    key: number;
+  } | null>(null);
+
+  const triggerParticles = useCallback((mode: "assemble" | "dissolve") => {
+    transitionSeqRef.current += 1;
+    setParticleTransition({ mode, key: transitionSeqRef.current });
+  }, []);
 
   useEffect(() => {
     const handlePopState = () => {
       const next = normalizeRoute(window.location.pathname);
-      setRoute(next);
+      setSelectedService(parseServiceParam(window.location.search));
+      setRoute((prev) => {
+        if (prev !== "/" && next === "/") {
+          triggerParticles("dissolve");
+          requestAnimationFrame(() => {
+            window.scrollTo(0, savedScrollYRef.current);
+          });
+        }
+        return next;
+      });
       setOverlayVisible(next !== "/");
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, []);
+  }, [triggerParticles]);
 
   const navigate = useCallback((href: string) => {
     const next = normalizeRoute(href);
-    if (typeof window !== "undefined" && window.location.pathname !== next) {
-      window.history.pushState(null, "", next);
+    const nextService = parseServiceParam(href);
+    if (nextService) {
+      setSelectedService(nextService);
+    }
+    if (typeof window !== "undefined") {
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== href) {
+        window.history.pushState(null, "", href);
+      }
     }
     setRoute((prev) => {
-      // If switching directly between inner pages, keep overlay visible immediately
+      if (prev === "/" && next !== "/" && typeof window !== "undefined") {
+        savedScrollYRef.current = window.scrollY;
+      }
+      if (prev !== "/" && next === "/" && typeof window !== "undefined") {
+        triggerParticles("dissolve");
+        requestAnimationFrame(() => {
+          window.scrollTo(0, savedScrollYRef.current);
+        });
+      }
       if (prev !== "/" && next !== "/") {
         setOverlayVisible(true);
       } else if (next === "/") {
@@ -54,7 +105,7 @@ export function App() {
       }
       return next;
     });
-  }, []);
+  }, [triggerParticles]);
 
   const leaveToNetwork = useCallback(() => {
     navigate("/");
@@ -62,9 +113,10 @@ export function App() {
 
   const handleFlyInComplete = useCallback(() => {
     setOverlayVisible(true);
-  }, []);
+    triggerParticles("assemble");
+  }, [triggerParticles]);
 
-  // Scroll inner page to top when opened or switched, and move focus to "← network"
+  // Scroll inner page to top when opened or switched, and move focus to the back arrow
   useEffect(() => {
     if (route !== "/" && overlayVisible) {
       if (overlayRef.current) {
@@ -103,12 +155,7 @@ export function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div
-        aria-hidden={isInnerRoute}
-        // Prevent keyboard focus from reaching hidden network or overview while an inner page is open
-        inert={isInnerRoute ? true : undefined}
-        className="min-h-screen bg-black text-zinc-100"
-      >
+      <div className="min-h-screen bg-black text-zinc-100">
         <NeuralNetworkCanvas
           activeRoute={route}
           skipInitialFlyIn={initialRoute !== "/"}
@@ -116,7 +163,13 @@ export function App() {
           onFlyInComplete={handleFlyInComplete}
           overlayVisible={overlayVisible}
         />
-        <OverviewPage onNavigate={navigate} />
+        <div
+          aria-hidden={isInnerRoute}
+          inert={isInnerRoute ? true : undefined}
+          className={isInnerRoute ? "invisible pointer-events-none" : undefined}
+        >
+          <OverviewPage onNavigate={navigate} />
+        </div>
       </div>
 
       {isInnerRoute && (
@@ -130,19 +183,21 @@ export function App() {
               : "pointer-events-none opacity-0"
           }`}
         >
-          <div className="sticky top-0 z-50 border-b border-white/15 bg-black/80 px-4 py-3 sm:px-6">
-            <button
-              ref={backBtnRef}
-              type="button"
-              onClick={leaveToNetwork}
-              className="cursor-pointer border border-white/35 bg-black px-3.5 py-1.5 font-['IBM_Plex_Mono',monospace] text-[13px] text-white transition-colors hover:border-white hover:bg-white/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
-            >
-              ← network (Esc)
-            </button>
-          </div>
+          <button
+            ref={backBtnRef}
+            type="button"
+            onClick={leaveToNetwork}
+            aria-label="Back to network"
+            className="group sticky top-3 left-3 z-50 mt-3 ml-3 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-white/80 transition-colors hover:text-white focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
+          >
+            <ArrowLeft
+              className="h-5 w-5 transition-transform duration-200 group-hover:-translate-x-0.5"
+              aria-hidden="true"
+            />
+          </button>
 
           {route === "/services" ? (
-            <ServicesPage onNavigate={navigate} />
+            <ServicesPage onNavigate={navigate} selectedService={selectedService} />
           ) : route === "/experiments" ? (
             <SimulationCenterPage onNavigate={navigate} />
           ) : route === "/predictions" ? (
@@ -153,6 +208,13 @@ export function App() {
             <AnalyticsPage onNavigate={navigate} />
           )}
         </div>
+      )}
+      {particleTransition && (
+        <TransitionParticles
+          key={particleTransition.key}
+          mode={particleTransition.mode}
+          onComplete={() => setParticleTransition(null)}
+        />
       )}
     </MotionConfig>
   );

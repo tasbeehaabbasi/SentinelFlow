@@ -3,6 +3,8 @@
  * Strictly renders real backend samples, leaves null gaps empty (never zero-fills),
  * and shows explicit empty/loading/error states.
  */
+import { useEffect, useRef } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import type { MetricSample } from "../../services/observabilityApi";
 import { MONOCHROME_CHART_COLORS } from "../ui/InnerPagePrimitives";
 
@@ -113,6 +115,16 @@ export function ObservabilityChart({
     current.push({ x: xFor(pt.idx), y: yFor(pt.value) });
   }
   if (current.length > 0) segments.push(current);
+
+  const reduced = useReducedMotion();
+  const hasDrawnRef = useRef(false);
+  const hasSegments = segments.length > 0;
+
+  useEffect(() => {
+    if (hasSegments) {
+      hasDrawnRef.current = true;
+    }
+  }, [hasSegments]);
 
   const firstTs = points.length > 0 ? formatShortTime(points[0].ts) : "";
   const lastTs = points.length > 0 ? formatShortTime(points[points.length - 1].ts) : "";
@@ -303,7 +315,7 @@ export function ObservabilityChart({
                 return (
                   <g key={sIdx}>
                     {kind === "area" && <path d={areaPath} fill={`url(#${gradId})`} />}
-                    <path
+                    <motion.path
                       d={linePath}
                       fill="none"
                       stroke={strokeColor}
@@ -311,6 +323,9 @@ export function ObservabilityChart({
                       strokeDasharray={strokeDash}
                       strokeLinejoin="round"
                       strokeLinecap="round"
+                      initial={reduced || hasDrawnRef.current ? false : { pathLength: 0, opacity: 0.4 }}
+                      animate={{ pathLength: 1, opacity: 1 }}
+                      transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
                     />
                   </g>
                 );

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AlertTriangle, Square } from "lucide-react";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { ScenarioCard } from "../components/simulation/ScenarioCard";
 import { SimulationComparisonSection } from "../components/simulation/SimulationComparisonSection";
 import { SimulationHistorySection } from "../components/simulation/SimulationHistorySection";
@@ -24,6 +24,7 @@ interface SimulationCenterPageProps {
 type ExperimentsTab = "results" | "history" | "comparison";
 
 export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
+  const reduced = useReducedMotion();
   const [activeTab, setActiveTab] = useState<ExperimentsTab>("results");
 
   const {
@@ -211,40 +212,47 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
             })}
           </div>
 
-          {activeTab === "results" && (
-            <SimulationResultsSection
-              experiment={inspectedExperiment}
-              results={inspectedResults}
-              metrics={inspectedMetrics}
-              onStopActive={() => {
-                void stopActiveScenario();
-              }}
-              stopping={switchingScenario}
-            />
-          )}
+          <motion.div
+            key={activeTab}
+            initial={reduced ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          >
+            {activeTab === "results" && (
+              <SimulationResultsSection
+                experiment={inspectedExperiment}
+                results={inspectedResults}
+                metrics={inspectedMetrics}
+                onStopActive={() => {
+                  void stopActiveScenario();
+                }}
+                stopping={switchingScenario}
+              />
+            )}
 
-          {activeTab === "history" && (
-            <SimulationHistorySection
-              history={history}
-              loading={historyLoading}
-              error={historyError}
-              inspectedId={inspectedExperiment?.id ?? null}
-              metricsCache={metricsCache}
-              onRevisit={(id) => {
-                void revisitRun(id);
-                setActiveTab("results");
-              }}
-            />
-          )}
+            {activeTab === "history" && (
+              <SimulationHistorySection
+                history={history}
+                loading={historyLoading}
+                error={historyError}
+                inspectedId={inspectedExperiment?.id ?? null}
+                metricsCache={metricsCache}
+                onRevisit={(id) => {
+                  void revisitRun(id);
+                  setActiveTab("results");
+                }}
+              />
+            )}
 
-          {activeTab === "comparison" && (
-            <SimulationComparisonSection
-              history={history}
-              comparedIds={comparedIds}
-              metricsCache={metricsCache}
-              onToggleCompare={toggleCompareRun}
-            />
-          )}
+            {activeTab === "comparison" && (
+              <SimulationComparisonSection
+                history={history}
+                comparedIds={comparedIds}
+                metricsCache={metricsCache}
+                onToggleCompare={toggleCompareRun}
+              />
+            )}
+          </motion.div>
         </section>
       </main>
     </div>

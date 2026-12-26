@@ -711,10 +711,13 @@ export function NeuralNetworkCanvas({
       <div
         ref={heroRef}
         aria-label="SentinelFlow interactive neural network"
-        className="relative h-screen w-full"
+        className={`relative h-screen w-full ${isInnerOpen ? "invisible pointer-events-none" : ""}`}
         style={{ touchAction: "pan-y", cursor: cursorStyle }}
       />
-      <div aria-hidden={isInnerOpen}>
+      <div
+        aria-hidden={isInnerOpen}
+        className={isInnerOpen ? "invisible pointer-events-none" : undefined}
+      >
         {NEURAL_CLUSTERS.map((cluster, idx) => {
           if (cluster.i === 0 || !cluster.route) return null;
           return (

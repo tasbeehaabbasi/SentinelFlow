@@ -72,6 +72,7 @@ export function CooldownRecoveryPanel({ recovery }: CooldownRecoveryPanelProps) 
                 strokeLinecap="round"
                 strokeDasharray={RING_CIRCUMFERENCE}
                 strokeDashoffset={dashOffset}
+                className="transition-[stroke-dashoffset] duration-700 ease-out motion-reduce:transition-none"
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center">

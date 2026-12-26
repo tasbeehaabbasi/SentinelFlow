@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import { ServiceDashboardSection } from "../components/observability/ServiceDashboardSection";
 import {
   ActionButton,
@@ -16,13 +17,32 @@ interface ServicesPageProps {
   onNavigate?: (href: string) => void;
   serviceData?: Partial<Record<ConstellationServiceId, ConstellationServiceData>>;
   onSelectService?: (destinationId: ConstellationServiceId) => void;
+  selectedService?: ConstellationServiceId;
+}
+
+function isServiceId(value: string | null | undefined): value is ConstellationServiceId {
+  return CONSTELLATION_SERVICES.some((s) => s.id === value);
 }
 
 export function ServicesPage({
   onSelectService,
+  selectedService,
 }: ServicesPageProps) {
-  const [selectedServiceId, setSelectedServiceId] =
-    useState<ConstellationServiceId>("identity");
+  const reduced = useReducedMotion();
+  const [selectedServiceId, setSelectedServiceId] = useState<ConstellationServiceId>(() => {
+    if (isServiceId(selectedService)) return selectedService;
+    if (typeof window !== "undefined") {
+      const param = new URLSearchParams(window.location.search).get("service");
+      if (isServiceId(param)) return param;
+    }
+    return "identity";
+  });
+
+  useEffect(() => {
+    if (isServiceId(selectedService)) {
+      setSelectedServiceId(selectedService);
+    }
+  }, [selectedService]);
 
   const { health, healthError, telemetry, refreshing, refresh } =
     useServicesObservability();
@@ -96,14 +116,20 @@ export function ServicesPage({
             })}
           </div>
 
-          <ServiceDashboardSection
+          <motion.div
             key={activeService.id}
-            service={activeService}
-            telemetry={telemetry[activeService.id]}
-            isSelected
-            onRefresh={refresh}
-            refreshing={refreshing}
-          />
+            initial={reduced ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <ServiceDashboardSection
+              service={activeService}
+              telemetry={telemetry[activeService.id]}
+              isSelected
+              onRefresh={refresh}
+              refreshing={refreshing}
+            />
+          </motion.div>
         </section>
       </main>
     </div>

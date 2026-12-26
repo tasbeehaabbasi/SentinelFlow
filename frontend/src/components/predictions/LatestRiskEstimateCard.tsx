@@ -45,6 +45,7 @@ function RiskGauge({ score, color }: { score: number | null; color: string }) {
           strokeLinecap="round"
           strokeDasharray={`${dash} ${circumference - dash}`}
           transform="rotate(-90 70 70)"
+          className="transition-[stroke-dasharray] duration-700 ease-out motion-reduce:transition-none"
         />
       )}
       {!hasScore && (

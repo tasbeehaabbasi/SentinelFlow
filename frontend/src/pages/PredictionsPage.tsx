@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import { PageHeader, StatusBadge } from "../components/ui/InnerPagePrimitives";
 import { DetailedPredictionRecordsTable } from "../components/predictions/DetailedPredictionRecordsTable";
 import { LatestRiskEstimateCard } from "../components/predictions/LatestRiskEstimateCard";
@@ -16,6 +17,7 @@ type PredictionsTab = "history" | "records";
 export function PredictionsPage(_props: PredictionsPageProps = {}) {
   const [activeTab, setActiveTab] = useState<PredictionsTab>("history");
 
+  const reduced = useReducedMotion();
   const {
     health,
     healthError,
@@ -110,21 +112,28 @@ export function PredictionsPage(_props: PredictionsPageProps = {}) {
             })}
           </div>
 
-          {activeTab === "history" && (
-            <PredictionHistoryPanel
-              predictions={predictionHistory}
-              filters={filters}
-              onChangeFilters={setFilters}
-              apiAvailable={predictionAvailability.enabled}
-            />
-          )}
+          <motion.div
+            key={activeTab}
+            initial={reduced ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          >
+            {activeTab === "history" && (
+              <PredictionHistoryPanel
+                predictions={predictionHistory}
+                filters={filters}
+                onChangeFilters={setFilters}
+                apiAvailable={predictionAvailability.enabled}
+              />
+            )}
 
-          {activeTab === "records" && (
-            <DetailedPredictionRecordsTable
-              records={predictionHistory}
-              apiAvailable={predictionAvailability.enabled}
-            />
-          )}
+            {activeTab === "records" && (
+              <DetailedPredictionRecordsTable
+                records={predictionHistory}
+                apiAvailable={predictionAvailability.enabled}
+              />
+            )}
+          </motion.div>
         </section>
       </main>
     </div>

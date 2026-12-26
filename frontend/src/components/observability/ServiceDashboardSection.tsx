@@ -156,6 +156,7 @@ export function ServiceDashboardSection({
                   strokeWidth="8"
                   strokeLinecap="round"
                   strokeDasharray={`${(queuePct / 100) * 314.16} 314.16`}
+                  className="transition-[stroke-dasharray] duration-700 ease-out motion-reduce:transition-none"
                 />
               )}
             </svg>
