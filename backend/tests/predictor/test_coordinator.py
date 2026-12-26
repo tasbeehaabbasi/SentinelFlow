@@ -302,6 +302,73 @@ def test_callback_runs_only_after_successful_persistence_and_not_for_duplicate()
     asyncio.run(scenario())
 
 
+class _FailingPredictionRepository(_RecordingPredictionRepository):
+    async def insert_prediction(self, prediction: PredictionResult) -> bool:
+        self.results.append(prediction)
+        raise RuntimeError("prediction write failed")
+
+
+def _assert_prediction_persistence_failure_holds(
+    repository: _RecordingPredictionRepository | None, expected_reason: str
+) -> None:
+    experiment_id = uuid4()
+    cycle_at = _utc()
+    predictor = _Predictor()
+    callback_results: list[PredictionResult] = []
+    incomplete: list[tuple[UUID, str]] = []
+
+    async def scenario() -> None:
+        evidence_marked = asyncio.Event()
+
+        def mark_incomplete(exp_id: UUID, reason: str) -> None:
+            incomplete.append((exp_id, reason))
+            evidence_marked.set()
+
+        coordinator = PredictionCoordinator(
+            predictor=predictor,
+            repository=repository,
+            prediction_callback=callback_results.append,
+            evidence_incomplete_callback=mark_incomplete,
+            clock=lambda: _utc(0.5),
+        )
+        coordinator.start_experiment(experiment_id, cycle_at)
+        coordinator.start()
+        try:
+            coordinator.submit_cycle(
+                experiment_id=experiment_id,
+                cycle_at=cycle_at,
+                targets=(SimpleNamespace(key="identity", enabled=True),),
+                records=_records(experiment_id, cycle_at=cycle_at),
+            )
+            await asyncio.wait_for(evidence_marked.wait(), timeout=5.0)
+        finally:
+            await coordinator.stop()
+
+        assert len(predictor.inputs) == 1
+        assert coordinator.stats()["predictionCounts"]["available"] == 1
+        assert coordinator.stats()["persistenceFailures"] == 1
+        assert incomplete == [(experiment_id, expected_reason)]
+        assert callback_results == []
+        if repository is not None:
+            assert len(repository.results) == 1
+            assert repository.results[0].status == "available"
+            assert repository.results[0].risk_score == 0.62
+
+    asyncio.run(scenario())
+
+
+def test_missing_prediction_repository_marks_evidence_incomplete_and_skips_callback():
+    _assert_prediction_persistence_failure_holds(
+        None, "Prediction persistence is unavailable."
+    )
+
+
+def test_prediction_write_exception_marks_evidence_incomplete_and_skips_callback():
+    _assert_prediction_persistence_failure_holds(
+        _FailingPredictionRepository(), "Prediction persistence failed: RuntimeError"
+    )
+
+
 def test_callback_exception_is_isolated_from_prediction_worker():
     experiment_id = uuid4()
     cycle_at = _utc()
