@@ -119,7 +119,7 @@ async def test_subprocess_runner_confirms_startup_and_terminates_cleanly(tmp_pat
             sys.executable,
             "-u",
             "-c",
-            "import sys, time; sys.stderr.write('Starting Locust 2.48.0\\n'); sys.stderr.flush(); time.sleep(30)",
+            "import sys, time; sys.stderr.write('Starting Locust 2.48.0\\n'); sys.stderr.flush(); print('SENTINELFLOW_EPOCH=100.0', flush=True); time.sleep(30)",
         ],
     )
 
@@ -128,6 +128,7 @@ async def test_subprocess_runner_confirms_startup_and_terminates_cleanly(tmp_pat
         assert proc.pid is not None and proc.pid > 0
         assert proc.runner_id == f"locust-{proc.pid}"
         assert proc.returncode is None
+        assert proc.shared_epoch_monotonic == pytest.approx(100.0)
     finally:
         exit_code = await proc.terminate(timeout_seconds=2.0)
 
@@ -229,3 +230,137 @@ async def test_subprocess_runner_kills_unresponsive_child_after_timeout(tmp_path
     code = await proc.terminate(timeout_seconds=0.05)
     assert code == -9
     assert proc.returncode == -9
+
+
+@pytest.mark.asyncio
+async def test_subprocess_runner_requires_shared_epoch_on_slow_startup_path(tmp_path: Path):
+    spec = _make_spec(tmp_path)
+    runner = SubprocessLocustRunner(
+        startup_confirm_seconds=0.05,
+        startup_timeout_seconds=0.6,
+        terminate_timeout_seconds=2.0,
+        command_builder=lambda _s: [
+            sys.executable,
+            "-u",
+            "-c",
+            (
+                "import sys, time; "
+                "time.sleep(0.15); "
+                "sys.stderr.write('Starting Locust 2.48.0\\n'); sys.stderr.flush(); "
+                "time.sleep(30)"
+            ),
+        ],
+    )
+
+    with pytest.raises(RunnerStartupError, match="epoch"):
+        proc = await runner.start(spec)
+        try:
+            pytest.fail("Runner accepted startup without a shared epoch")
+        finally:
+            await proc.terminate(timeout_seconds=2.0)
+
+
+@pytest.mark.asyncio
+async def test_subprocess_runner_requires_shared_epoch_on_fast_startup_path(tmp_path: Path):
+    spec = _make_spec(tmp_path)
+    runner = SubprocessLocustRunner(
+        startup_confirm_seconds=0.5,
+        startup_timeout_seconds=0.6,
+        terminate_timeout_seconds=2.0,
+        command_builder=lambda _s: [
+            sys.executable,
+            "-u",
+            "-c",
+            "import sys, time; sys.stderr.write('Starting Locust 2.48.0\\n'); sys.stderr.flush(); time.sleep(30)",
+        ],
+    )
+
+    with pytest.raises(RunnerStartupError, match="epoch"):
+        proc = await runner.start(spec)
+        try:
+            pytest.fail("Runner accepted startup without a shared epoch")
+        finally:
+            await proc.terminate(timeout_seconds=2.0)
+
+
+@pytest.mark.asyncio
+async def test_subprocess_runner_confirms_slow_startup_when_epoch_is_emitted(tmp_path: Path):
+    spec = _make_spec(tmp_path)
+    runner = SubprocessLocustRunner(
+        startup_confirm_seconds=0.05,
+        startup_timeout_seconds=1.5,
+        terminate_timeout_seconds=2.0,
+        command_builder=lambda _s: [
+            sys.executable,
+            "-u",
+            "-c",
+            (
+                "import sys, time; "
+                "time.sleep(0.15); "
+                "sys.stderr.write('Starting Locust 2.48.0\\n'); sys.stderr.flush(); "
+                "time.sleep(0.10); "
+                "print('SENTINELFLOW_EPOCH=456.78', flush=True); "
+                "time.sleep(30)"
+            ),
+        ],
+    )
+
+    proc = await runner.start(spec)
+    try:
+        assert proc.shared_epoch_monotonic == pytest.approx(456.78)
+    finally:
+        await proc.terminate(timeout_seconds=2.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marker", ["", "SENTINELFLOW_EPOCH=nan", "SENTINELFLOW_EPOCH=-1"])
+async def test_subprocess_runner_requires_valid_epoch_even_without_readiness(
+    tmp_path: Path, marker: str,
+):
+    spec = _make_spec(tmp_path)
+    children = []
+
+    async def capture_spawner(*cmd, **kwargs):
+        child = await asyncio.create_subprocess_exec(*cmd, **kwargs)
+        children.append(child)
+        return child
+
+    runner = SubprocessLocustRunner(
+        startup_confirm_seconds=0.05,
+        startup_timeout_seconds=0.6,
+        terminate_timeout_seconds=2.0,
+        process_spawner=capture_spawner,
+        command_builder=lambda _s: [
+            sys.executable, "-u", "-c",
+            f"import time; print({marker!r}, flush=True); time.sleep(30)",
+        ],
+    )
+
+    with pytest.raises(RunnerStartupError, match="epoch"):
+        proc = await runner.start(spec)
+        try:
+            pytest.fail("Runner accepted startup without a valid shared epoch")
+        finally:
+            await proc.terminate(timeout_seconds=2.0)
+    assert len(children) == 1
+    assert children[0].returncode is not None
+
+@pytest.mark.asyncio
+async def test_subprocess_runner_rejects_exit_after_readiness_before_epoch(tmp_path: Path):
+    spec = _make_spec(tmp_path)
+    runner = SubprocessLocustRunner(
+        startup_confirm_seconds=0.05,
+        startup_timeout_seconds=1.5,
+        terminate_timeout_seconds=2.0,
+        command_builder=lambda _s: [
+            sys.executable, "-u", "-c",
+            "import time; print('Starting Locust', flush=True); time.sleep(0.1); raise SystemExit(2)",
+        ],
+    )
+
+    with pytest.raises(RunnerStartupError, match="exited"):
+        proc = await runner.start(spec)
+        try:
+            pytest.fail("Runner accepted a process before it emitted a shared epoch")
+        finally:
+            await proc.terminate(timeout_seconds=2.0)

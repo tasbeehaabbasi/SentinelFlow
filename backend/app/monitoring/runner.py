@@ -305,88 +305,51 @@ class ManagedLocustProcess:
         confirm_window_seconds: float = DEFAULT_STARTUP_CONFIRM_SECONDS,
         startup_timeout_seconds: float = DEFAULT_STARTUP_TIMEOUT_SECONDS,
     ) -> None:
-        """Positively confirm the child launched cleanly and remained alive or emitted readiness."""
+        """Confirm a live subprocess and its shared experiment epoch within the startup budget."""
         if self.pid is None or self.pid <= 0:
             raise RunnerStartupError("Subprocess started without a valid PID.")
 
+        # A valid epoch also sets the readiness event in _drain_stream().
+        # Ordinary Locust startup logs are not enough to establish the shared epoch.
         wait_task = asyncio.create_task(self._proc.wait())
-        ready_task = asyncio.create_task(self._ready_event.wait())
+        epoch_task = asyncio.create_task(self._epoch_event.wait())
         try:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + startup_timeout_seconds
             done, _ = await asyncio.wait(
-                {wait_task, ready_task},
-                timeout=confirm_window_seconds,
+                {wait_task, epoch_task},
+                timeout=min(confirm_window_seconds, max(0.0, deadline - loop.time())),
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            if wait_task in done:
-                code = wait_task.result()
+            if wait_task in done or self.returncode is not None:
+                code = wait_task.result() if wait_task.done() else self.returncode
                 await self._await_drains(timeout_seconds=0.5)
                 raise RunnerStartupError(
                     f"Runner exited prematurely during startup with code {code}."
                 )
-            if ready_task in done and self.returncode is None:
-                if not self._epoch_event.is_set():
-                    epoch_wait = max(
-                        0.25, startup_timeout_seconds - confirm_window_seconds
-                    )
-                    try:
-                        await asyncio.wait_for(
-                            self._epoch_event.wait(),
-                            timeout=epoch_wait,
-                        )
-                    except (asyncio.TimeoutError, TimeoutError):
-                        pass
-                if not self._epoch_event.is_set():
-                    raise RunnerStartupError(
-                        "Shared experiment epoch was not emitted during startup."
-                    )
-                return
 
-            # No marker yet, but process survived confirm_window_seconds; allow up to
-            # startup_timeout_seconds total if stderr/stdout pipes exist, otherwise confirm alive.
+            # Pipe-less injected process doubles retain the existing alive-only check.
             if not self._drain_tasks:
-                if self.returncode is not None:
-                    raise RunnerStartupError(
-                        f"Runner exited prematurely during startup with code {self.returncode}."
-                    )
                 return
 
-            remaining = max(0.0, startup_timeout_seconds - confirm_window_seconds)
-            if remaining > 0.0 and not ready_task.done():
-                done2, _ = await asyncio.wait(
-                    {wait_task, ready_task},
-                    timeout=remaining,
+            if not self._epoch_event.is_set():
+                done, _ = await asyncio.wait(
+                    {wait_task, epoch_task},
+                    timeout=max(0.0, deadline - loop.time()),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                if wait_task in done2:
-                    code = wait_task.result()
-                    await self._await_drains(timeout_seconds=0.5)
-                    raise RunnerStartupError(
-                        f"Runner exited during startup confirmation with code {code}."
-                    )
-                if ready_task in done2 and self.returncode is None and not self._epoch_event.is_set():
-                    with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
-                        await asyncio.wait_for(self._epoch_event.wait(), timeout=0.5)
-
-            if self.returncode is not None:
+            if wait_task in done or wait_task.done() or self.returncode is not None:
+                code = wait_task.result() if wait_task.done() else self.returncode
+                await self._await_drains(timeout_seconds=0.5)
                 raise RunnerStartupError(
-                    f"Runner exited during startup confirmation with code {self.returncode}."
+                    f"Runner exited during startup confirmation with code {code}."
                 )
-            # Give asyncio.subprocess one bounded scheduling opportunity to publish
-            # the child exit code before accepting a process as alive.
-            for _ in range(10):
-                await asyncio.sleep(0.05)
-                if wait_task.done():
-                    code = wait_task.result()
-                    await self._await_drains(timeout_seconds=0.5)
-                    raise RunnerStartupError(
-                        f"Runner exited prematurely during startup with code {code}."
-                    )
-                if self.returncode is not None:
-                    raise RunnerStartupError(
-                        f"Runner exited during startup confirmation with code {self.returncode}."
-                    )
+            if not self._epoch_event.is_set():
+                raise RunnerStartupError(
+                    "Shared experiment epoch was not emitted during startup."
+                )
         finally:
-            for pending in (wait_task, ready_task):
+            for pending in (wait_task, epoch_task):
                 if not pending.done():
                     pending.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
