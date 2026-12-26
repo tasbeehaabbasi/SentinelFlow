@@ -1,3 +1,4 @@
+import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import type { GatewayOperationalStatus, SystemHealthSnapshot } from "../../types/simulation";
 
 interface SystemHealthMonitorProps {
@@ -6,27 +7,27 @@ interface SystemHealthMonitorProps {
 
 const STATUS_STYLES: Record<
   GatewayOperationalStatus,
-  { dot: string; text: string; border: string }
+  { Icon: typeof CheckCircle2; text: string; border: string }
 > = {
   Online: {
-    dot: "bg-[#00D6FF]",
-    text: "text-[#00D6FF]",
-    border: "border-[#00D6FF]/30",
+    Icon: CheckCircle2,
+    text: "text-white",
+    border: "border-white/30",
   },
   Busy: {
-    dot: "bg-amber-400",
-    text: "text-amber-300",
-    border: "border-amber-400/30",
+    Icon: AlertTriangle,
+    text: "text-zinc-200",
+    border: "border-zinc-400/50",
   },
   Overloaded: {
-    dot: "bg-rose-400",
-    text: "text-rose-300",
-    border: "border-rose-400/35",
+    Icon: XCircle,
+    text: "text-white",
+    border: "border-white/55",
   },
   Unavailable: {
-    dot: "bg-white/35",
-    text: "text-white/55",
-    border: "border-white/10",
+    Icon: HelpCircle,
+    text: "text-zinc-400",
+    border: "border-white/15",
   },
 };
 
@@ -37,17 +38,18 @@ function fmtVal(val: number | null, digits = 1, suffix = ""): string {
 
 export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
   const statusMeta = STATUS_STYLES[snapshot.gatewayStatus];
+  const StatusIcon = statusMeta.Icon;
 
   return (
     <section
       aria-label="Real-Time System Health Monitor"
-      className="w-full rounded-2xl border border-white/10 bg-[#0A171E]/85 px-4 py-3"
+      className="w-full border border-white/15 bg-[#0a0a0ad9] px-4 py-3"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[10px] font-medium tracking-[0.18em] text-[#00D6FF] uppercase">
+        <span className="font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.18em] text-zinc-300 uppercase">
           Real-Time System Health
         </span>
-        <span className="text-[11px] text-white/45">
+        <span className="font-['IBM_Plex_Mono',monospace] text-[11px] text-zinc-400">
           {snapshot.loading
             ? "Connecting to /api/v1/health…"
             : snapshot.error
@@ -59,58 +61,53 @@ export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-        {/* 1. Gateway Status */}
         <div
-          className={`flex flex-col justify-between rounded-xl border bg-[#071318]/80 px-3.5 py-2.5 ${statusMeta.border}`}
+          className={`flex flex-col justify-between border bg-black/75 px-3.5 py-2.5 ${statusMeta.border}`}
         >
-          <span className="text-[10px] tracking-[0.1em] text-white/45 uppercase">
+          <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Gateway Status
           </span>
           <div className="mt-1 flex items-center gap-2">
-            <span className={`h-2 w-2 rounded-full ${statusMeta.dot}`} />
-            <span className={`text-base font-semibold tracking-[-0.01em] ${statusMeta.text}`}>
+            <StatusIcon className={`h-4 w-4 shrink-0 ${statusMeta.text}`} aria-hidden="true" />
+            <span className={`font-['IBM_Plex_Mono',monospace] text-base font-medium ${statusMeta.text}`}>
               {snapshot.gatewayStatus}
             </span>
           </div>
         </div>
 
-        {/* 2. Current Processing Rate */}
-        <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#071318]/80 px-3.5 py-2.5">
-          <span className="text-[10px] tracking-[0.1em] text-white/45 uppercase">
+        <div className="flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5">
+          <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Processing Rate
           </span>
-          <p className="mt-1 text-base font-semibold tracking-[-0.02em] text-white tabular-nums">
+          <p className="mt-1 font-['IBM_Plex_Mono',monospace] text-base font-medium text-white tabular-nums">
             {fmtVal(snapshot.processingRateRps, 1)}
-            <span className="ml-1 text-[11px] font-normal text-white/45">req/s</span>
+            <span className="ml-1 text-[11px] font-normal text-zinc-400">req/s</span>
           </p>
         </div>
 
-        {/* 3. Active Requests (Gateway queue depth) */}
-        <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#071318]/80 px-3.5 py-2.5">
-          <span className="text-[10px] tracking-[0.1em] text-white/45 uppercase">
+        <div className="flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5">
+          <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Active Requests
           </span>
-          <p className="mt-1 text-base font-semibold tracking-[-0.02em] text-white tabular-nums">
+          <p className="mt-1 font-['IBM_Plex_Mono',monospace] text-base font-medium text-white tabular-nums">
             {snapshot.activeRequests !== null ? snapshot.activeRequests : "—"}
           </p>
         </div>
 
-        {/* 4. Rejected Requests */}
-        <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-[#071318]/80 px-3.5 py-2.5">
-          <span className="text-[10px] tracking-[0.1em] text-white/45 uppercase">
+        <div className="flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5">
+          <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Rejected Requests
           </span>
-          <p className="mt-1 text-base font-semibold tracking-[-0.02em] text-white tabular-nums">
+          <p className="mt-1 font-['IBM_Plex_Mono',monospace] text-base font-medium text-white tabular-nums">
             {snapshot.rejectedRequests !== null ? snapshot.rejectedRequests : "—"}
           </p>
         </div>
 
-        {/* 5. Current System Latency */}
-        <div className="col-span-2 flex flex-col justify-between rounded-xl border border-white/10 bg-[#071318]/80 px-3.5 py-2.5 sm:col-span-1">
-          <span className="text-[10px] tracking-[0.1em] text-white/45 uppercase">
+        <div className="col-span-2 flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5 sm:col-span-1">
+          <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             System Latency
           </span>
-          <p className="mt-1 text-base font-semibold tracking-[-0.02em] text-[#00D6FF] tabular-nums">
+          <p className="mt-1 font-['IBM_Plex_Mono',monospace] text-base font-medium text-white tabular-nums">
             {fmtVal(snapshot.systemLatencyMs, 0, " ms")}
           </p>
         </div>

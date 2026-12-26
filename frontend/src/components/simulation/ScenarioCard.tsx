@@ -1,5 +1,5 @@
+import { Activity, Check, Loader2 } from "lucide-react";
 import type { SimulationScenarioDefinition } from "../../types/simulation";
-import { ScenarioFramePlayer } from "./ScenarioFramePlayer";
 
 interface ScenarioCardProps {
   scenario: SimulationScenarioDefinition;
@@ -23,45 +23,48 @@ export function ScenarioCard({
       aria-pressed={selected || running}
       disabled={switching}
       onClick={() => onSelect(scenario.key)}
-      className={`group flex min-h-0 w-full flex-col justify-between rounded-2xl border p-3.5 text-left transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[#00D6FF] focus-visible:outline-none disabled:cursor-wait disabled:opacity-80 ${
+      className={`group flex min-h-0 w-full cursor-pointer flex-col justify-between border bg-[#0a0a0ad9] p-4 text-left transition-colors duration-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white disabled:cursor-wait disabled:opacity-80 ${
         running
-          ? "border-[#00D6FF]/75 bg-[#0A171E] ring-1 ring-[#00D6FF]/25"
+          ? "border-2 border-white bg-white/[0.06]"
           : selected
-            ? "border-[#0050FF]/70 bg-[#0A171E]/95"
-            : "border-white/10 bg-[#0A171E]/75 hover:border-[#00D6FF]/40 hover:bg-[#0A171E]"
+            ? "border-2 border-white/80 bg-white/[0.04]"
+            : "border-white/15 hover:border-white/50"
       }`}
     >
-      {/* Card Header: Scenario Name + Small Running Indicator */}
-      <div className="flex items-center justify-between gap-2 pb-2.5">
-        <h3 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-white">
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="font-['IBM_Plex_Sans',system-ui,sans-serif] text-[15px] font-medium text-white">
           {scenario.title}
         </h3>
 
         {running ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#00D6FF]/40 bg-[#0050FF]/20 px-2.5 py-0.5 text-[10px] font-medium tracking-[0.08em] text-[#00D6FF] uppercase">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#00D6FF]" />
+          <span className="inline-flex shrink-0 items-center gap-1.5 border border-white bg-white px-2 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.06em] text-black uppercase">
+            <Activity className="h-3 w-3 animate-pulse" aria-hidden="true" />
             Running
           </span>
         ) : selected && switching ? (
-          <span className="shrink-0 text-[10px] font-medium tracking-[0.08em] text-white/60 uppercase">
+          <span className="inline-flex shrink-0 items-center gap-1 border border-white/40 px-2 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-zinc-200 uppercase">
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
             Starting…
+          </span>
+        ) : selected ? (
+          <span className="inline-flex shrink-0 items-center gap-1 border border-white/50 px-2 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-white uppercase">
+            <Check className="h-3 w-3" aria-hidden="true" />
+            Selected
           </span>
         ) : null}
       </div>
 
-      {/* Scenario Particle Sequence Animation Container */}
-      <div
-        data-animation-slot={scenario.key}
-        className="min-h-[118px] w-full flex-1 overflow-hidden rounded-xl border border-white/[0.08] bg-[#040A0E]"
-      >
-        {scenario.animationAsset ?? (
-          <ScenarioFramePlayer
-            basePath={scenario.frameSequence.basePath}
-            frameCount={scenario.frameSequence.frameCount}
-            fps={scenario.frameSequence.fps}
-            label={scenario.title}
-          />
-        )}
+      <p className="mt-2 font-['IBM_Plex_Mono',monospace] text-xs text-zinc-400">
+        {scenario.preset.targetService
+          ? `Target: ${scenario.preset.targetService}`
+          : `Scenario: ${scenario.key}`}
+      </p>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 font-['IBM_Plex_Mono',monospace] text-[11px] text-zinc-400 tabular-nums">
+        <span>
+          {scenario.preset.users} users · {scenario.preset.spawnRate}/s
+        </span>
+        <span>{scenario.preset.durationSeconds}s</span>
       </div>
     </button>
   );

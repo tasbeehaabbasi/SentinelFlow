@@ -30,24 +30,24 @@ export function SimulationHistorySection({
   return (
     <section
       aria-label="Simulation History"
-      className="rounded-2xl border border-white/10 bg-[#0A171E]/75 p-5"
+      className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5"
     >
-      <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="flex items-center justify-between gap-3 border-b border-white/15 pb-3">
         <div>
-          <span className="text-[10px] font-medium tracking-[0.18em] text-[#00D6FF] uppercase">
+          <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
             Simulation History
           </span>
           <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">
             Previous Experiment Runs
           </h2>
         </div>
-        <span className="text-xs text-white/45 tabular-nums">{history.length} runs</span>
+        <span className="text-xs text-zinc-400 tabular-nums">{history.length} runs</span>
       </div>
 
       {loading ? (
         <p className="py-5 text-xs text-white/50">Loading persisted experiment history…</p>
       ) : error ? (
-        <p className="py-5 text-xs text-amber-300">
+        <p className="py-5 text-xs text-zinc-200">
           History unavailable: {error}
         </p>
       ) : history.length === 0 ? (
@@ -63,7 +63,7 @@ export function SimulationHistorySection({
               <div
                 key={exp.id}
                 className={`flex flex-wrap items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-colors ${
-                  isInspected ? "bg-[#0050FF]/12" : "hover:bg-white/[0.03]"
+                  isInspected ? "bg-white/35" : "hover:bg-white/5"
                 }`}
               >
                 <div className="min-w-0">
@@ -71,20 +71,20 @@ export function SimulationHistorySection({
                     <span className="text-sm font-medium text-white">
                       {SCENARIO_TITLE_BY_KEY[exp.scenarioKey]}
                     </span>
-                    <span className="rounded border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-white/70 uppercase">
+                    <span className="rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-zinc-300 uppercase">
                       {exp.status}
                     </span>
-                    <span className="text-[11px] text-white/45 tabular-nums">
+                    <span className="text-[11px] text-zinc-400 tabular-nums">
                       {fmtUtcShort(exp.startedAt ?? exp.createdAt)}
                     </span>
                   </div>
-                  <p className="mt-0.5 truncate text-[11px] text-white/45">
+                  <p className="mt-0.5 truncate text-[11px] text-zinc-400">
                     {exp.name} · {exp.trafficConfig.users} users · {exp.trafficConfig.durationSeconds}s
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
-                  <span className="text-white/65">
+                  <span className="text-zinc-300">
                     RPS:{" "}
                     <strong className="text-white">
                       {m?.throughputRps !== null && m?.throughputRps !== undefined
@@ -92,7 +92,7 @@ export function SimulationHistorySection({
                         : "—"}
                     </strong>
                   </span>
-                  <span className="text-white/65">
+                  <span className="text-zinc-300">
                     Avg Lat:{" "}
                     <strong className="text-white">
                       {m?.averageLatencyMs !== null && m?.averageLatencyMs !== undefined
@@ -100,7 +100,7 @@ export function SimulationHistorySection({
                         : "—"}
                     </strong>
                   </span>
-                  <span className="text-white/65">
+                  <span className="text-zinc-300">
                     Err:{" "}
                     <strong className="text-white">
                       {m?.errorRate !== null && m?.errorRate !== undefined
@@ -114,8 +114,8 @@ export function SimulationHistorySection({
                     onClick={() => onRevisit(exp.id)}
                     className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                       isInspected
-                        ? "border-[#00D6FF]/60 bg-[#00D6FF]/15 text-[#00D6FF]"
-                        : "border-white/15 bg-white/[0.03] text-white/80 hover:border-[#00D6FF]/45 hover:text-white"
+                        ? "border-white/35 bg-white/35 text-white"
+                        : "border-white/15 bg-white/5 text-zinc-200 hover:border-white/35 hover:text-white"
                     }`}
                   >
                     {isInspected ? "Viewing" : "View Results"}

@@ -102,12 +102,10 @@ describe("SimulationCenterPage (Page 3)", () => {
     // No separate "Run Simulation" button
     expect(screen.queryByRole("button", { name: /run simulation/i })).not.toBeInTheDocument();
 
-    // All 6 animation slots must render their dedicated canvas sequence player
-    const slots = Array.from(container.querySelectorAll("[data-animation-slot]"));
-    expect(slots).toHaveLength(6);
-    for (const slot of slots) {
-      expect(slot.querySelector("canvas")).not.toBeNull();
-    }
+    // All 6 scenario cards must render without frame animation canvases
+    const cards = Array.from(container.querySelectorAll("[data-scenario-card]"));
+    expect(cards).toHaveLength(6);
+    expect(container.querySelectorAll("[data-animation-slot]")).toHaveLength(0);
   });
 
   it("starts a simulation on card click and safely stops before switching to another scenario", async () => {
@@ -274,7 +272,7 @@ describe("SimulationCenterPage (Page 3)", () => {
     ]);
   });
 
-  it("supports History revisit, Side-by-Side Comparison, and Sidebar navigation to /experiments", async () => {
+  it("supports History revisit, Side-by-Side Comparison, and cluster navigation to /experiments", async () => {
     const exp1 = {
       id: "exp-1",
       name: "Normal Load · 08:00:00",
@@ -430,7 +428,7 @@ describe("SimulationCenterPage (Page 3)", () => {
 
     window.history.pushState(null, "", "/");
     render(<App />);
-    fireEvent.click(screen.getByRole("link", { name: "Experiments" }));
+    fireEvent.click(screen.getByRole("button", { name: "02 · Experiments" }));
     expect(window.location.pathname).toBe("/experiments");
 
     const comparison = screen.getByLabelText("Side-by-Side Simulation Comparison");
