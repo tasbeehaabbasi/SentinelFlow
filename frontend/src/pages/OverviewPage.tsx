@@ -1,6 +1,5 @@
-import { useRef } from "react";
 import { ArrowUp, ArrowUpRight } from "lucide-react";
-import { motion, useReducedMotion, useScroll, useTransform } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import {
   ActionButton,
   EyebrowLabel,
@@ -91,28 +90,6 @@ export interface OverviewPageProps {
   onNavigate?: (href: string) => void;
 }
 
-function AnimatedSurgePulse() {
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const { scrollYProgress } = useScroll({
-    target: trackRef,
-    offset: ["start 85%", "end 20%"],
-  });
-  const pulseLeft = useTransform(scrollYProgress, [0, 1], ["4%", "92%"]);
-
-  return (
-    <div
-      ref={trackRef}
-      className="relative mt-7 hidden h-2 overflow-hidden rounded-full bg-white/10 sm:block"
-      aria-hidden="true"
-    >
-      <motion.span
-        style={{ left: pulseLeft }}
-        className="absolute top-0 h-full w-24 -translate-x-1/2 rounded-full bg-gradient-to-r from-transparent via-white to-transparent shadow-[0_0_16px_#ffffff]"
-      />
-    </div>
-  );
-}
-
 export function OverviewPage({ onNavigate }: OverviewPageProps = {}) {
   const reduced = useReducedMotion();
   const canAnimate = typeof IntersectionObserver !== "undefined" && !reduced;
@@ -129,26 +106,21 @@ export function OverviewPage({ onNavigate }: OverviewPageProps = {}) {
       aria-label="SentinelFlow Overview"
       className="relative z-10 mx-auto max-w-[1180px] px-4 pb-20 font-['IBM_Plex_Sans',system-ui,sans-serif] text-[15px] leading-[1.65] text-zinc-200 sm:px-6"
     >
-      {/* 1. Opening */}
-      <header className="max-w-[780px] pt-[12vh] pb-[8vh]">
+      {/* 1. Opening + Problem */}
+      <header className="max-w-[780px] pt-[12vh] pb-16">
         <EyebrowLabel>SentinelFlow</EyebrowLabel>
-        <h1 className="mt-3 font-['Space_Grotesk',sans-serif] text-[34px] leading-[1.1] font-medium tracking-[-0.025em] text-white sm:text-[54px]">
-          <WordReveal text="Traffic spikes shouldn't take your services down." />
+        <h1 className="mt-2.5 font-['Space_Grotesk',sans-serif] text-[26px] leading-[1.15] font-medium tracking-[-0.02em] text-white sm:text-[36px]">
+          <WordReveal text="Traffic spikes shouldn’t take your services down." />
         </h1>
         <p className="mt-5 max-w-[62ch] text-base leading-[1.7] text-zinc-300 sm:text-lg">
-          SentinelFlow is an API gateway that watches your services, anticipates
-          trouble and adjusts limits before pressure builds further.
+          A sudden rush of requests can fill queues, slow responses and leave
+          users waiting, while a fixed limit carries on as if nothing changed.
+          SentinelFlow is an API gateway that watches how your services are
+          coping, estimates the risk of trouble ahead and adjusts traffic
+          limits within bounds you can trust. Every decision is recorded, so you
+          can see what changed and why.
         </p>
       </header>
-
-      {/* 2. Problem — large short editorial statement */}
-      <ScrollRevealSection aria-label="The Problem" className="border-t border-white/10 pt-16 pb-16">
-        <EyebrowLabel>The problem</EyebrowLabel>
-        <p className="mt-4 max-w-[30ch] font-['Space_Grotesk',sans-serif] text-2xl leading-[1.28] font-medium tracking-[-0.02em] text-white sm:text-4xl">
-          A fixed limit can&apos;t tell a calm hour from an overloaded one, and by
-          the time errors appear, users are already waiting.
-        </p>
-      </ScrollRevealSection>
 
       {/* 3. How it responds — Watch -> Anticipate -> Adjust -> Recover as one connected line */}
       <ScrollRevealSection aria-label="How It Responds" className="border-t border-white/10 pt-16 pb-16">
@@ -226,16 +198,7 @@ export function OverviewPage({ onNavigate }: OverviewPageProps = {}) {
             without locking or hijacking page scroll.
           </p>
 
-          {/* Light-pulse track across the 5 stages */}
-          {canAnimate ? (
-            <AnimatedSurgePulse />
-          ) : (
-            <div className="relative mt-7 hidden h-2 overflow-hidden rounded-full bg-white/10 sm:block" aria-hidden="true">
-              <span className="block h-full w-full bg-white/25" />
-            </div>
-          )}
-
-          <div className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-4">
+          <div className="mt-8 grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-4">
           {SURGE_STAGES.map((stage) => (
             <div
               key={stage.step}

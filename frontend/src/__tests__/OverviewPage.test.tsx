@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 
@@ -25,10 +25,10 @@ describe("SentinelFlow Neural Landing Page & Navigation", () => {
 
     const overview = screen.getByLabelText("SentinelFlow Overview");
     expect(
-      within(overview).getByText("Traffic spikes shouldn't take your services down."),
+      within(overview).getByText("Traffic spikes shouldn’t take your services down."),
     ).toBeInTheDocument();
 
-    expect(within(overview).getByLabelText("The Problem")).toBeInTheDocument();
+    expect(within(overview).queryByLabelText("The Problem")).not.toBeInTheDocument();
     expect(within(overview).getByLabelText("How It Responds")).toBeInTheDocument();
     expect(within(overview).getByLabelText("During a Surge")).toBeInTheDocument();
     expect(within(overview).getByLabelText("What Gets Protected First")).toBeInTheDocument();
@@ -48,35 +48,49 @@ describe("SentinelFlow Neural Landing Page & Navigation", () => {
     expect(window.scrollTo).toHaveBeenCalled();
   });
 
-  it("hides overview visually on inner pages, selects the clicked service, and restores overview on Back", () => {
-    const { container } = render(<App />);
+  it("hides overview visually on inner pages, selects the clicked service, and restores overview after zoom-out on Back", () => {
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(window, "scrollY", { value: 640, writable: true, configurable: true });
+      const { container } = render(<App />);
 
-    const coreApiBtn = screen.getByRole("button", {
-      name: "Open Services for Core API Service",
-    });
-    fireEvent.click(coreApiBtn);
+      const coreApiBtn = screen.getByRole("button", {
+        name: "Open Services for Core API Service",
+      });
+      fireEvent.click(coreApiBtn);
 
-    expect(window.location.pathname).toBe("/services");
-    expect(window.location.search).toBe("?service=core_api");
-    expect(screen.getByLabelText("SentinelFlow Services")).toBeInTheDocument();
-    expect(
-      screen.getByRole("tab", { name: /Core API/i }),
-    ).toHaveAttribute("aria-selected", "true");
+      expect(window.location.pathname).toBe("/services");
+      expect(window.location.search).toBe("?service=core_api");
+      expect(screen.getByLabelText("SentinelFlow Services")).toBeInTheDocument();
+      expect(
+        screen.getByRole("tab", { name: /Core API/i }),
+      ).toHaveAttribute("aria-selected", "true");
 
-    // Overview and landing labels are visually hidden while inner page is open
-    const overview = screen.getByLabelText("SentinelFlow Overview");
-    expect(overview.parentElement).toHaveClass("invisible");
-    expect(overview.parentElement).toHaveAttribute("aria-hidden", "true");
-    // NeuralNetworkCanvas remains in DOM and visible
-    expect(container.querySelector("canvas")).not.toHaveClass("invisible");
+      // Overview and landing labels are visually hidden while inner page is open
+      const overview = screen.getByLabelText("SentinelFlow Overview");
+      expect(overview.parentElement).toHaveClass("invisible");
+      expect(overview.parentElement).toHaveAttribute("aria-hidden", "true");
+      // NeuralNetworkCanvas remains in DOM and visible
+      expect(container.querySelector("canvas")).not.toHaveClass("invisible");
 
-    // Browser Back returns to "/" and restores overview visibility
-    window.history.pushState(null, "", "/");
-    fireEvent(window, new PopStateEvent("popstate"));
+      // Browser Back starts at top for zoom-out while overview stays hidden until zoom-out finishes
+      window.history.pushState(null, "", "/");
+      fireEvent(window, new PopStateEvent("popstate"));
 
-    expect(window.location.pathname).toBe("/");
-    expect(overview.parentElement).not.toHaveClass("invisible");
-    expect(overview.parentElement).toHaveAttribute("aria-hidden", "false");
+      expect(window.location.pathname).toBe("/");
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(overview.parentElement).toHaveClass("invisible");
+
+      // Safety fallback / zoom-out completion restores saved overview scroll position and reveals overview
+      act(() => {
+        vi.advanceTimersByTime(1150);
+      });
+      expect(window.scrollTo).toHaveBeenLastCalledWith(0, 640);
+      expect(overview.parentElement).not.toHaveClass("invisible");
+      expect(overview.parentElement).toHaveAttribute("aria-hidden", "false");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens an inner page directly on refresh/direct link and returns via Back to network arrow", () => {

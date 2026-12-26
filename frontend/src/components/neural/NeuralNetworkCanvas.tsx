@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createSpaceFlight, FLIGHT_FADE_MS, FLIGHT_MS } from "./spaceFlight";
 import { useReducedMotion } from "framer-motion";
 
 export type NeuralRoute =
@@ -36,6 +37,7 @@ interface NeuralNetworkCanvasProps {
   skipInitialFlyIn: boolean;
   onSelectRoute: (route: NeuralRoute) => void;
   onFlyInComplete: () => void;
+  onZoomOutComplete?: () => void;
   /** True once the inner page overlay is visibly covering the network. */
   overlayVisible: boolean;
 }
@@ -250,6 +252,7 @@ export function NeuralNetworkCanvas({
   skipInitialFlyIn,
   onSelectRoute,
   onFlyInComplete,
+  onZoomOutComplete,
   overlayVisible,
 }: NeuralNetworkCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -270,6 +273,9 @@ export function NeuralNetworkCanvas({
 
   const onFlyInCompleteRef = useRef(onFlyInComplete);
   onFlyInCompleteRef.current = onFlyInComplete;
+
+  const onZoomOutCompleteRef = useRef(onZoomOutComplete);
+  onZoomOutCompleteRef.current = onZoomOutComplete;
 
   const hovRef = useRef<number>(0);
   const skipRef = useRef<boolean>(prefersReducedMotion || skipInitialFlyIn);
@@ -356,7 +362,12 @@ export function NeuralNetworkCanvas({
     }
 
     const M = buildPlexusMesh(1750, 0.17, rand);
+    const M_EXTRA = buildPlexusMesh(490, 0.17, rand);
     const FAR = buildPlexusMesh(900, 0.2, rand);
+
+    const INTRO_MS = FLIGHT_MS;
+    // Keep the random sequence, and so the network shape, identical to before.
+    for (let i = 0; i < 640; i++) rand();
 
     let bgc: HTMLCanvasElement[] | null = null;
     let resizeTimer: number | null = null;
@@ -367,7 +378,17 @@ export function NeuralNetworkCanvas({
     let ty2 = 0;
     let tp = 0;
     const initialOpen = activeRouteRef.current !== "/";
+    const playSpaceIntro = !initialOpen && !skipRef.current && !prefersReducedMotion;
+    let flight = playSpaceIntro ? createSpaceFlight() : null;
+    let introSkipped = !flight;
+    let introDoneAt: number | null = flight ? null : performance.now();
+    const endFlight = () => {
+      flight?.dispose();
+      flight = null;
+    };
+    let skipClickUntil = 0;
     let zoom = initialOpen && skipInitialFlyIn ? 1 : 0;
+    let wasZoomedIn = zoom > 0.02;
     let curCluster: RuntimeCluster | null = initialOpen
       ? K.find((k) => k.route === activeRouteRef.current) ?? null
       : null;
@@ -416,7 +437,29 @@ export function NeuralNetworkCanvas({
     };
     window.addEventListener("resize", onResize);
 
+    const isIntroActive = (now: number) =>
+      !introSkipped && now - t0 < INTRO_MS;
+
+    const skipSpaceIntro = (now: number) => {
+      if (!introSkipped && now - t0 < INTRO_MS) {
+        introSkipped = true;
+        introDoneAt = now;
+        endFlight();
+        skipClickUntil = now + 180;
+        return true;
+      }
+      return false;
+    };
+
+    const onKeyDown = () => {
+      skipSpaceIntro(performance.now());
+    };
+
     const onPointerDown = (e: PointerEvent) => {
+      if (skipSpaceIntro(performance.now())) {
+        drag = null;
+        return;
+      }
       skipRef.current = true;
       drag = [e.clientX, e.clientY];
       moved = 0;
@@ -432,7 +475,7 @@ export function NeuralNetworkCanvas({
         ty2 += dx * 0.003;
         tp = Math.max(-0.8, Math.min(0.8, tp + dy * 0.0025));
         drag = [e.clientX, e.clientY];
-      } else if (e.target === hero) {
+      } else if (e.target === hero && !isIntroActive(performance.now())) {
         const hit = K.find(
           (k) =>
             k.i > 0 &&
@@ -444,6 +487,10 @@ export function NeuralNetworkCanvas({
       }
     };
     const onHeroClick = () => {
+      const now = performance.now();
+      if (isIntroActive(now) || now < skipClickUntil) {
+        return;
+      }
       const idx = hovRef.current;
       if (idx > 0 && moved < 5 && K[idx].route) {
         skipRef.current = true;
@@ -451,6 +498,7 @@ export function NeuralNetworkCanvas({
       }
     };
 
+    window.addEventListener("keydown", onKeyDown);
     hero.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointermove", onPointerMove);
@@ -485,11 +533,29 @@ export function NeuralNetworkCanvas({
       }
 
       const t = prefersReducedMotion ? 0 : ms / 1000;
-      const el = (ms - t0) / 1000;
+      const elapsed = ms - t0;
+      const { W, H, d } = syncCanvasSize();
+
+      if (flight) {
+        flight.render(elapsed);
+        if (elapsed >= FLIGHT_MS + FLIGHT_FADE_MS) endFlight();
+      }
+
+      if (!introSkipped && elapsed < INTRO_MS) {
+        btnRefs.current.forEach((btn) => {
+          if (btn) btn.style.opacity = "0";
+        });
+        rafId = requestAnimationFrame(frame);
+        return;
+      }
+
+      if (introDoneAt === null) {
+        introDoneAt = ms;
+      }
+
+      const el = (ms - introDoneAt) / 1000;
       const boot = skipRef.current ? 1 : Math.min(1, el / 3.2);
       const grow = 1 - Math.pow(1 - boot, 3);
-
-      const { W, H, d } = syncCanvasSize();
 
       ctx!.setTransform(d, 0, 0, d, 0, 0);
       ctx!.globalCompositeOperation = "source-over";
@@ -519,6 +585,19 @@ export function NeuralNetworkCanvas({
         0.34,
       );
 
+      const extraBlend = 1 - (zoom < 0.5 ? 4 * zoom ** 3 : 1 - Math.pow(-2 * zoom + 2, 3) / 2);
+      if (extraBlend > 0.01) {
+        drawPlexusWeb(
+          ctx!,
+          M_EXTRA,
+          W,
+          H,
+          Math.sin(t * 0.04) * 0.3 + yaw * 0.25,
+          pit * 0.25 + Math.sin(t * 0.03) * 0.08,
+          0.26 * extraBlend,
+        );
+      }
+
       const vig = ctx!.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.55);
       vig.addColorStop(0, "#0007");
       vig.addColorStop(1, "#0000");
@@ -533,6 +612,13 @@ export function NeuralNetworkCanvas({
       zoom = prefersReducedMotion
         ? Number(isOpen)
         : Math.max(0, Math.min(1, zoom + (isOpen ? 0.014 : -0.016)));
+
+      if (zoom > 0.02) {
+        wasZoomedIn = true;
+      } else if (!isOpen && wasZoomedIn) {
+        wasZoomedIn = false;
+        onZoomOutCompleteRef.current?.();
+      }
 
       const e = zoom < 0.5 ? 4 * zoom ** 3 : 1 - Math.pow(-2 * zoom + 2, 3) / 2;
 
@@ -686,7 +772,9 @@ export function NeuralNetworkCanvas({
       window.clearTimeout(initBgTimer);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       window.removeEventListener("resize", onResize);
+      endFlight();
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("keydown", onKeyDown);
       hero.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointermove", onPointerMove);

@@ -43,9 +43,12 @@ export function App() {
   );
   // Direct link or refresh to an inner page opens straight away without fly-in
   const [overlayVisible, setOverlayVisible] = useState<boolean>(initialRoute !== "/");
+  const [returningToOverview, setReturningToOverview] = useState<boolean>(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const backBtnRef = useRef<HTMLButtonElement | null>(null);
   const savedScrollYRef = useRef<number>(0);
+  const openedFromOverviewRef = useRef<boolean>(false);
+  const returnFallbackTimerRef = useRef<number | null>(null);
   const transitionSeqRef = useRef<number>(0);
   const [particleTransition, setParticleTransition] = useState<{
     mode: "assemble" | "dissolve";
@@ -57,16 +60,62 @@ export function App() {
     setParticleTransition({ mode, key: transitionSeqRef.current });
   }, []);
 
+  const finishOverviewReturn = useCallback(() => {
+    if (returnFallbackTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(returnFallbackTimerRef.current);
+      returnFallbackTimerRef.current = null;
+    }
+    if (typeof window !== "undefined") {
+      window.scrollTo(0, savedScrollYRef.current);
+    }
+    openedFromOverviewRef.current = false;
+    setReturningToOverview(false);
+  }, []);
+
+  const beginReturnFromInner = useCallback(() => {
+    triggerParticles("dissolve");
+    if (openedFromOverviewRef.current) {
+      const reduced =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (reduced || (typeof document !== "undefined" && document.hidden)) {
+        finishOverviewReturn();
+        return;
+      }
+      if (typeof window !== "undefined") {
+        window.scrollTo(0, 0);
+      }
+      setReturningToOverview(true);
+      if (returnFallbackTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(returnFallbackTimerRef.current);
+      }
+      if (typeof window !== "undefined") {
+        returnFallbackTimerRef.current = window.setTimeout(() => {
+          finishOverviewReturn();
+        }, 1100);
+      }
+    } else if (typeof window !== "undefined") {
+      requestAnimationFrame(() => {
+        window.scrollTo(0, savedScrollYRef.current);
+      });
+    }
+  }, [finishOverviewReturn, triggerParticles]);
+
+  useEffect(() => {
+    return () => {
+      if (returnFallbackTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(returnFallbackTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const handlePopState = () => {
       const next = normalizeRoute(window.location.pathname);
       setSelectedService(parseServiceParam(window.location.search));
       setRoute((prev) => {
         if (prev !== "/" && next === "/") {
-          triggerParticles("dissolve");
-          requestAnimationFrame(() => {
-            window.scrollTo(0, savedScrollYRef.current);
-          });
+          beginReturnFromInner();
         }
         return next;
       });
@@ -74,7 +123,7 @@ export function App() {
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [triggerParticles]);
+  }, [beginReturnFromInner]);
 
   const navigate = useCallback((href: string) => {
     const next = normalizeRoute(href);
@@ -89,14 +138,19 @@ export function App() {
       }
     }
     setRoute((prev) => {
-      if (prev === "/" && next !== "/" && typeof window !== "undefined") {
-        savedScrollYRef.current = window.scrollY;
+      if (prev === "/" && next !== "/") {
+        if (typeof window !== "undefined") {
+          savedScrollYRef.current = window.scrollY;
+        }
+        openedFromOverviewRef.current = Boolean(nextService);
+        if (returnFallbackTimerRef.current !== null && typeof window !== "undefined") {
+          window.clearTimeout(returnFallbackTimerRef.current);
+          returnFallbackTimerRef.current = null;
+        }
+        setReturningToOverview(false);
       }
-      if (prev !== "/" && next === "/" && typeof window !== "undefined") {
-        triggerParticles("dissolve");
-        requestAnimationFrame(() => {
-          window.scrollTo(0, savedScrollYRef.current);
-        });
+      if (prev !== "/" && next === "/") {
+        beginReturnFromInner();
       }
       if (prev !== "/" && next !== "/") {
         setOverlayVisible(true);
@@ -105,7 +159,7 @@ export function App() {
       }
       return next;
     });
-  }, [triggerParticles]);
+  }, [beginReturnFromInner]);
 
   const leaveToNetwork = useCallback(() => {
     navigate("/");
@@ -115,6 +169,12 @@ export function App() {
     setOverlayVisible(true);
     triggerParticles("assemble");
   }, [triggerParticles]);
+
+  const handleZoomOutComplete = useCallback(() => {
+    if (openedFromOverviewRef.current) {
+      finishOverviewReturn();
+    }
+  }, [finishOverviewReturn]);
 
   // Scroll inner page to top when opened or switched, and move focus to the back arrow
   useEffect(() => {
@@ -152,6 +212,7 @@ export function App() {
   }, [route]);
 
   const isInnerRoute = route !== "/";
+  const hideOverview = isInnerRoute || returningToOverview;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -161,12 +222,15 @@ export function App() {
           skipInitialFlyIn={initialRoute !== "/"}
           onSelectRoute={navigate}
           onFlyInComplete={handleFlyInComplete}
+          onZoomOutComplete={handleZoomOutComplete}
           overlayVisible={overlayVisible}
         />
         <div
-          aria-hidden={isInnerRoute}
-          inert={isInnerRoute ? true : undefined}
-          className={isInnerRoute ? "invisible pointer-events-none" : undefined}
+          aria-hidden={hideOverview}
+          inert={hideOverview ? true : undefined}
+          className={`transition-opacity duration-500 ${
+            hideOverview ? "invisible pointer-events-none opacity-0" : "opacity-100"
+          }`}
         >
           <OverviewPage onNavigate={navigate} />
         </div>
@@ -209,6 +273,7 @@ export function App() {
           )}
         </div>
       )}
+
       {particleTransition && (
         <TransitionParticles
           key={particleTransition.key}
