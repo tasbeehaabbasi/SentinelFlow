@@ -374,6 +374,9 @@ class AdaptiveController:
             )
 
         if prediction.model_version != self._expected_model_version:
+            engine = self._engines.get(exp_id)
+            if engine is not None:
+                engine.interrupt_recovery(service_key)
             decision = self._make_decision(
                 prediction=prediction,
                 service_key=service_key,

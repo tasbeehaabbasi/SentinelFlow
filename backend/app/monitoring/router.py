@@ -6,6 +6,7 @@ Implements `BACKEND_SCHEMA.md` §4.2 and §4.3 endpoints, including runner-backe
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import math
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.monitoring.models import (
+    TERMINAL_EXPERIMENT_STATUSES,
     VALID_EXPERIMENT_STATUSES,
     VALID_POLICY_MODES,
     VALID_SCENARIO_KEYS,
@@ -258,6 +260,55 @@ def _build_samples_completeness(
     }
 
 
+def _persisted_policy_matches_gateway(
+    persisted_row: Dict[str, Any],
+    *,
+    service_id: str,
+    active_rps: float,
+    tracker_version: int,
+    queue_capacity: int,
+    priority: str,
+    is_baseline: bool,
+    active_experiment_id: Optional[str],
+) -> bool:
+    """Reuse persisted metadata only when it describes the current live policy."""
+    if persisted_row.get("isActive") is not True:
+        return False
+    if persisted_row.get("serviceId") != service_id:
+        return False
+    if persisted_row.get("queueCapacity") != queue_capacity:
+        return False
+    if persisted_row.get("priority") != priority:
+        return False
+    persisted_rate = persisted_row.get("rateLimitRps")
+    if isinstance(persisted_rate, bool) or not isinstance(persisted_rate, (int, float)):
+        return False
+    if not math.isfinite(float(persisted_rate)):
+        return False
+    if not math.isclose(float(persisted_rate), active_rps, rel_tol=1e-9, abs_tol=1e-9):
+        return False
+    persisted_version = persisted_row.get("version")
+    policy_type = persisted_row.get("policyType")
+    if type(persisted_version) is not int:
+        return False
+    if tracker_version == 0:
+        return policy_type == "baseline" and is_baseline and persisted_version == 1
+    if persisted_version != tracker_version:
+        return False
+    if policy_type == "baseline":
+        return is_baseline
+    if policy_type != "runtime":
+        return False
+    if is_baseline:
+        # Recovery may reach baseline within a run. After the run closes, the
+        # same rate and version do not prove its historical metadata is current.
+        return (
+            active_experiment_id is not None
+            and persisted_row.get("experimentId") == active_experiment_id
+        )
+    return True
+
+
 def create_monitoring_router() -> APIRouter:
     """Create the `/api/v1` router for monitoring metrics and experiments."""
     router = APIRouter(prefix="/api/v1", tags=["monitoring"])
@@ -420,13 +471,14 @@ def create_monitoring_router() -> APIRouter:
                 details={"experimentId": str(exp_id)},
             ) from exc
 
-        # Release controller state for the finished experiment.
-        controller_integration = getattr(request.app.state, "controller_integration", None)
-        if controller_integration is not None:
-            try:
-                controller_integration.close_experiment(exp_id)
-            except Exception:
-                pass  # Non-fatal
+        # Release controller state only when stopping an actually closed/non-queued experiment.
+        if stopped.status in TERMINAL_EXPERIMENT_STATUSES:
+            controller_integration = getattr(request.app.state, "controller_integration", None)
+            if controller_integration is not None:
+                try:
+                    controller_integration.close_experiment(exp_id)
+                except Exception:
+                    pass  # Non-fatal
 
         return JSONResponse(status_code=200, content=_serialize_experiment(stopped))
 
@@ -615,14 +667,10 @@ def create_monitoring_router() -> APIRouter:
     @router.get("/policies/active")
     async def get_active_policies(request: Request) -> JSONResponse:
         policy_repo = getattr(request.app.state, "policy_state_repository", None)
+        persisted: List[Dict[str, Any]] = []
         if policy_repo is not None:
             try:
                 persisted = await policy_repo.list_active()
-                if persisted:
-                    return JSONResponse(
-                        status_code=200,
-                        content={"count": len(persisted), "policies": persisted},
-                    )
             except Exception as exc:
                 raise MonitoringApiError(
                     503,
@@ -631,40 +679,100 @@ def create_monitoring_router() -> APIRouter:
                     details={"reason": type(exc).__name__},
                 ) from exc
 
+        persisted_by_key: Dict[str, Dict[str, Any]] = {}
+        for row in persisted:
+            key = row.get("serviceKey")
+            if isinstance(key, str) and key and key not in persisted_by_key:
+                persisted_by_key[key] = row
+
         registry = getattr(request.app.state, "registry", None)
         traffic_manager = getattr(request.app.state, "traffic_manager", None)
         tracker = getattr(request.app.state, "policy_version_tracker", None)
+        if registry is None or traffic_manager is None or tracker is None:
+            # Persisted rows and configured baselines cannot acknowledge live enforcement.
+            raise MonitoringApiError(
+                500,
+                "INTERNAL_ERROR",
+                "Gateway active policy state is unavailable.",
+            )
+
+        try:
+            services = registry.list()
+            queue_capacity = traffic_manager.queue_stats().max_size
+            if type(queue_capacity) is not int or queue_capacity <= 0:
+                raise ValueError("Invalid live queue capacity")
+        except Exception as exc:
+            raise MonitoringApiError(
+                500,
+                "INTERNAL_ERROR",
+                "Gateway active policy state is unavailable.",
+            ) from exc
+
+        lifecycle = getattr(request.app.state, "experiment_lifecycle", None)
+        active_experiment = getattr(lifecycle, "active_experiment_id", None)
+        active_experiment_id = str(active_experiment) if active_experiment is not None else None
+
         policies: List[Dict[str, Any]] = []
-        if registry is not None:
-            for service in registry.list():
-                active_rps = float(service.configured_rps_limit)
-                if traffic_manager is not None:
-                    snapshot_fn = getattr(traffic_manager, "snapshot", None)
-                    if callable(snapshot_fn):
-                        try:
-                            snapshot = snapshot_fn(service.key)
-                            active_rps = float(snapshot.refill_rate)
-                        except Exception:
-                            active_rps = float(service.configured_rps_limit)
-                version = (
-                    tracker.last_version(service.key)
-                    if tracker is not None
-                    else 0
-                )
+        for service in services:
+            service_id = str(service_id_for_key(service.key))
+            baseline_rps = float(service.configured_rps_limit)
+            try:
+                raw_rate = traffic_manager.snapshot(service.key).refill_rate
+                if (
+                    isinstance(raw_rate, bool)
+                    or not isinstance(raw_rate, (int, float))
+                    or not math.isfinite(float(raw_rate))
+                    or raw_rate <= 0
+                ):
+                    raise ValueError("Invalid live rate limit")
+                active_rps = float(raw_rate)
+                tracker_version = tracker.last_version(service.key)
+                if type(tracker_version) is not int or tracker_version < 0:
+                    raise ValueError("Invalid live policy version")
+            except Exception as exc:
+                raise MonitoringApiError(
+                    500,
+                    "INTERNAL_ERROR",
+                    "Gateway active policy snapshot is unavailable.",
+                    details={"serviceKey": service.key},
+                ) from exc
+
+            is_baseline = math.isclose(active_rps, baseline_rps, rel_tol=1e-9, abs_tol=1e-9)
+            persisted_row = persisted_by_key.get(service.key)
+            if persisted_row is not None and _persisted_policy_matches_gateway(
+                persisted_row,
+                service_id=service_id,
+                active_rps=active_rps,
+                tracker_version=tracker_version,
+                queue_capacity=queue_capacity,
+                priority=service.priority,
+                is_baseline=is_baseline,
+                active_experiment_id=active_experiment_id,
+            ):
                 policies.append({
-                    "serviceId": str(service_id_for_key(service.key)),
-                    "serviceKey": service.key,
-                    "experimentId": None,
-                    "policyType": "baseline" if version == 0 else "runtime",
-                    "version": version if version > 0 else 1,
+                    **persisted_row,
                     "rateLimitRps": active_rps,
-                    "queueCapacity": 200,
+                    "queueCapacity": queue_capacity,
                     "priority": service.priority,
-                    "configuration": {},
-                    "createdBy": "system",
                     "isActive": True,
                     "gatewayAcknowledged": True,
                 })
+                continue
+
+            policies.append({
+                "serviceId": service_id,
+                "serviceKey": service.key,
+                "experimentId": None,
+                "policyType": "baseline" if is_baseline else "runtime",
+                "version": tracker_version if tracker_version > 0 else 1,
+                "rateLimitRps": active_rps,
+                "queueCapacity": queue_capacity,
+                "priority": service.priority,
+                "configuration": {},
+                "createdBy": "system",
+                "isActive": True,
+                "gatewayAcknowledged": True,
+            })
         return JSONResponse(
             status_code=200,
             content={"count": len(policies), "policies": policies},

@@ -204,6 +204,13 @@ class ServiceMetricsInput(BaseModel):
             for v in (self.cpu, self.latency_ms, self.rps, self.error_rate, self.queue_depth)
         )
 
+    @property
+    def has_complete_observations(self) -> bool:
+        return all(
+            v is not None
+            for v in (self.cpu, self.latency_ms, self.rps, self.error_rate, self.queue_depth)
+        )
+
 
 class PredictionInput(BaseModel):
     """Predictor output contract consumed by the controller without ML coupling."""

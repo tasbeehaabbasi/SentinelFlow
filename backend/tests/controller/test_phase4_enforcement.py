@@ -1224,3 +1224,59 @@ class TestIntegratedControllerGuarantees:
         await asyncio.sleep(0)
 
         assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+
+@pytest.mark.asyncio
+async def test_proposal_only_mode_retains_repeated_proposals_without_cooldown_or_version_increment() -> None:
+    clk = _Clock()
+    reg = _make_registry()
+    tm = _make_traffic(reg)
+    tracker = PolicyVersionTracker()
+    repo = _make_repo()
+    ctrl = AdaptiveController(
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+        repository=repo,
+        expected_model_version=GOOD_VERSION,
+        clock=clk.now_utc,
+        monotonic_clock=clk.monotonic,
+    )
+    policy_repo = AsyncMock()
+    policy_repo.insert_runtime_proposal.return_value = True
+    enforcer = GatewayPolicyEnforcer(
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+        authorization_gate=AutomaticEnforcementGate(enabled=False),
+    )
+    integration = ControllerIntegration(
+        ctrl,
+        lambda _sid: "identity",
+        enforcer=enforcer,
+        authorization_gate=AutomaticEnforcementGate(enabled=False),
+        control_event_repository=repo,
+        policy_state_repository=policy_repo,
+        registry=reg,
+        traffic_manager=tm,
+    )
+
+    exp_id = uuid4()
+    integration.register_experiment_explicit(exp_id, "adaptive")
+    for _ in range(3):
+        decision = await integration.apply_phase4_policy_proposal(
+            _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc()),
+            service_key="identity",
+        )
+        assert decision.decision_state == ControllerDecisionState.REDUCE
+        assert decision.proposed_rate_limit_rps == pytest.approx(64.0)
+        assert decision.proposed_policy_version == 1
+        clk.advance(1.0)
+
+    assert repo.insert_control_event.await_count == 3
+    assert policy_repo.insert_runtime_proposal.await_count == 3
+    assert policy_repo.activate_runtime_policy.await_count == 0
+    assert tracker.last_version("identity") == 0
+    assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+    st = ctrl.get_service_state(exp_id, "identity")
+    assert st is not None
+    assert st.last_policy_change_monotonic is None

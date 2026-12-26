@@ -154,6 +154,7 @@ class ExperimentLifecycle:
 
             await self._repository.transition_status(experiment_id, "starting")
             collector_started = False
+            controller_registered = False
             proc: Optional[ManagedRunnerProcess] = None
             try:
                 plan = None
@@ -166,6 +167,7 @@ class ExperimentLifecycle:
                             experiment_id,
                             current.policy_mode,
                         )
+                        controller_registered = True
                     except Exception:
                         pass
 
@@ -209,9 +211,8 @@ class ExperimentLifecycle:
                     or getattr(self._collector, "active_experiment_id", None) == experiment_id
                 ):
                     await self._stop_collector_safely()
-                if self._active_experiment_id == experiment_id:
-                    self._active_experiment_id = None
-                    self._active_process = None
+                if controller_registered or self._active_experiment_id == experiment_id:
+                    self._clear_active_state(experiment_id)
                 await self._mark_failed_safely(
                     experiment_id,
                     failure_reason=_failure_reason("experiment_start_failed", exc),

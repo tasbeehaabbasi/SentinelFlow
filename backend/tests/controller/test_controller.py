@@ -783,3 +783,170 @@ class TestGatewaySafety:
         assert d["decisionState"] == "reduce"
         assert d["riskPolicyVersion"] == RISK_POLICY_VERSION
         assert UUID(d["correlationId"]) == decision.correlation_id
+
+
+class TestRequiredRegressionProtections:
+    @pytest.mark.parametrize(
+        "missing_key",
+        ["cpu", "latencyMs", "rps", "errorRate", "queueDepth"],
+    )
+    @pytest.mark.asyncio
+    async def test_partial_input_features_hold_and_reset_recovery(
+        self, missing_key: str
+    ) -> None:
+        ctrl, clk, tm, _ = _make_controller()
+        assert tm is not None
+        tm.update_service_policy("identity", 64.0)
+        exp_id = uuid4()
+        _register(ctrl, exp_id)
+
+        for _ in range(2):
+            d_ok = await ctrl.process_prediction(
+                make_prediction(
+                    status="available",
+                    risk_score=0.10,
+                    experiment_id=exp_id,
+                    observed_at=clk.now_utc(),
+                ),
+                service_key="identity",
+            )
+            assert d_ok.decision_state == ControllerDecisionState.MONITOR
+            clk.advance(1.0)
+
+        feats = _valid_features()
+        feats[missing_key] = None
+        d_bad = await ctrl.process_prediction(
+            make_prediction(
+                status="available",
+                risk_score=0.80,
+                experiment_id=exp_id,
+                input_features=feats,
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert d_bad.decision_state == ControllerDecisionState.UNAVAILABLE
+        assert d_bad.proposed_rate_limit_rps is None
+        st = ctrl.get_service_state(exp_id, "identity")
+        assert st is not None
+        assert st.consecutive_low_risk_samples == 0
+        assert st.recovery_active is False
+
+    @pytest.mark.asyncio
+    async def test_unexpected_model_version_resets_streak_and_recovery_without_clearing_cooldown(
+        self,
+    ) -> None:
+        reg = ServiceRegistry.from_defaults()
+        ctrl, clk, tm, tracker = _make_controller(registry=reg)
+        assert tm is not None
+        exp_id = uuid4()
+        _register(ctrl, exp_id, baselines={"identity": 80.0}, traffic_manager=tm)
+
+        # Apply a real reduction so cooldown (5s) and tracker version (1) are active.
+        d_red, ed_red, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(
+                status="available",
+                risk_score=0.80,
+                experiment_id=exp_id,
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert d_red.decision_state == ControllerDecisionState.REDUCE
+        assert _apply_and_ack(ctrl, exp_id, d_red, ed_red, registry=reg, tm=tm, tracker=tracker) is True
+        cooldown_ts = ctrl.get_service_state(exp_id, "identity").last_policy_change_monotonic  # type: ignore[union-attr]
+        assert cooldown_ts is not None
+        assert tm.snapshot("identity").refill_rate == 64.0
+        assert tracker.last_version("identity") == 1
+
+        # Build 10 consecutive low-risk samples to enter active recovery before unexpected version interruption.
+        for _ in range(10):
+            clk.advance(1.0)
+            d_low = await ctrl.process_prediction(
+                make_prediction(
+                    status="available",
+                    risk_score=0.10,
+                    experiment_id=exp_id,
+                    observed_at=clk.now_utc(),
+                ),
+                service_key="identity",
+            )
+            assert d_low.decision_state == ControllerDecisionState.MONITOR
+
+        assert ctrl.get_service_state(exp_id, "identity").recovery_active is True  # type: ignore[union-attr]
+
+        clk.advance(1.0)
+        d_bad = await ctrl.process_prediction(
+            make_prediction(
+                status="available",
+                risk_score=0.10,
+                model_version=BAD_MODEL_VERSION,
+                experiment_id=exp_id,
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert d_bad.decision_state == ControllerDecisionState.UNAVAILABLE
+        st_after_bad = ctrl.get_service_state(exp_id, "identity")
+        assert st_after_bad is not None
+        assert st_after_bad.consecutive_low_risk_samples == 0
+        assert st_after_bad.recovery_active is False
+        assert st_after_bad.last_policy_change_monotonic == cooldown_ts
+        assert tm.snapshot("identity").refill_rate == 64.0
+        assert tracker.last_version("identity") == 1
+
+        # Next valid low-risk prediction restarts at streak 1/10 (does NOT hit recovery).
+        clk.advance(1.0)
+        d_next = await ctrl.process_prediction(
+            make_prediction(
+                status="available",
+                risk_score=0.10,
+                experiment_id=exp_id,
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert d_next.decision_state == ControllerDecisionState.MONITOR
+        assert ctrl.get_service_state(exp_id, "identity").consecutive_low_risk_samples == 1  # type: ignore[union-attr]
+
+        # Now apply another reduction and verify invalid model version inside active recovery+cooldown preserves cooldown.
+        clk.advance(1.0)
+        d_red2, ed_red2, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(
+                status="available",
+                risk_score=0.80,
+                experiment_id=exp_id,
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert _apply_and_ack(ctrl, exp_id, d_red2, ed_red2, registry=reg, tm=tm, tracker=tracker) is True
+        cooldown_ts2 = ctrl.get_service_state(exp_id, "identity").last_policy_change_monotonic  # type: ignore[union-attr]
+        assert cooldown_ts2 is not None
+        assert tracker.last_version("identity") == 2
+
+        clk.advance(1.0)
+        await ctrl.process_prediction(
+            make_prediction(
+                status="available",
+                risk_score=0.10,
+                model_version=BAD_MODEL_VERSION,
+                experiment_id=exp_id,
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        # 2s total since d_red2 (< 5s cooldown): high risk must still be cooldown-blocked!
+        clk.advance(1.0)
+        d_blk, _, _ = await ctrl.evaluate_prediction_locked(
+            make_prediction(
+                status="available",
+                risk_score=0.80,
+                experiment_id=exp_id,
+                observed_at=clk.now_utc(),
+            ),
+            service_key="identity",
+        )
+        assert d_blk.decision_state == ControllerDecisionState.HOLD
+        assert "cooldown" in d_blk.reason.lower()
+        assert ctrl.get_service_state(exp_id, "identity").last_policy_change_monotonic == cooldown_ts2  # type: ignore[union-attr]

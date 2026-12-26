@@ -541,3 +541,81 @@ async def test_start_running_transition_retry_exhaustion_cleans_up_process_and_c
     rec = await repo.get_by_id(exp.id)
     assert rec is not None and rec.status == "failed"
     assert rec.failure_reason == "experiment_start_failed: TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_failed_startup_after_controller_registration_closes_controller_and_resets_limits():
+    from app.controller.authorization import AutomaticEnforcementGate
+    from app.controller.controller import AdaptiveController, EXPECTED_MODEL_VERSION
+    from app.controller.integration import ControllerIntegration
+    from app.gateway.policy import PolicyVersionTracker
+    from app.gateway.registry import ServiceRegistry
+    from app.monitoring.models import service_id_for_key
+    from app.predictor.contracts import PredictionResult
+    from tests.gateway.fake_traffic import FakeTrafficManager
+
+    for failure_stage in ("collector_fail", "runner_fail"):
+        repo = _FakeExperimentRepo()
+        collector = _FakeCollector(fail_on_start=(failure_stage == "collector_fail"))
+        sink = _FakeSink()
+        runner = _FakeRunner(fail_startup=(failure_stage == "runner_fail"))
+
+        reg = ServiceRegistry.from_defaults()
+        tm = FakeTrafficManager.from_config({s.key: s.configured_rps_limit for s in reg.list()})
+        tracker = PolicyVersionTracker()
+        ctrl = AdaptiveController(
+            registry=reg,
+            traffic_manager=tm,
+            version_tracker=tracker,
+            expected_model_version=EXPECTED_MODEL_VERSION,
+        )
+        integration = ControllerIntegration(
+            ctrl,
+            lambda _sid: "identity",
+            authorization_gate=AutomaticEnforcementGate(enabled=False),
+            registry=reg,
+            traffic_manager=tm,
+        )
+        lifecycle = ExperimentLifecycle(
+            repository=repo,
+            collector=collector,
+            persistence_sink=sink,
+            runner=runner,
+            controller_integration=integration,
+        )
+
+        # Simulate stale non-baseline rate before failed startup.
+        tm.update_service_policy("identity", 64.0)
+        exp = repo.seed(status="queued", name=f"Fail-{failure_stage}")
+        exp = exp.model_copy(update={"policy_mode": "adaptive"})
+        repo.records[exp.id] = exp
+
+        with pytest.raises(ExperimentLifecycleStartupError):
+            await lifecycle.start(exp.id)
+
+        assert ctrl.is_experiment_open(exp.id) is False
+        assert exp.id in integration._closed_experiment_ids
+        assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+
+        # Late predictions for the failed run must be ignored/blocked as closed.
+        now = datetime.now(timezone.utc)
+        pred = PredictionResult(
+            experiment_id=exp.id,
+            service_id=service_id_for_key("identity"),
+            created_at=now,
+            observation_window_start=now,
+            observation_window_end=now,
+            model_version=EXPECTED_MODEL_VERSION,
+            status="available",
+            risk_score=0.80,
+            input_features={
+                "cpu": 50.0,
+                "latencyMs": 120.0,
+                "rps": 20.0,
+                "errorRate": 0.01,
+                "queueDepth": 1,
+            },
+        )
+        late = await integration.apply_phase4_policy_proposal(pred, service_key="identity")
+        assert late.decision_state.value == "unavailable"
+        assert "closed" in late.reason.lower()

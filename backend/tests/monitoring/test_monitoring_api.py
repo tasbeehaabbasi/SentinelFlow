@@ -1037,3 +1037,72 @@ def test_prediction_endpoints_serialize_public_contract_and_validate_filters():
         )
         assert missing_experiment.status_code == 404
         assert missing_experiment.json()["error"]["code"] == "EXPERIMENT_NOT_FOUND"
+
+
+def test_stopping_queued_experiment_preserves_later_start_and_controller_evaluation():
+    svc_repo = _FakeServiceRepo()
+    exp_repo = _FakeExperimentRepo()
+    metric_repo = _FakeMetricRepo()
+    runner = _FakeApiLocustRunner()
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=metric_repo,
+        persistence_sink=_ConfigurableSink(),
+        locust_runner=runner,
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "Queued stop then start",
+                "scenarioKey": "normal",
+                "policyMode": "adaptive",
+                "trafficConfig": {"users": 5, "spawnRate": 1, "durationSeconds": 30},
+            },
+        )
+        assert created.status_code == 201
+        exp_id = UUID(created.json()["id"])
+
+        # Stop while still queued -> remains queued & idempotent.
+        stopped = client.post(f"/api/v1/experiments/{exp_id}/stop")
+        assert stopped.status_code == 200
+        assert stopped.json()["status"] == "queued"
+
+        # Now start the previously queued experiment.
+        started = client.post(f"/api/v1/experiments/{exp_id}/start")
+        assert started.status_code == 200
+        assert started.json()["status"] == "running"
+        assert app.state.adaptive_controller.is_experiment_open(exp_id) is True
+
+        # Controller must still evaluate predictions for the started experiment.
+        now = datetime.now(timezone.utc)
+        pred = PredictionResult(
+            experiment_id=exp_id,
+            service_id=service_id_for_key("identity"),
+            created_at=now,
+            observation_window_start=now - timedelta(seconds=10),
+            observation_window_end=now,
+            model_version=EXPECTED_PREDICTOR_MODEL_VERSION,
+            status="available",
+            risk_score=0.80,
+            input_features={
+                "cpu": 60.0,
+                "latencyMs": 180.0,
+                "rps": 25.0,
+                "errorRate": 0.01,
+                "queueDepth": 2,
+            },
+        )
+        decision = asyncio.run(
+            app.state.controller_integration.apply_phase4_policy_proposal(
+                pred,
+                service_key="identity",
+            )
+        )
+        assert decision.decision_state.value == "reduce"
+        assert decision.proposed_rate_limit_rps == 64.0
+
+        client.post(f"/api/v1/experiments/{exp_id}/stop")

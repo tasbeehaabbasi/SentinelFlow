@@ -71,6 +71,12 @@ class AdaptiveControllerEngine:
         """Clear tracked controller state for all services."""
         self._states.clear()
 
+    def interrupt_recovery(self, service_key: str) -> None:
+        """Reset low-risk streak and recovery tracking while preserving cooldown."""
+        state = self._states.get(service_key)
+        if state is not None:
+            self._stop_recovery(state)
+
     def _compute_bounds(self, baseline_rate_limit_rps: float) -> tuple[float, float]:
         if baseline_rate_limit_rps < self._config.min_absolute_rate_rps:
             raise ValueError(
@@ -162,8 +168,8 @@ class AdaptiveControllerEngine:
                 return None, None, f"Invalid service metrics input: {exc}"
         if metrics.is_stale:
             return None, None, "Service metrics are marked stale."
-        if not metrics.has_any_observation:
-            return None, None, "Service metrics contain no non-null observations."
+        if not metrics.has_complete_observations:
+            return None, None, "Service metrics are missing one or more required observations."
 
         if prediction is None:
             return None, None, "Missing prediction input."

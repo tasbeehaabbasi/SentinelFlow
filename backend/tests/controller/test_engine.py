@@ -644,3 +644,63 @@ def test_evaluation_jitter_tolerance_allows_095s_and_skips_05s():
     )
     assert d2.action == DecisionAction.HOLD
     assert d2.consecutive_low_risk_samples == 2
+
+
+@pytest.mark.parametrize(
+    "missing_field",
+    ["cpu", "latency_ms", "rps", "error_rate", "queue_depth"],
+)
+def test_partial_metrics_with_any_required_field_none_returns_input_unavailable(missing_field: str):
+    clock = _FakeClock()
+    engine = AdaptiveControllerEngine(monotonic_clock=clock.monotonic, utc_clock=clock.now_utc)
+
+    # Build low-risk streak first so we verify interruption as well as hold.
+    for _ in range(3):
+        engine.evaluate(
+            service_key="identity",
+            baseline_rate_limit_rps=80.0,
+            active_rate_limit_rps=64.0,
+            metrics=_valid_metrics(clock.now_utc()),
+            prediction=_available_pred(0.10),
+        )
+        clock.advance(1.0)
+    assert engine.get_state("identity").consecutive_low_risk_samples == 3  # type: ignore[union-attr]
+
+    partial = _valid_metrics(clock.now_utc()).model_copy(update={missing_field: None})
+    decision = engine.evaluate(
+        service_key="identity",
+        baseline_rate_limit_rps=80.0,
+        active_rate_limit_rps=64.0,
+        metrics=partial,
+        prediction=_available_pred(0.80),
+    )
+    assert decision.action == DecisionAction.INPUT_UNAVAILABLE
+    assert decision.should_propose is False
+    assert decision.proposed_rate_limit_rps is None
+    assert decision.consecutive_low_risk_samples == 0
+    assert decision.recovery_active is False
+
+
+def test_all_zero_metrics_are_accepted_as_valid_observations():
+    clock = _FakeClock()
+    engine = AdaptiveControllerEngine(monotonic_clock=clock.monotonic, utc_clock=clock.now_utc)
+
+    zero_metrics = ServiceMetricsInput(
+        cpu=0.0,
+        latency_ms=0.0,
+        rps=0.0,
+        error_rate=0.0,
+        queue_depth=0,
+        observed_at=clock.now_utc(),
+        is_stale=False,
+    )
+    decision = engine.evaluate(
+        service_key="identity",
+        baseline_rate_limit_rps=80.0,
+        active_rate_limit_rps=80.0,
+        metrics=zero_metrics,
+        prediction=_available_pred(0.80),
+    )
+    assert decision.action == DecisionAction.REDUCE
+    assert decision.proposed_rate_limit_rps == 64.0
+    assert decision.should_propose is True
