@@ -1,3 +1,4 @@
+import { AlertTriangle, Eye, HelpCircle, OctagonAlert, ShieldCheck } from "lucide-react";
 import { CONSTELLATION_SERVICES } from "../../types/constellation";
 import type { PredictionResultDto } from "../../types/predictions";
 import {
@@ -24,13 +25,13 @@ function RiskGauge({ score, color }: { score: number | null; color: string }) {
 
   return (
     <svg viewBox="0 0 140 140" className="h-[148px] w-[148px]" aria-hidden="true">
-      <circle cx="70" cy="70" r="62" fill="none" stroke="rgba(0,80,255,0.18)" strokeWidth="1" />
+      <circle cx="70" cy="70" r="62" fill="none" stroke="rgba(244, 244, 245,0.22)" strokeWidth="1" />
       <circle
         cx="70"
         cy="70"
         r={radius}
         fill="none"
-        stroke="rgba(255,255,255,0.08)"
+        stroke="rgba(244, 244, 245,0.08)"
         strokeWidth="8"
       />
       {hasScore && (
@@ -52,7 +53,7 @@ function RiskGauge({ score, color }: { score: number | null; color: string }) {
           cy="70"
           r={radius}
           fill="none"
-          stroke="rgba(139,92,246,0.45)"
+          stroke="rgba(244, 244, 245,0.45)"
           strokeWidth="8"
           strokeLinecap="round"
           strokeDasharray="2 10"
@@ -70,6 +71,20 @@ export function LatestRiskEstimateCard({
 }: LatestRiskEstimateCardProps) {
   const scored = hasAvailableScore(prediction);
   const tone = presentationFor(prediction);
+  const labelTitle = tone
+    ? classificationText(prediction)
+    : apiAvailable
+      ? (prediction?.status ?? "Unavailable")
+      : "Unavailable";
+  const RiskIcon = !scored
+    ? HelpCircle
+    : labelTitle === "Critical"
+      ? OctagonAlert
+      : labelTitle === "Elevated"
+        ? AlertTriangle
+        : labelTitle === "Watch"
+          ? Eye
+          : ShieldCheck;
   const matchedService = prediction
     ? CONSTELLATION_SERVICES.find(
         (service) =>
@@ -80,23 +95,22 @@ export function LatestRiskEstimateCard({
   return (
     <section
       aria-label="Latest Risk Estimate"
-      className="relative overflow-hidden rounded-2xl border border-[#0050FF]/40 bg-gradient-to-br from-[#0C1C2A] via-[#08151C] to-[#120E24] p-6 sm:p-7"
+      className="relative overflow-hidden rounded-2xl border border-white/25 bg-[#0a0a0ad9] p-6 sm:p-7"
     >
-      <div className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-[#0050FF]/10 blur-3xl" />
       <div className="relative flex flex-col gap-6 xl:flex-row xl:items-center xl:justify-between">
         <div className="flex items-center gap-5 sm:gap-7">
           <div className="relative shrink-0">
-            <RiskGauge score={scored ? prediction.riskScore : null} color={tone?.bar ?? "#8B5CF6"} />
+            <RiskGauge score={scored ? prediction.riskScore : null} color={tone?.bar ?? "#71717a"} />
             <div className="absolute inset-0 flex flex-col items-center justify-center">
               <span
                 data-testid="latest-risk-probability"
                 className={`text-3xl font-semibold tracking-[-0.04em] tabular-nums ${
-                  tone ? tone.accent : "text-white/40"
+                  tone ? tone.accent : "text-zinc-400"
                 }`}
               >
                 {scored ? formatRiskPercent(prediction.riskScore) : "—"}
               </span>
-              <span className="mt-0.5 text-[10px] tracking-[0.14em] text-white/45 uppercase">
+              <span className="mt-0.5 text-[10px] tracking-[0.14em] text-zinc-400 uppercase">
                 Probability
               </span>
             </div>
@@ -104,27 +118,30 @@ export function LatestRiskEstimateCard({
 
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[10px] font-medium tracking-[0.2em] text-[#00D6FF] uppercase">
+              <span className="text-[10px] font-medium tracking-[0.2em] text-white uppercase">
                 Latest Risk Estimate
               </span>
               <span
-                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium tracking-[0.08em] uppercase ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-medium tracking-[0.08em] uppercase ${
                   tone
                     ? tone.badge
-                    : "border-violet-400/35 bg-violet-500/10 text-violet-200"
+                    : "border-white/20 bg-black/75 text-zinc-400"
                 }`}
               >
-                {tone
-                  ? classificationText(prediction)
-                  : apiAvailable
-                    ? (prediction?.status ?? "Unavailable")
-                    : "Awaiting Prediction API"}
+                <RiskIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {tone
+                    ? classificationText(prediction)
+                    : apiAvailable
+                      ? (prediction?.status ?? "Unavailable")
+                      : "Awaiting Prediction API"}
+                </span>
               </span>
             </div>
             <h2 className="mt-2 text-xl font-semibold tracking-[-0.03em] text-white sm:text-2xl">
               Predicted degradation probability
             </h2>
-            <p className="mt-2 max-w-xl text-sm leading-relaxed text-white/60">
+            <p className="mt-2 max-w-xl text-sm leading-relaxed text-zinc-400">
               {scored
                 ? "Calibrated near-term estimate from the observation window attached to this prediction."
                 : apiAvailable
@@ -169,14 +186,14 @@ function Meta({
 }) {
   return (
     <div
-      className={`rounded-xl border border-white/10 bg-[#071318]/80 px-3 py-2.5 ${
+      className={`rounded-xl border border-white/15 bg-black/75 px-3 py-2.5 ${
         wide ? "col-span-2 sm:col-span-2" : ""
       }`}
     >
-      <dt className="text-[10px] tracking-[0.08em] text-white/45 uppercase">{label}</dt>
+      <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">{label}</dt>
       <dd
         className={`mt-1 truncate text-sm font-semibold ${
-          accent ? "text-[#00D6FF]" : "text-white"
+          accent ? "text-white" : "text-white"
         } ${mono ? "font-mono text-xs font-medium" : ""}`}
       >
         {value}

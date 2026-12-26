@@ -9,27 +9,27 @@ export const RISK_PRESENTATION: Record<
 > = {
   low: {
     title: "Low",
-    badge: "border-emerald-400/35 bg-emerald-500/10 text-emerald-300",
-    accent: "text-emerald-300",
-    bar: "#34d399",
+    badge: "border-white/25 bg-[#0a0a0ad9] text-zinc-200",
+    accent: "text-zinc-200",
+    bar: "#d4d4d8",
   },
   watch: {
     title: "Watch",
-    badge: "border-[#0050FF]/45 bg-[#0050FF]/15 text-[#7AA7FF]",
-    accent: "text-[#00D6FF]",
-    bar: "#00D6FF",
+    badge: "border-white/35 bg-[#0a0a0ad9] text-white",
+    accent: "text-white",
+    bar: "#e4e4e7",
   },
   elevated: {
     title: "Elevated",
-    badge: "border-amber-400/40 bg-amber-500/10 text-amber-300",
-    accent: "text-amber-300",
-    bar: "#fbbf24",
+    badge: "border-white/55 bg-white/10 text-white",
+    accent: "text-white",
+    bar: "#f4f4f5",
   },
   critical: {
     title: "Critical",
-    badge: "border-rose-400/45 bg-rose-500/10 text-rose-300",
-    accent: "text-rose-300",
-    bar: "#fb7185",
+    badge: "border-white bg-white text-black",
+    accent: "text-white",
+    bar: "#ffffff",
   },
 };
 

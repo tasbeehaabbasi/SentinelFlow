@@ -1,3 +1,4 @@
+import { AlertTriangle, Eye, HelpCircle, OctagonAlert, ShieldCheck } from "lucide-react";
 import { CONSTELLATION_SERVICES } from "../../types/constellation";
 import type { ServiceRiskBreakdownItem } from "../../types/predictions";
 import {
@@ -27,18 +28,18 @@ export function ServiceSpecificRiskPanel({
   return (
     <section
       aria-label="Service-Specific Risk"
-      className="flex h-full flex-col rounded-2xl border border-white/10 bg-[#0A171E]/85 p-5"
+      className="flex h-full flex-col rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/15 pb-3">
         <div>
-          <span className="text-[10px] font-medium tracking-[0.18em] text-[#00D6FF] uppercase">
+          <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
             Service-Specific Risk
           </span>
           <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">
             Per-service breakdown
           </h2>
         </div>
-        <span className="text-[11px] text-white/45">
+        <span className="text-[11px] text-zinc-400">
           {apiAvailable ? "Independent scores" : "Pending per-service predictions"}
         </span>
       </div>
@@ -50,17 +51,27 @@ export function ServiceSpecificRiskPanel({
           const scored = hasAvailableScore(latest);
           const tone = presentationFor(latest);
           const width = scored ? `${Math.min(100, Math.max(0, latest.riskScore * 100))}%` : "0%";
+          const labelTitle = scored ? classificationText(latest) : apiAvailable ? "Unavailable" : "Pending";
+          const RiskIcon = !scored
+            ? HelpCircle
+            : labelTitle === "Critical"
+              ? OctagonAlert
+              : labelTitle === "Elevated"
+                ? AlertTriangle
+                : labelTitle === "Watch"
+                  ? Eye
+                  : ShieldCheck;
 
           return (
             <article
               key={item.serviceKey}
               data-service-risk-row={item.serviceKey}
-              className="rounded-xl border border-white/10 bg-[#071318]/80 px-3.5 py-2.5"
+              className="rounded-xl border border-white/15 bg-black/75 px-3.5 py-2.5"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-white">{item.displayName}</p>
-                  <p className="mt-0.5 text-[10px] tracking-[0.08em] text-white/40 uppercase">
+                  <p className="mt-0.5 text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
                     {item.serviceKey}
                     {config ? ` · ${PRIORITY_LABEL[config.priority]} priority` : ""}
                   </p>
@@ -71,13 +82,14 @@ export function ServiceSpecificRiskPanel({
                   >
                     {scored ? formatRiskPercent(latest.riskScore) : "—"}
                   </p>
-                  <p className="text-[10px] font-medium tracking-[0.08em] text-white/45 uppercase">
-                    {scored ? classificationText(latest) : apiAvailable ? "Unavailable" : "Pending"}
+                  <p className="inline-flex items-center justify-end gap-1 text-[10px] font-medium tracking-[0.08em] text-zinc-300 uppercase">
+                    <RiskIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{labelTitle}</span>
                   </p>
                 </div>
               </div>
 
-              <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/[0.06]">
+              <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/5">
                 <div
                   className="h-full rounded-full"
                   style={{
@@ -89,18 +101,18 @@ export function ServiceSpecificRiskPanel({
 
               <dl className="mt-2 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
                 <div>
-                  <dt className="text-white/40">Previous</dt>
-                  <dd className="font-medium text-white/75">
+                  <dt className="text-zinc-400">Previous</dt>
+                  <dd className="font-medium text-zinc-200">
                     {formatRiskPercent(item.previousRiskScore)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-white/40">Change</dt>
-                  <dd className="font-medium text-white/75">{formatRiskDelta(item.riskDelta)}</dd>
+                  <dt className="text-zinc-400">Change</dt>
+                  <dd className="font-medium text-zinc-200">{formatRiskDelta(item.riskDelta)}</dd>
                 </div>
                 <div className="text-right">
-                  <dt className="text-white/40">Updated</dt>
-                  <dd className="font-medium text-white/75">{formatUtcTime(item.latest?.createdAt)}</dd>
+                  <dt className="text-zinc-400">Updated</dt>
+                  <dd className="font-medium text-zinc-200">{formatUtcTime(item.latest?.createdAt)}</dd>
                 </div>
               </dl>
             </article>

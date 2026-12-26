@@ -208,12 +208,12 @@ describe("PredictionsPage (Page 4)", () => {
     expect(requestedUrls.some((u) => u.includes("/api/v1/predictions"))).toBe(false);
   });
 
-  it("navigates to /predictions via shared Sidebar link", () => {
+  it("navigates to /predictions via the neural network cluster button", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({}, 404));
     window.history.pushState(null, "", "/");
 
     render(<App />);
-    fireEvent.click(screen.getByRole("link", { name: "Predictions & Events" }));
+    fireEvent.click(screen.getByRole("button", { name: "03 · Predictions" }));
     expect(window.location.pathname).toBe("/predictions");
     expect(screen.getByRole("heading", { name: "Predictive Intelligence" })).toBeInTheDocument();
   });

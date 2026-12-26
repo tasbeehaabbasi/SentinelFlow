@@ -21,7 +21,7 @@ const BANDS = [
 ];
 
 const selectClass =
-  "rounded-lg border border-white/10 bg-[#071318] px-2.5 py-1.5 text-xs text-white/85 focus:border-[#00D6FF] focus:outline-none";
+  "rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-xs text-zinc-100 focus:border-white focus:outline-none";
 
 export function PredictionHistoryPanel({
   predictions,
@@ -41,18 +41,18 @@ export function PredictionHistoryPanel({
   return (
     <section
       aria-label="Prediction History"
-      className="flex h-full flex-col rounded-2xl border border-white/10 bg-[#0A171E]/85 p-5"
+      className="flex h-full flex-col rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/15 pb-3">
         <div>
-          <span className="text-[10px] font-medium tracking-[0.18em] text-[#00D6FF] uppercase">
+          <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
             Prediction History
           </span>
           <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">
             Degradation risk over time
           </h2>
         </div>
-        <span className="rounded-full border border-violet-400/30 bg-violet-500/10 px-2.5 py-1 text-[10px] font-medium tracking-[0.08em] text-violet-200 uppercase">
+        <span className="rounded-full border border-white/35 bg-white/35 px-2.5 py-1 text-[10px] font-medium tracking-[0.08em] text-white uppercase">
           Predicted series
         </span>
       </div>
@@ -142,7 +142,7 @@ export function PredictionHistoryPanel({
         </select>
       </div>
 
-      <div className="relative mt-4 min-h-[280px] flex-1 overflow-hidden rounded-xl border border-white/[0.08] bg-[#071318]/80">
+      <div className="relative mt-4 min-h-[280px] flex-1 overflow-hidden rounded-xl border border-white/15 bg-black/75">
         <svg
           viewBox="0 0 640 240"
           className="h-full min-h-[280px] w-full"
@@ -153,8 +153,8 @@ export function PredictionHistoryPanel({
             const y = 20 + (1 - tick) * 180;
             return (
               <g key={tick}>
-                <line x1="46" x2="620" y1={y} y2={y} stroke="rgba(255,255,255,0.06)" />
-                <text x="40" y={y + 3} textAnchor="end" fontSize="10" fill="rgba(255,255,255,0.38)">
+                <line x1="46" x2="620" y1={y} y2={y} stroke="rgba(244, 244, 245,0.06)" />
+                <text x="40" y={y + 3} textAnchor="end" fontSize="10" fill="rgba(244, 244, 245,0.38)">
                   {tick.toFixed(2)}
                 </text>
               </g>
@@ -169,16 +169,16 @@ export function PredictionHistoryPanel({
                   x2="620"
                   y1={y}
                   y2={y}
-                  stroke="rgba(167,139,250,0.45)"
+                  stroke="rgba(244, 244, 245,0.45)"
                   strokeDasharray="4 4"
                 />
-                <text x="624" y={y - 4} textAnchor="end" fontSize="9" fill="rgba(196,181,253,0.8)">
+                <text x="624" y={y - 4} textAnchor="end" fontSize="9" fill="rgba(244, 244, 245,0.85)">
                   {band.label}
                 </text>
               </g>
             );
           })}
-          <text x="46" y="228" fontSize="10" fill="rgba(255,255,255,0.35)">
+          <text x="46" y="228" fontSize="10" fill="rgba(244, 244, 245,0.35)">
             Reference bands 0.30 / 0.45 / 0.70
           </text>
           {validPoints.length > 0 && (
@@ -192,7 +192,7 @@ export function PredictionHistoryPanel({
                 })
                 .join(" ")}
               fill="none"
-              stroke="#00D6FF"
+              stroke="#f4f4f5"
               strokeWidth="2.4"
               strokeLinejoin="round"
               strokeLinecap="round"
@@ -202,8 +202,8 @@ export function PredictionHistoryPanel({
 
         {validPoints.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center p-6">
-            <div className="max-w-sm rounded-xl border border-violet-400/25 bg-[#0A171E]/90 px-5 py-4 text-center shadow-lg">
-              <p className="text-sm font-medium text-white/80">
+            <div className="max-w-sm rounded-xl border border-white/35 bg-[#0a0a0ad9] px-5 py-4 text-center shadow-lg">
+              <p className="text-sm font-medium text-zinc-200">
                 {apiAvailable
                   ? "No prediction samples match these filters"
                   : "Prediction series awaiting backend API"}
@@ -217,7 +217,7 @@ export function PredictionHistoryPanel({
           </div>
         )}
       </div>
-      <p className="mt-2 text-[11px] text-white/40">
+      <p className="mt-2 text-[11px] text-zinc-400">
         {validPoints.length} predicted samples
         {apiAvailable ? "" : " · filters are armed for the history endpoint"}
       </p>

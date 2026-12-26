@@ -22,11 +22,11 @@ export function PredictionEngineStatusPanel({ status }: PredictionEngineStatusPa
   return (
     <section
       aria-label="Prediction Engine and Model Status"
-      className="rounded-2xl border border-white/10 bg-[#0A171E]/85 p-5"
+      className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3">
         <div>
-          <span className="text-[10px] font-medium tracking-[0.18em] text-violet-300 uppercase">
+          <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
             Prediction Engine &amp; Model Status
           </span>
           <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">
@@ -36,13 +36,13 @@ export function PredictionEngineStatusPanel({ status }: PredictionEngineStatusPa
         <span
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-medium uppercase ${
             status.available
-              ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-300"
-              : "border-violet-400/35 bg-violet-500/10 text-violet-200"
+              ? "border-white/35 bg-white/35 text-white"
+              : "border-white/35 bg-white/35 text-white"
           }`}
         >
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              status.available ? "bg-emerald-400" : "bg-violet-300"
+              status.available ? "bg-white" : "bg-white"
             }`}
           />
           {status.available ? "Model ready" : "Model unavailable"}
@@ -63,10 +63,10 @@ export function PredictionEngineStatusPanel({ status }: PredictionEngineStatusPa
 
 function Tile({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-[#071318]/80 p-3">
-      <dt className="text-[10px] tracking-[0.08em] text-white/45 uppercase">{label}</dt>
+    <div className="rounded-xl border border-white/15 bg-black/75 p-3">
+      <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">{label}</dt>
       <dd
-        className={`mt-1 text-sm font-semibold text-white/90 ${mono ? "truncate font-mono text-xs" : ""}`}
+        className={`mt-1 text-sm font-semibold text-white ${mono ? "truncate font-mono text-xs" : ""}`}
         title={value}
       >
         {value}
