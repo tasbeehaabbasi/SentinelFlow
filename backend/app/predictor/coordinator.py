@@ -294,6 +294,7 @@ class PredictionCoordinator:
                     "Queued prediction cycle was skipped after experiment stop.",
                 )
                 continue
+            results: list[PredictionResult] = []
             for target in cycle.targets:
                 started = time.perf_counter()
                 try:
@@ -308,60 +309,91 @@ class PredictionCoordinator:
                 self._prediction_counts[result.status] += 1
                 if result.reason:
                     self._reason_counts[result.reason] = self._reason_counts.get(result.reason, 0) + 1
-                if self._repository is None:
-                    self._persistence_failures += 1
-                    self._mark_evidence_incomplete(
-                        cycle.experiment_id,
-                        "Prediction persistence is unavailable.",
+                results.append(result)
+
+            await self._persist_cycle(cycle, results)
+
+    async def _persist_cycle(
+        self, cycle: _PredictionCycle, results: Sequence[PredictionResult]
+    ) -> None:
+        if not results:
+            return
+        if self._repository is None:
+            self._persistence_failures += len(results)
+            self._mark_evidence_incomplete(
+                cycle.experiment_id, "Prediction persistence is unavailable."
+            )
+            self._warn_limited(
+                "Prediction persistence unavailable (experiment=%s).",
+                str(cycle.experiment_id),
+            )
+            return
+
+        # The production repository persists the whole monitoring cycle in one
+        # database round trip rather than waiting for one write per service.
+        # Keep the single-row interface for existing injected repositories.
+        insert_batch = getattr(self._repository, "insert_predictions", None)
+        if callable(insert_batch):
+            try:
+                inserted_ids = await insert_batch(results)
+            except Exception as exc:
+                self._record_persistence_failure(cycle, len(results), exc)
+                return
+            for result in results:
+                if result.id in inserted_ids:
+                    self._dispatch_persisted(cycle, result)
+            return
+
+        for result in results:
+            try:
+                persisted = await self._repository.insert_prediction(result)
+            except Exception as exc:
+                self._record_persistence_failure(cycle, 1, exc)
+                continue
+            if persisted is True:
+                self._dispatch_persisted(cycle, result)
+
+    def _record_persistence_failure(
+        self, cycle: _PredictionCycle, count: int, exc: Exception
+    ) -> None:
+        self._persistence_failures += count
+        self._mark_evidence_incomplete(
+            cycle.experiment_id,
+            f"Prediction persistence failed: {type(exc).__name__}",
+        )
+        self._warn_limited(
+            "Prediction persistence failed (%s, experiment=%s).",
+            type(exc).__name__,
+            str(cycle.experiment_id),
+        )
+
+    def _dispatch_persisted(
+        self, cycle: _PredictionCycle, result: PredictionResult
+    ) -> None:
+        # A committed row is evidence, not authorization to dispatch after stop.
+        # The controller also independently rejects closed-experiment callbacks.
+        if self._active_experiment_id != cycle.experiment_id:
+            return
+        if result.id in self._seen_prediction_ids:
+            return
+        self._seen_prediction_ids.add(result.id)
+        if self._prediction_callback is not None:
+            try:
+                callback_result = self._prediction_callback(result)
+                if asyncio.iscoroutine(callback_result):
+                    callback_task = asyncio.create_task(
+                        callback_result,
+                        name=f"prediction-controller-{result.id}",
                     )
-                    self._warn_limited(
-                        "Prediction persistence unavailable (experiment=%s, service=%s).",
-                        str(cycle.experiment_id),
-                        str(result.service_id),
-                    )
-                    continue
-                try:
-                    persisted = await self._repository.insert_prediction(result)
-                except Exception as exc:
-                    self._persistence_failures += 1
-                    self._mark_evidence_incomplete(
-                        cycle.experiment_id,
-                        f"Prediction persistence failed: {type(exc).__name__}",
-                    )
-                    self._warn_limited(
-                        "Prediction persistence failed (%s, experiment=%s, service=%s).",
-                        type(exc).__name__,
-                        str(cycle.experiment_id),
-                        str(result.service_id),
-                    )
-                    continue
-                if persisted is not True:
-                    continue
-                if result.id in self._seen_prediction_ids:
-                    continue
-                self._seen_prediction_ids.add(result.id)
-                # Persistence succeeded — fire the post-persist callback if wired.
-                # This is where ControllerIntegration.on_prediction_available() is called.
-                # The callback must never raise into the coordinator's processing loop.
-                if self._prediction_callback is not None:
-                    try:
-                        callback_result = self._prediction_callback(result)
-                        if asyncio.iscoroutine(callback_result):
-                            callback_task = asyncio.create_task(
-                                callback_result,
-                                name=f"prediction-controller-{result.id}",
-                            )
-                            self._callback_tasks.add(callback_task)
-                            callback_task.add_done_callback(
-                                self._callback_task_finished
-                            )
-                    except Exception as exc:
-                        self._warn_limited(
-                            "Prediction callback raised (%s, experiment=%s, service=%s).",
-                            type(exc).__name__,
-                            str(cycle.experiment_id),
-                            str(result.service_id),
-                        )
+                    self._callback_tasks.add(callback_task)
+                    callback_task.add_done_callback(self._callback_task_finished)
+            except Exception as exc:
+                self._warn_limited(
+                    "Prediction callback raised (%s, experiment=%s, service=%s).",
+                    type(exc).__name__,
+                    str(cycle.experiment_id),
+                    str(result.service_id),
+                )
 
     def _failure_result(
         self,

@@ -64,8 +64,10 @@ class _Acquire:
 class _Pool:
     def __init__(self, connection: _Connection) -> None:
         self.connection = connection
+        self.acquisitions = 0
 
     def acquire(self) -> _Acquire:
+        self.acquisitions += 1
         return _Acquire(self.connection)
 
 
@@ -181,3 +183,66 @@ def test_non_object_feature_json_is_rejected():
 
     with pytest.raises(ValueError, match="JSON object"):
         asyncio.run(repo.list_by_experiment(prediction.experiment_id))
+
+
+
+def test_batch_insert_uses_one_statement_and_returns_only_inserted_ids():
+    connection = _Connection()
+    pool = _Pool(connection)
+    repo = PredictionRepository(pool)
+    predictions = [_prediction(status) for status in (
+        "available", "unavailable", "available", "failed", "available"
+    )]
+    connection.fetch_result = [
+        {"id": predictions[index].id} for index in (4, 0, 2)
+    ]
+
+    inserted = asyncio.run(repo.insert_predictions(predictions))
+
+    assert inserted == {predictions[index].id for index in (0, 2, 4)}
+    assert pool.acquisitions == 1
+    assert len(connection.calls) == 1
+    sql, args = connection.calls[0]
+    assert "INSERT INTO public.predictions" in sql
+    assert "WHERE experiment_id IS NOT NULL DO NOTHING" in sql
+    assert "RETURNING id" in sql
+    assert len(args) == 60
+    for index, prediction in enumerate(predictions):
+        offset = index * 12
+        assert f"${offset + 11}::jsonb" in sql
+        assert args[offset:offset + 10] == (
+            prediction.id, prediction.experiment_id, prediction.service_id,
+            prediction.created_at, prediction.observation_window_start,
+            prediction.observation_window_end, prediction.model_version,
+            prediction.status, prediction.risk_score, prediction.risk_label,
+        )
+        assert json.loads(args[offset + 10]) == prediction.input_features
+        assert args[offset + 11] == prediction.reason
+
+
+def test_empty_batch_never_acquires_database_connection():
+    connection = _Connection()
+    pool = _Pool(connection)
+    repo = PredictionRepository(pool)
+    assert asyncio.run(repo.insert_predictions([])) == set()
+    assert pool.acquisitions == 0
+    assert connection.calls == []
+
+
+def test_batch_insert_propagates_database_failure_without_second_write():
+    class FailingConnection(_Connection):
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            self.calls.append((sql, args))
+            raise RuntimeError("database unavailable")
+
+    connection = FailingConnection()
+    pool = _Pool(connection)
+    repo = PredictionRepository(pool)
+    try:
+        asyncio.run(repo.insert_predictions([_prediction(), _prediction()]))
+    except RuntimeError as exc:
+        assert str(exc) == "database unavailable"
+    else:
+        raise AssertionError("Database failure must propagate to the coordinator.")
+    assert pool.acquisitions == 1
+    assert len(connection.calls) == 1

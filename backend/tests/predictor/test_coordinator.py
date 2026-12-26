@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from app.monitoring.models import MetricSampleRecord, service_id_for_key
+from app.monitoring.models import CANONICAL_SERVICE_KEYS, MetricSampleRecord, service_id_for_key
 from app.predictor.contracts import PredictionInput, PredictionResult
 from app.predictor.coordinator import (
     EXPECTED_PREDICTOR_MODEL_VERSION,
@@ -27,8 +27,9 @@ def _records(
     cpu: float | None = 62.5,
     stale: bool = False,
     service_experiment_id: UUID | None = None,
+    service_key: str = "identity",
 ) -> tuple[MetricSampleRecord, MetricSampleRecord]:
-    service_id = service_id_for_key("identity")
+    service_id = service_id_for_key(service_key)
     start = cycle_at - timedelta(seconds=10)
     observed_service = cycle_at - timedelta(milliseconds=100)
     common = {
@@ -396,5 +397,136 @@ def test_callback_exception_is_isolated_from_prediction_worker():
         assert repo.results
         assert coordinator.stats()["queueSize"] == 0
         await coordinator.stop()
+
+    asyncio.run(scenario())
+
+
+
+class _BatchPredictionRepository:
+    def __init__(self, *, fail: bool = False, partial: bool = False) -> None:
+        self.fail = fail
+        self.partial = partial
+        self.batches: list[list[PredictionResult]] = []
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self.single_calls = 0
+
+    async def insert_predictions(self, results: list[PredictionResult]) -> set[UUID]:
+        self.batches.append(list(results))
+        self.entered.set()
+        await self.release.wait()
+        if self.fail:
+            raise RuntimeError("batch write failed")
+        inserted = results[::2] if self.partial else results
+        return {result.id for result in inserted}
+
+    async def insert_prediction(self, result: PredictionResult) -> bool:
+        self.single_calls += 1
+        return True
+
+
+def _submit_five_services(coordinator: PredictionCoordinator, experiment_id: UUID) -> None:
+    coordinator.submit_cycle(
+        experiment_id=experiment_id,
+        cycle_at=_utc(),
+        targets=tuple(SimpleNamespace(key=key, enabled=True) for key in CANONICAL_SERVICE_KEYS),
+        records=tuple(
+            row
+            for key in CANONICAL_SERVICE_KEYS
+            for row in _records(experiment_id, cycle_at=_utc(), service_key=key)
+        ),
+    )
+
+
+def test_five_service_cycle_batches_once_and_dispatches_only_returned_ids():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository(partial=True)
+        callbacks: list[PredictionResult] = []
+        predictor = _Predictor()
+        coordinator = PredictionCoordinator(
+            predictor=predictor,
+            repository=repo,
+            prediction_callback=callbacks.append,
+            clock=lambda: _utc(0.5),
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        coordinator.start()
+        try:
+            _submit_five_services(coordinator, experiment_id)
+            await asyncio.wait_for(repo.entered.wait(), timeout=5.0)
+            assert len(predictor.inputs) == 5
+            assert len(repo.batches) == 1
+            assert {result.service_id for result in repo.batches[0]} == {
+                service_id_for_key(key) for key in CANONICAL_SERVICE_KEYS
+            }
+            assert all(result.experiment_id == experiment_id for result in repo.batches[0])
+            assert all(result.status == "available" for result in repo.batches[0])
+            assert callbacks == []  # No callback while the statement is in flight.
+        finally:
+            repo.release.set()
+            await coordinator.stop()
+        assert repo.single_calls == 0
+        assert callbacks == repo.batches[0][::2]  # Duplicates produce no callback.
+        assert coordinator.stats()["persistenceFailures"] == 0
+
+    asyncio.run(scenario())
+
+
+def test_batch_write_failure_marks_all_rows_incomplete_without_retry_or_callback():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository(fail=True)
+        incomplete: list[tuple[UUID, str]] = []
+        callbacks: list[PredictionResult] = []
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(),
+            repository=repo,
+            prediction_callback=callbacks.append,
+            evidence_incomplete_callback=lambda exp_id, reason: incomplete.append((exp_id, reason)),
+            clock=lambda: _utc(0.5),
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        coordinator.start()
+        try:
+            _submit_five_services(coordinator, experiment_id)
+            await asyncio.wait_for(repo.entered.wait(), timeout=5.0)
+        finally:
+            repo.release.set()
+            await coordinator.stop()
+        assert len(repo.batches) == 1
+        assert len(repo.batches[0]) == 5
+        assert repo.single_calls == 0
+        assert coordinator.stats()["persistenceFailures"] == 5
+        assert incomplete == [(experiment_id, "Prediction persistence failed: RuntimeError")]
+        assert callbacks == []
+
+    asyncio.run(scenario())
+
+
+def test_batch_completion_after_stop_does_not_dispatch_into_next_experiment():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository()
+        callbacks: list[PredictionResult] = []
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(),
+            repository=repo,
+            prediction_callback=callbacks.append,
+            clock=lambda: _utc(0.5),
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        coordinator.start()
+        try:
+            _submit_five_services(coordinator, experiment_id)
+            await asyncio.wait_for(repo.entered.wait(), timeout=5.0)
+            coordinator.stop_experiment(experiment_id)
+            coordinator.start_experiment(uuid4(), _utc())
+        finally:
+            repo.release.set()
+            await coordinator.stop()
+        assert len(repo.batches) == 1
+        assert callbacks == []
+        assert coordinator.stats()["persistenceFailures"] == 0
 
     asyncio.run(scenario())

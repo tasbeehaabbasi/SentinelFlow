@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from uuid import UUID
 
 from app.predictor.contracts import PredictionResult
@@ -75,6 +75,24 @@ def _row_to_prediction(row: Any) -> PredictionResult:
     )
 
 
+def _prediction_args(prediction: PredictionResult) -> tuple[Any, ...]:
+    """Encode one evidence row identically for single and cycle inserts."""
+    return (
+        prediction.id,
+        prediction.experiment_id,
+        prediction.service_id,
+        prediction.created_at.astimezone(timezone.utc),
+        prediction.observation_window_start.astimezone(timezone.utc),
+        prediction.observation_window_end.astimezone(timezone.utc),
+        prediction.model_version,
+        prediction.status,
+        prediction.risk_score,
+        prediction.risk_label,
+        json.dumps(prediction.input_features, allow_nan=False),
+        prediction.reason,
+    )
+
+
 class PredictionRepository:
     """Write and retrieve prediction evidence using the canonical predictions table."""
 
@@ -100,22 +118,43 @@ class PredictionRepository:
         RETURNING id
         """
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(
-                sql,
-                prediction.id,
-                prediction.experiment_id,
-                prediction.service_id,
-                prediction.created_at.astimezone(timezone.utc),
-                prediction.observation_window_start.astimezone(timezone.utc),
-                prediction.observation_window_end.astimezone(timezone.utc),
-                prediction.model_version,
-                prediction.status,
-                prediction.risk_score,
-                prediction.risk_label,
-                json.dumps(prediction.input_features, allow_nan=False),
-                prediction.reason,
-            )
+            row = await conn.fetchrow(sql, *_prediction_args(prediction))
         return row is not None
+
+    async def insert_predictions(
+        self, predictions: Sequence[PredictionResult]
+    ) -> set[UUID]:
+        """Persist a sampling cycle in one statement; return only newly inserted IDs.
+
+        The coordinator supplies at most one result per canonical service. A single
+        statement is atomic, and the existing evidence deduplication index remains
+        authoritative. No update, retry or callback is performed for a duplicate.
+        """
+        if not predictions:
+            return set()
+        args: list[Any] = []
+        values: list[str] = []
+        for prediction in predictions:
+            offset = len(args)
+            placeholders = [f"${offset + index}" for index in range(1, 13)]
+            placeholders[10] += "::jsonb"
+            values.append("(" + ", ".join(placeholders) + ")")
+            args.extend(_prediction_args(prediction))
+        sql = f"""
+        INSERT INTO public.predictions ({_PREDICTION_COLUMNS})
+        VALUES {", ".join(values)}
+        ON CONFLICT (
+            experiment_id,
+            service_id,
+            observation_window_start,
+            observation_window_end
+        ) WHERE experiment_id IS NOT NULL DO NOTHING
+        RETURNING id
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql, *args)
+        return {row["id"] for row in rows}
+
 
     async def list_latest(
         self,
