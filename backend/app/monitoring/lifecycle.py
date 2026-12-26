@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import time
@@ -372,6 +372,20 @@ class ExperimentLifecycle:
         async with self._lock:
             if experiment_id in self._stop_requested_ids or self._active_process is not proc:
                 return
+            finalization_error = None
+            if exit_code == 0:
+                # Close the enforcement boundary before any remote cleanup or
+                # persistence awaits; pending writes may still finish.
+                begin_finalization = getattr(
+                    self._controller_integration, "begin_finalization", None
+                )
+                if callable(begin_finalization):
+                    try:
+                        begin_finalization(experiment_id)
+                    except Exception as exc:
+                        finalization_error = _failure_reason("controller_finalization_failed", exc)
+                        with contextlib.suppress(Exception):
+                            self._controller_integration.close_experiment(experiment_id)
             current = await self._repository.get_by_id(experiment_id)
             if (
                 current is None
@@ -379,13 +393,47 @@ class ExperimentLifecycle:
                 or current.status == "stopping"
             ):
                 await self._cleanup_degradation_safely(experiment_id)
+                await self._stop_collector_safely()
                 self._clear_active_state(experiment_id)
                 return
 
             degradation_summary = await self._cleanup_degradation_safely(experiment_id)
-            await self._stop_collector_safely()
+            if exit_code == 0:
+                # Only a successful natural runner exit drains evidence.
+                # Operator stop, startup failure and runner crash remain fail-closed.
+                finish_collector = getattr(self._collector, "finish_experiment", None)
+                if callable(finish_collector):
+                    try:
+                        await finish_collector()
+                    except Exception as exc:
+                        finalization_error = _failure_reason("collector_finalization_failed", exc)
+                        await self._stop_collector_safely()
+                else:
+                    # Legacy stop() is best-effort cleanup, not an evidence-drain
+                    # contract. Preserve its existing semantics and use the
+                    # collector/sink evidence snapshot to determine completeness.
+                    await self._stop_collector_safely()
+                finish_controller = getattr(
+                    self._controller_integration, "finish_experiment", None
+                )
+                if callable(finish_controller):
+                    try:
+                        await finish_controller(experiment_id)
+                    except Exception as exc:
+                        finalization_error = _failure_reason("controller_finalization_failed", exc)
+                try:
+                    if not await self._wait_for_metric_evidence(experiment_id):
+                        finalization_error = "Metric evidence remained buffered at finalization."
+                except Exception as exc:
+                    finalization_error = _failure_reason("metric_finalization_failed", exc)
+            else:
+                await self._stop_collector_safely()
             self._clear_active_state(experiment_id)
             evidence = self._evidence_for(experiment_id)
+            if finalization_error:
+                evidence = replace(
+                    evidence, incomplete=True, last_error=finalization_error
+                )
             stats_fn = getattr(self._collector, "stats", None)
             stats = stats_fn() if callable(stats_fn) else None
             summary_payload: Dict[str, Any] = {
@@ -631,6 +679,20 @@ class ExperimentLifecycle:
             rejected_count=evidence.rejected_count,
             last_error=evidence.last_error,
         )
+
+    async def _wait_for_metric_evidence(self, experiment_id: UUID) -> bool:
+        """Wait for the existing sink worker, never start a competing flush."""
+        status_fn = getattr(self._persistence_sink, "status_for_experiment", None)
+        if not callable(status_fn):
+            return True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while status_fn(experiment_id).buffer_size > 0:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(0.05, remaining))
+        return True
 
     def _evidence_for(self, experiment_id: UUID) -> _EvidenceSnapshot:
         collector_incomplete_fn = getattr(self._collector, "is_experiment_incomplete", None)

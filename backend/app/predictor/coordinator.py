@@ -94,6 +94,8 @@ class PredictionCoordinator:
         self._stop_timeout_seconds = stop_timeout_seconds
         self._clock = clock
         self._active_experiment_id: Optional[UUID] = None
+        self._draining_experiment_id: Optional[UUID] = None
+        self._processing_experiment_id: Optional[UUID] = None
         self._task: Optional[asyncio.Task[None]] = None
         self._stopping = False
         self._prediction_counts = {"available": 0, "unavailable": 0, "failed": 0}
@@ -151,18 +153,38 @@ class PredictionCoordinator:
     def start_experiment(self, experiment_id: UUID, _started_at: datetime) -> None:
         if not isinstance(experiment_id, UUID):
             raise ValueError("experiment_id must be a UUID")
+        if self._draining_experiment_id is not None:
+            raise RuntimeError("Prediction coordinator is finalizing an experiment")
         if self._active_experiment_id not in (None, experiment_id):
             raise RuntimeError("Prediction coordinator already has an active experiment")
         self._active_experiment_id = experiment_id
 
     def stop_experiment(self, experiment_id: UUID) -> None:
         if self._active_experiment_id == experiment_id:
-            if self._queue.qsize() > 0:
+            if self._queue.qsize() > 0 or self._processing_experiment_id == experiment_id:
                 self._mark_evidence_incomplete(
                     experiment_id,
                     "Pending prediction cycles remained when the experiment stopped.",
                 )
             self._active_experiment_id = None
+
+    async def finish_experiment(self, experiment_id: UUID) -> None:
+        """Drain accepted evidence at natural completion; never dispatch late actions."""
+        if self._active_experiment_id != experiment_id:
+            return
+        # Disable submissions and callbacks before the first await.
+        self._active_experiment_id = None
+        self._draining_experiment_id = experiment_id
+        try:
+            await asyncio.wait_for(self._queue.join(), timeout=self._stop_timeout_seconds)
+        except (TimeoutError, asyncio.CancelledError) as exc:
+            self._mark_evidence_incomplete(
+                experiment_id, "Prediction evidence finalization did not finish within its bound."
+            )
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+        finally:
+            self._draining_experiment_id = None
 
     def submit_cycle(
         self,
@@ -285,33 +307,46 @@ class PredictionCoordinator:
     async def _run(self) -> None:
         while True:
             cycle = await self._queue.get()
-            if cycle is None:
-                return
-            if self._active_experiment_id != cycle.experiment_id:
-                self._skipped_cycles_after_stop += 1
-                self._mark_evidence_incomplete(
-                    cycle.experiment_id,
-                    "Queued prediction cycle was skipped after experiment stop.",
-                )
-                continue
-            results: list[PredictionResult] = []
-            for target in cycle.targets:
-                started = time.perf_counter()
-                try:
-                    result = await asyncio.to_thread(self._predict, cycle, target)
-                except Exception as exc:
-                    self._inference_errors += 1
-                    result = self._failure_result(cycle, target, f"Inference error: {type(exc).__name__}")
-                elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
-                self._last_processing_latency_ms = elapsed_ms
-                self._total_processing_latency_ms += elapsed_ms
-                self._processed_predictions += 1
-                self._prediction_counts[result.status] += 1
-                if result.reason:
-                    self._reason_counts[result.reason] = self._reason_counts.get(result.reason, 0) + 1
-                results.append(result)
+            try:
+                if cycle is None:
+                    return
+                if cycle.experiment_id not in (
+                    self._active_experiment_id, self._draining_experiment_id
+                ):
+                    self._skipped_cycles_after_stop += 1
+                    self._mark_evidence_incomplete(
+                        cycle.experiment_id,
+                        "Queued prediction cycle was skipped after experiment stop.",
+                    )
+                    continue
+                self._processing_experiment_id = cycle.experiment_id
+                results: list[PredictionResult] = []
+                for target in cycle.targets:
+                    started = time.perf_counter()
+                    try:
+                        result = await asyncio.to_thread(self._predict, cycle, target)
+                    except Exception as exc:
+                        self._inference_errors += 1
+                        result = self._failure_result(cycle, target, f"Inference error: {type(exc).__name__}")
+                    elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
+                    self._last_processing_latency_ms = elapsed_ms
+                    self._total_processing_latency_ms += elapsed_ms
+                    self._processed_predictions += 1
+                    self._prediction_counts[result.status] += 1
+                    if result.reason:
+                        self._reason_counts[result.reason] = self._reason_counts.get(result.reason, 0) + 1
+                    results.append(result)
 
-            await self._persist_cycle(cycle, results)
+                await self._persist_cycle(cycle, results)
+            except (Exception, asyncio.CancelledError):
+                if cycle is not None:
+                    self._mark_evidence_incomplete(
+                        cycle.experiment_id, "Prediction cycle processing was interrupted."
+                    )
+                raise
+            finally:
+                self._processing_experiment_id = None
+                self._queue.task_done()
 
     async def _persist_cycle(
         self, cycle: _PredictionCycle, results: Sequence[PredictionResult]

@@ -156,6 +156,7 @@ class ControllerIntegration:
         self._started_reset_ids: set[UUID] = set()
         self._latest_reset_experiment_id: Optional[UUID] = None
         self._closed_experiment_ids: set[UUID] = set()
+        self._finalizing_experiment_ids: set[UUID] = set()
         self._seen_prediction_ids: set[UUID] = set()
         self._pending_tasks: dict[UUID, set[asyncio.Task[Any]]] = {}
 
@@ -218,20 +219,47 @@ class ControllerIntegration:
             self._latest_reset_experiment_id = experiment_id
             self._reset_gateway_limits_to_baseline(service_baselines)
 
-    def close_experiment(self, experiment_id: UUID) -> None:
-        """Close experiment controller state and reset limits only if it was latest start."""
+    def begin_finalization(self, experiment_id: UUID) -> None:
+        """Fence off late enforcement and reset live limits immediately."""
         if experiment_id in self._closed_experiment_ids:
             return
         self._closed_experiment_ids.add(experiment_id)
-
+        self._finalizing_experiment_ids.add(experiment_id)
         if self._latest_reset_experiment_id == experiment_id:
             self._latest_reset_experiment_id = None
             self._reset_gateway_limits_to_baseline()
 
+    def close_experiment(self, experiment_id: UUID) -> None:
+        """Close controller state and cancel outstanding work on abort/cleanup."""
+        self.begin_finalization(experiment_id)
+        if experiment_id not in self._finalizing_experiment_ids:
+            return
+        self._finalizing_experiment_ids.discard(experiment_id)
         self._controller.close_experiment(experiment_id)
         for task in tuple(self._pending_tasks.pop(experiment_id, ())):
             if not task.done():
                 task.cancel()
+
+    async def finish_experiment(self, experiment_id: UUID) -> None:
+        """Let already-started evidence writes finish without allowing new enforcement."""
+        self.begin_finalization(experiment_id)
+        try:
+            tasks = tuple(self._pending_tasks.get(experiment_id, ()))
+            if tasks:
+                done, pending = await asyncio.wait(tasks, timeout=5.0)
+                if pending or any(
+                    task.cancelled() or task.exception() is not None for task in done
+                ):
+                    self._mark_evidence_incomplete(
+                        experiment_id, "Controller evidence finalization did not finish."
+                    )
+        except asyncio.CancelledError:
+            self._mark_evidence_incomplete(
+                experiment_id, "Controller evidence finalization was interrupted."
+            )
+            raise
+        finally:
+            self.close_experiment(experiment_id)
 
     # ------------------------------------------------------------------ #
     # Non-blocking callback (called from prediction coordinator)           #

@@ -237,8 +237,12 @@ class MonitoringCollector:
             self._run_loop(), name="monitoring-collector"
         )
 
-    async def stop(self) -> None:
-        """Cancel and await the collection task cleanly without touching the sink."""
+    async def finish_experiment(self) -> None:
+        """Stop collecting and drain accepted prediction evidence on natural completion."""
+        await self.stop(drain_predictions=True)
+
+    async def stop(self, *, drain_predictions: bool = False) -> None:
+        """Cancel collection; only natural completion drains predictor work."""
         task = self._task
         experiment_id = self._experiment_id
         self._stopping = True
@@ -262,12 +266,23 @@ class MonitoringCollector:
                 except Exception as exc:
                     self._record_error("gateway_experiment_stop_failed", exc)
             observer_stop = getattr(self._cycle_observer, "stop_experiment", None)
-            if callable(observer_stop):
-                try:
+            observer_finish = getattr(self._cycle_observer, "finish_experiment", None)
+            try:
+                if drain_predictions and callable(observer_finish):
+                    await observer_finish(experiment_id)
+                elif callable(observer_stop):
                     observer_stop(experiment_id)
-                except Exception as exc:
-                    self._cycle_observer_errors += 1
-                    self._record_error("prediction_experiment_stop_failed", exc)
+            except Exception as exc:
+                self._cycle_observer_errors += 1
+                self._record_error("prediction_experiment_stop_failed", exc)
+                self._mark_incomplete(
+                    experiment_id, "Prediction observer finalization failed."
+                )
+                if callable(observer_stop):
+                    try:
+                        observer_stop(experiment_id)
+                    except Exception:
+                        pass
         self._stop_event = None
         self._experiment_id = None
 

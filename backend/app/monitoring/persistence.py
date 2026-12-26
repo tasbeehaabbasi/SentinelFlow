@@ -180,6 +180,7 @@ class BufferedMetricPersistenceSink:
             self._last_error = sanitize_db_error(exc)
             return
 
+        was_empty = not self._buffer
         for sample in items:
             try:
                 validated = (
@@ -217,7 +218,9 @@ class BufferedMetricPersistenceSink:
                 self._oldest_buffered_at = self._clock()
             self._buffer.append(validated)
 
-        if len(self._buffer) >= self._batch_size:
+        # An idle worker waits indefinitely until notified. Wake it on the
+        # first accepted row so the normal interval also flushes small batches.
+        if (was_empty and self._buffer) or len(self._buffer) >= self._batch_size:
             self.notify()
 
     def mark_evidence_incomplete(

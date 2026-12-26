@@ -476,3 +476,29 @@ def test_unavailable_sink_scopes_loss_to_the_affected_experiment():
     assert sink.status_for_experiment(exp_a).dropped_count == 1
     assert sink.status_for_experiment(exp_b).evidence_incomplete is False
     assert sink.status_for_experiment(exp_b).dropped_count == 0
+
+
+
+@pytest.mark.asyncio
+async def test_idle_worker_flushes_partial_batches_without_manual_notification():
+    writer = FakeWriter()
+    writer.on_write = asyncio.Event()
+    sink = BufferedMetricPersistenceSink(
+        writer, batch_size=50, flush_interval_seconds=0.02
+    )
+    exp_id = uuid4()
+    await sink.start()
+    try:
+        # Let the worker first enter its indefinite empty-buffer wait.
+        await asyncio.sleep(0)
+        for seq in (1, 2):
+            writer.on_write.clear()
+            sink.submit([_sample(seq, experiment_id=exp_id)])
+            await asyncio.wait_for(writer.on_write.wait(), timeout=2.0)
+            assert [r.metadata["seq"] for r in writer.written] == list(range(1, seq + 1))
+            assert sink.status_for_experiment(exp_id).buffer_size == 0
+            assert not sink.status_for_experiment(exp_id).evidence_incomplete
+            # The worker must wake again after returning to the idle state.
+            await asyncio.sleep(0)
+    finally:
+        await sink.stop()

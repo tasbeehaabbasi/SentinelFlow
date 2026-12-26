@@ -530,3 +530,80 @@ def test_batch_completion_after_stop_does_not_dispatch_into_next_experiment():
         assert coordinator.stats()["persistenceFailures"] == 0
 
     asyncio.run(scenario())
+
+
+def test_natural_completion_drains_queued_and_inflight_cycles_without_callbacks():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository()
+        callbacks = []
+        incomplete = []
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(),
+            repository=repo,
+            prediction_callback=callbacks.append,
+            evidence_incomplete_callback=lambda eid, reason: incomplete.append((eid, reason)),
+            clock=lambda: _utc(0.5),
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        coordinator.start()
+        try:
+            _submit_five_services(coordinator, experiment_id)
+            await asyncio.wait_for(repo.entered.wait(), timeout=5.0)
+            _submit_five_services(coordinator, experiment_id)
+            finishing = asyncio.create_task(coordinator.finish_experiment(experiment_id))
+            await asyncio.sleep(0)
+            assert not finishing.done()
+            assert coordinator.stats()["activeExperimentId"] is None
+            # Submission after closing the input is not accepted.
+            _submit_five_services(coordinator, experiment_id)
+            repo.release.set()
+            await asyncio.wait_for(finishing, timeout=5.0)
+            assert len(repo.batches) == 2
+            assert sum(len(batch) for batch in repo.batches) == 10
+            assert callbacks == []
+            assert incomplete == []
+            assert coordinator.stats()["queueSize"] == 0
+            assert coordinator.stats()["skippedCyclesAfterExperimentStop"] == 0
+            # Next experiment is not blocked by a completed drain.
+            coordinator.start_experiment(uuid4(), _utc())
+        finally:
+            repo.release.set()
+            await coordinator.stop()
+
+    asyncio.run(scenario())
+
+
+def test_natural_completion_timeout_keeps_evidence_incomplete_and_callbacks_closed():
+    async def scenario() -> None:
+        experiment_id = uuid4()
+        repo = _BatchPredictionRepository()
+        callbacks = []
+        incomplete = []
+        coordinator = PredictionCoordinator(
+            predictor=_Predictor(),
+            repository=repo,
+            prediction_callback=callbacks.append,
+            evidence_incomplete_callback=lambda eid, reason: incomplete.append((eid, reason)),
+            clock=lambda: _utc(0.5),
+            stop_timeout_seconds=0.05,
+        )
+        coordinator.start_experiment(experiment_id, _utc())
+        coordinator.start()
+        try:
+            _submit_five_services(coordinator, experiment_id)
+            await asyncio.wait_for(repo.entered.wait(), timeout=5.0)
+            assert coordinator.stats()["queueSize"] == 0  # In flight, not queued.
+            await coordinator.finish_experiment(experiment_id)
+            assert incomplete == [(
+                experiment_id, "Prediction evidence finalization did not finish within its bound."
+            )]
+            assert callbacks == []
+            repo.release.set()
+            await asyncio.wait_for(coordinator._queue.join(), timeout=5.0)
+            assert callbacks == []
+        finally:
+            repo.release.set()
+            await coordinator.stop()
+
+    asyncio.run(scenario())
