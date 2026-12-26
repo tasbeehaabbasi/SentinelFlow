@@ -1,6 +1,6 @@
+import { useState } from "react";
 import { PageHeader, StatusBadge } from "../components/ui/InnerPagePrimitives";
 import { DetailedPredictionRecordsTable } from "../components/predictions/DetailedPredictionRecordsTable";
-import { HistoricalMetricRelationshipsSection } from "../components/predictions/HistoricalMetricRelationshipsSection";
 import { LatestRiskEstimateCard } from "../components/predictions/LatestRiskEstimateCard";
 import { PredictionEngineStatusPanel } from "../components/predictions/PredictionEngineStatusPanel";
 import { PredictionHistoryPanel } from "../components/predictions/PredictionHistoryPanel";
@@ -11,7 +11,11 @@ interface PredictionsPageProps {
   onNavigate?: (href: string) => void;
 }
 
+type PredictionsTab = "history" | "records";
+
 export function PredictionsPage(_props: PredictionsPageProps = {}) {
+  const [activeTab, setActiveTab] = useState<PredictionsTab>("history");
+
   const {
     health,
     healthError,
@@ -22,107 +26,106 @@ export function PredictionsPage(_props: PredictionsPageProps = {}) {
     serviceRiskBreakdown,
     filters,
     setFilters,
-    experiments,
-    experimentsLoading,
-    experimentsError,
-    selectedExperimentId,
-    setSelectedExperimentId,
-    selectedServiceKey,
-    setSelectedServiceKey,
-    gatewaySamples,
-    serviceSamples,
-    metricsLoading,
-    metricsError,
-    measuredFeatures,
-    measuredFeaturesError,
-    experimentResults,
-    resultsLoading,
-    resultsError,
-    refreshMetrics,
   } = usePredictiveIntelligence();
 
   const predictionLive = predictionAvailability.enabled && engineStatus.available;
 
   return (
     <div className="min-h-screen bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
-      <main>
-        <div className="mx-auto max-w-[1440px] space-y-6 px-4 pt-6 pb-8 sm:px-6 lg:px-8">
-          <PageHeader
-            eyebrow="03 · Predictions"
-            title="Predictive Intelligence"
-            description="ML-powered degradation forecasting and risk estimation."
-            actions={
-              <>
-                <StatusBadge
-                  tone={predictionLive ? "healthy" : "neutral"}
-                  label={predictionLive ? "Prediction API: Available" : "Prediction API: Pending Backend"}
-                />
-                <StatusBadge
-                  tone={health ? "healthy" : healthError ? "danger" : "neutral"}
-                  label={
-                    health
-                      ? `Monitoring: ${health.status}`
-                      : healthError
-                        ? "Monitoring: Unavailable"
-                        : "Monitoring: Connecting…"
-                  }
-                />
-              </>
-            }
-          />
-
-          <LatestRiskEstimateCard
-            prediction={latestPrediction}
-            apiAvailable={predictionAvailability.enabled}
-            availabilityReason={predictionAvailability.reason}
-          />
-
-          <PredictionEngineStatusPanel status={engineStatus} />
-
-          <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
-            <div className="lg:col-span-7">
-              <PredictionHistoryPanel
-                predictions={predictionHistory}
-                filters={filters}
-                onChangeFilters={setFilters}
-                apiAvailable={predictionAvailability.enabled}
+      <main className="mx-auto max-w-[1180px] space-y-6 px-6 pt-8 pb-20">
+        <PageHeader
+          eyebrow="03 · Predictions"
+          title="Predictive Intelligence"
+          description="ML-powered degradation forecasting and risk estimation."
+          actions={
+            <>
+              <StatusBadge
+                tone={predictionLive ? "healthy" : "neutral"}
+                label={predictionLive ? "Prediction service: Connected" : "Prediction service: Not connected"}
               />
-            </div>
-            <div className="lg:col-span-5">
-              <ServiceSpecificRiskPanel
-                items={serviceRiskBreakdown}
-                apiAvailable={predictionAvailability.enabled}
+              <StatusBadge
+                tone={health ? "healthy" : healthError ? "danger" : "neutral"}
+                label={
+                  health
+                    ? `Monitoring: ${health.status}`
+                    : healthError
+                      ? "Monitoring: Unavailable"
+                      : "Monitoring: Connecting…"
+                }
               />
-            </div>
+            </>
+          }
+        />
+
+        {/* Hero risk card with gauge beside model/engine status */}
+        <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <LatestRiskEstimateCard
+              prediction={latestPrediction}
+              apiAvailable={predictionAvailability.enabled}
+              availabilityReason={predictionAvailability.reason}
+            />
+          </div>
+          <div className="lg:col-span-5">
+            <PredictionEngineStatusPanel status={engineStatus} />
+          </div>
+        </div>
+
+        {/* Five compact service risk tiles */}
+        <ServiceSpecificRiskPanel
+          items={serviceRiskBreakdown}
+          apiAvailable={predictionAvailability.enabled}
+        />
+
+        {/* Tabs for History and Records (metric relationship charts moved to Analytics) */}
+        <section aria-label="Prediction History and Records" className="space-y-4 pt-2">
+          <div
+            role="tablist"
+            aria-label="Prediction views"
+            className="flex flex-wrap gap-2"
+          >
+            {(
+              [
+                { id: "history", label: "Prediction History" },
+                { id: "records", label: `Records (${predictionHistory.length})` },
+              ] as const
+            ).map((tab) => {
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`cursor-pointer rounded-full border px-4 py-2 font-['IBM_Plex_Mono',monospace] text-xs transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-white ${
+                    selected
+                      ? "border-white bg-white font-medium text-black"
+                      : "border-white/25 bg-[#0a0a0ce6] text-white hover:border-white/60"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
 
-          <HistoricalMetricRelationshipsSection
-            experiments={experiments}
-            experimentsLoading={experimentsLoading}
-            experimentsError={experimentsError}
-            selectedExperimentId={selectedExperimentId}
-            onSelectExperimentId={setSelectedExperimentId}
-            selectedServiceKey={selectedServiceKey}
-            onSelectServiceKey={setSelectedServiceKey}
-            gatewaySamples={gatewaySamples}
-            serviceSamples={serviceSamples}
-            loading={metricsLoading}
-            error={metricsError}
-            measuredFeatures={measuredFeatures}
-            measuredFeaturesError={measuredFeaturesError}
-            experimentResults={experimentResults}
-            resultsLoading={resultsLoading}
-            resultsError={resultsError}
-            onRefresh={() => {
-              void refreshMetrics();
-            }}
-          />
+          {activeTab === "history" && (
+            <PredictionHistoryPanel
+              predictions={predictionHistory}
+              filters={filters}
+              onChangeFilters={setFilters}
+              apiAvailable={predictionAvailability.enabled}
+            />
+          )}
 
-          <DetailedPredictionRecordsTable
-            records={predictionHistory}
-            apiAvailable={predictionAvailability.enabled}
-          />
-        </div>
+          {activeTab === "records" && (
+            <DetailedPredictionRecordsTable
+              records={predictionHistory}
+              apiAvailable={predictionAvailability.enabled}
+            />
+          )}
+        </section>
       </main>
     </div>
   );

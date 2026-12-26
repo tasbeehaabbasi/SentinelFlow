@@ -124,9 +124,9 @@ export function SimulationComparisonSection({
                           {exp.status}
                         </span>
                       </div>
-                      <p className="mt-0.5 truncate text-[11px] text-zinc-400">{exp.name}</p>
+                      <p className="mt-0.5 break-words text-[11px] text-zinc-400">{exp.name}</p>
 
-                      <dl className="mt-3 grid grid-cols-2 gap-2.5 text-xs tabular-nums">
+                      <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5 text-xs tabular-nums">
                         <div>
                           <dt className="text-[10px] text-zinc-400 uppercase">Avg Latency</dt>
                           <dd className="mt-0.5 font-semibold text-white">
@@ -180,7 +180,7 @@ export function SimulationComparisonSection({
                     return (
                       <div key={exp.id} className="space-y-1">
                         <div className="flex justify-between text-[11px] text-zinc-200">
-                          <span className="truncate font-medium">
+                          <span className="min-w-0 break-words font-medium">
                             {SCENARIO_TITLE_BY_KEY[exp.scenarioKey]}
                           </span>
                           <span className="tabular-nums text-zinc-400">

@@ -61,7 +61,7 @@ export function DetailedPredictionRecordsTable({
                     <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
                       {apiAvailable
                         ? "Rows appear after the predictor persists PredictionResult records."
-                        : "The predictions table and GET /api/v1/predictions are still being implemented. This log stays empty until those records exist."}
+                        : "Prediction service not connected. This log stays empty until prediction records exist."}
                     </p>
                   </div>
                 </td>

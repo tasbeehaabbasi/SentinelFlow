@@ -34,7 +34,7 @@ export function getPredictionApiAvailability(): PredictionApiAvailability {
   }
   return {
     enabled: false,
-    reason: "Awaiting backend HTTP endpoints (/api/v1/predictions*)",
+    reason: "Prediction service not connected",
   };
 }
 
@@ -84,7 +84,7 @@ export async function fetchPredictionEngineStatus(
       modelVersion: null,
       lastSuccessfulPredictionAt: null,
       requestStatus: "pending_api",
-      error: "GET /api/v1/predictions/status is not mounted yet.",
+      error: "Prediction service not connected.",
     };
   }
   const res = await fetch("/api/v1/predictions/status", { signal });

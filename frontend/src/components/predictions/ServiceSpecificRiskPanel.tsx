@@ -28,23 +28,23 @@ export function ServiceSpecificRiskPanel({
   return (
     <section
       aria-label="Service-Specific Risk"
-      className="flex h-full flex-col rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5"
+      className="flex flex-col rounded-[20px] border border-white/12 bg-[#0a0a0ce6] p-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/15 pb-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/12 pb-3">
         <div>
-          <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
+          <span className="font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.18em] text-zinc-400 uppercase">
             Service-Specific Risk
           </span>
-          <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">
+          <h2 className="mt-1 font-['Space_Grotesk',sans-serif] text-lg font-medium tracking-[-0.02em] text-white">
             Per-service breakdown
           </h2>
         </div>
-        <span className="text-[11px] text-zinc-400">
+        <span className="font-['IBM_Plex_Mono',monospace] text-[11px] text-zinc-400">
           {apiAvailable ? "Independent scores" : "Pending per-service predictions"}
         </span>
       </div>
 
-      <div className="mt-3 space-y-2">
+      <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3">
         {items.map((item) => {
           const config = CONSTELLATION_SERVICES.find((service) => service.id === item.serviceKey);
           const latest = item.latest;
@@ -66,11 +66,11 @@ export function ServiceSpecificRiskPanel({
             <article
               key={item.serviceKey}
               data-service-risk-row={item.serviceKey}
-              className="rounded-xl border border-white/15 bg-black/75 px-3.5 py-2.5"
+              className="flex flex-col justify-between rounded-xl border border-white/12 bg-black/75 p-3.5"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-white">{item.displayName}</p>
+                  <p className="break-words text-sm font-semibold text-white">{item.displayName}</p>
                   <p className="mt-0.5 text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
                     {item.serviceKey}
                     {config ? ` · ${PRIORITY_LABEL[config.priority]} priority` : ""}
@@ -99,18 +99,18 @@ export function ServiceSpecificRiskPanel({
                 />
               </div>
 
-              <dl className="mt-2 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
-                <div>
+              <dl className="mt-3 divide-y divide-white/10 text-[11px] tabular-nums">
+                <div className="flex items-baseline justify-between gap-2 py-1.5">
                   <dt className="text-zinc-400">Previous</dt>
                   <dd className="font-medium text-zinc-200">
                     {formatRiskPercent(item.previousRiskScore)}
                   </dd>
                 </div>
-                <div>
+                <div className="flex items-baseline justify-between gap-2 py-1.5">
                   <dt className="text-zinc-400">Change</dt>
                   <dd className="font-medium text-zinc-200">{formatRiskDelta(item.riskDelta)}</dd>
                 </div>
-                <div className="text-right">
+                <div className="flex items-baseline justify-between gap-2 pt-1.5">
                   <dt className="text-zinc-400">Updated</dt>
                   <dd className="font-medium text-zinc-200">{formatUtcTime(item.latest?.createdAt)}</dd>
                 </div>

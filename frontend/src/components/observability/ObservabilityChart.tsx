@@ -128,15 +128,15 @@ export function ObservabilityChart({
 
   return (
     <div
-      className={`flex min-h-0 flex-col border border-white/15 bg-[#0a0a0ad9] p-3.5 ${className}`}
+      className={`flex min-h-0 flex-col rounded-[20px] border border-white/12 bg-[#0a0a0ce6] p-5 ${className}`}
     >
       <div className="mb-2 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="truncate font-['IBM_Plex_Sans',system-ui,sans-serif] text-[13px] font-medium text-white">
+          <h3 className="break-words font-['IBM_Plex_Sans',system-ui,sans-serif] text-[13px] font-medium text-white">
             {title}
           </h3>
           {subtitle && (
-            <p className="mt-0.5 truncate text-[11px] text-zinc-400">{subtitle}</p>
+            <p className="mt-0.5 break-words text-[11px] text-zinc-400">{subtitle}</p>
           )}
         </div>
         <div className="shrink-0 text-right">
@@ -181,7 +181,7 @@ export function ObservabilityChart({
         </div>
       )}
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center border border-white/10 bg-black/70">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center rounded-xl border border-white/10 bg-black/70">
         {loading ? (
           <p className="text-xs text-zinc-400">Loading backend telemetry…</p>
         ) : error ? (

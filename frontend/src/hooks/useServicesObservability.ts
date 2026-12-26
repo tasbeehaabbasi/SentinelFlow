@@ -96,7 +96,7 @@ export function useServicesObservability() {
           };
         } catch (err) {
           const message =
-            err instanceof Error ? err.message : "Metrics endpoint unavailable.";
+            err instanceof Error ? err.message : "Metrics service unavailable.";
           return {
             serviceKey: svc.id,
             serviceId: svc.backendServiceId,

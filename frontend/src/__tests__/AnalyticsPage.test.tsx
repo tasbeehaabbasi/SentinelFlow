@@ -159,8 +159,9 @@ describe("AnalyticsPage", () => {
 
     render(<AnalyticsPage />);
     expect(screen.getByRole("heading", { name: "Analytics" })).toBeInTheDocument();
-    expect(screen.getByText("Fixed versus adaptive outcomes")).toBeInTheDocument();
-    expect(screen.getByText("Data Not Available")).toBeInTheDocument();
+    expect(screen.getByText("Fixed versus adaptive runs")).toBeInTheDocument();
+    expect(screen.getByText("Fixed baseline policy")).toBeInTheDocument();
+    expect(screen.getByLabelText("Historical Metric Relationships")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText("Latency increased during the selected interval.")).toBeInTheDocument();

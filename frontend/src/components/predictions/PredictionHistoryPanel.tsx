@@ -57,7 +57,7 @@ export function PredictionHistoryPanel({
         </span>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+      <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2">
         <select
           aria-label="Filter by time range"
           value={filters.timeRange}
@@ -206,12 +206,12 @@ export function PredictionHistoryPanel({
               <p className="text-sm font-medium text-zinc-200">
                 {apiAvailable
                   ? "No prediction samples match these filters"
-                  : "Prediction series awaiting backend API"}
+                  : "Prediction service not connected"}
               </p>
-              <p className="mt-1.5 text-xs leading-relaxed text-white/50">
+              <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
                 {apiAvailable
                   ? "Recorded risk scores will plot on this frame. Empty results are not drawn as zero."
-                  : "GET /api/v1/predictions is not mounted yet. The axis is a scale only — no risk values are invented."}
+                  : "The axis is a scale only — no risk values are invented until predictions connect."}
               </p>
             </div>
           </div>
@@ -219,7 +219,7 @@ export function PredictionHistoryPanel({
       </div>
       <p className="mt-2 text-[11px] text-zinc-400">
         {validPoints.length} predicted samples
-        {apiAvailable ? "" : " · filters are armed for the history endpoint"}
+        {apiAvailable ? "" : " · filters ready when predictions connect"}
       </p>
     </section>
   );

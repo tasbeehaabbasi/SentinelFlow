@@ -1,6 +1,7 @@
 import { Ban, CheckCircle2, Clock, HelpCircle, XCircle } from "lucide-react";
 import { CONSTELLATION_SERVICES } from "../../types/constellation";
 import type { ControllerDecisionDto } from "../../types/controller";
+import { EyebrowLabel, FlowChain, SurfaceCard } from "../ui/InnerPagePrimitives";
 import { formatAction, formatRate, formatUtc } from "./controllerFormat";
 
 interface LatestDecisionCardProps {
@@ -27,24 +28,27 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
             ? Clock
             : HelpCircle;
   const outcomeLabel = statusNorm ? statusNorm.charAt(0).toUpperCase() + statusNorm.slice(1) : "—";
+  const terminalStep =
+    statusNorm === "applied"
+      ? "Applied"
+      : statusNorm === "rejected"
+        ? "Rejected"
+        : statusNorm === "failed"
+          ? "Failed"
+          : "Applied / Rejected / Failed";
 
   return (
-    <section
-      aria-label="Latest Controller Decision"
-      className="relative overflow-hidden rounded-2xl border border-white/25 bg-[#0a0a0ad9] p-6 sm:p-7"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[10px] font-medium tracking-[0.2em] text-white uppercase">
-          Latest controller decision
-        </span>
-        <span className="rounded-full border border-white/35 bg-white/35 px-2.5 py-0.5 text-[10px] font-medium tracking-[0.08em] text-white uppercase">
+    <SurfaceCard asMotion={false} aria-label="Latest Controller Decision" className="h-full">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <EyebrowLabel>Latest controller decision</EyebrowLabel>
+        <span className="rounded-full border border-white/25 bg-white/10 px-3 py-1 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.12em] text-white uppercase">
           {hasDecision ? formatAction(decision.action) : "Awaiting controller integration"}
         </span>
       </div>
 
       <p
         data-testid="latest-decision-action"
-        className={`mt-3 text-4xl font-semibold tracking-[-0.04em] sm:text-5xl ${
+        className={`mt-4 font-['Space_Grotesk',sans-serif] text-4xl font-semibold tracking-[-0.04em] sm:text-5xl ${
           hasDecision ? "text-white" : "text-white/35"
         }`}
       >
@@ -58,7 +62,14 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
             : "No decision is shown until the controller API confirms one. Experiment policy mode is not treated as a decision."}
       </p>
 
-      <dl className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+      <div className="mt-5 rounded-xl border border-white/10 bg-black/60 p-4">
+        <p className="mb-3 font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.16em] text-zinc-400 uppercase">
+          Decision enforcement flow
+        </p>
+        <FlowChain steps={["Proposed", "Validated", terminalStep]} />
+      </div>
+
+      <dl className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
         <Field label="Target service" value={service?.displayName ?? "—"} />
         <Field label="Decision timestamp" value={formatUtc(decision?.createdAt)} />
         <Field
@@ -71,23 +82,27 @@ export function LatestDecisionCard({ decision, apiAvailable }: LatestDecisionCar
         />
         <Field label="Previous rate limit" value={formatRate(decision?.previousRateLimitRps)} />
         <Field label="Proposed rate limit" value={formatRate(decision?.proposedRateLimitRps)} />
-        <div className="rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
-          <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">Result</dt>
-          <dd className="mt-1 flex items-center gap-1.5 truncate text-sm font-semibold text-white">
+        <div className="min-w-0 rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
+          <dt className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
+            Result
+          </dt>
+          <dd className="mt-1 flex items-center gap-1.5 break-words text-sm font-semibold text-white">
             <OutcomeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{outcomeLabel}</span>
           </dd>
         </div>
       </dl>
-    </section>
+    </SurfaceCard>
   );
 }
 
 function Field({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
-      <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">{label}</dt>
-      <dd className="mt-1 truncate text-sm font-semibold text-white">{value}</dd>
+    <div className="min-w-0 rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
+      <dt className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
+        {label}
+      </dt>
+      <dd className="mt-1 break-words text-sm font-semibold text-zinc-100 tabular-nums">{value}</dd>
     </div>
   );
 }

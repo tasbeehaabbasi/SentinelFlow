@@ -80,11 +80,11 @@ export function CurrentConditionsSection({
               : "No monitoring samples for this service yet."}
       </p>
 
-      <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+      <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
         {tiles.map((tile) => (
-          <div key={tile.label} className="rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
+          <div key={tile.label} className="min-w-0 rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
             <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">{tile.label}</dt>
-            <dd className="mt-1 text-sm font-semibold text-white tabular-nums">{tile.value}</dd>
+            <dd className="mt-1 break-words text-sm font-semibold text-white tabular-nums">{tile.value}</dd>
           </div>
         ))}
       </dl>

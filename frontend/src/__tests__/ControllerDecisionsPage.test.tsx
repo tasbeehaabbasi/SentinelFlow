@@ -109,17 +109,16 @@ describe("ControllerDecisionsPage", () => {
     render(<ControllerDecisionsPage />);
 
     expect(screen.getByRole("heading", { name: "Controller Decisions" })).toBeInTheDocument();
-    expect(screen.getByText("Controller API: Pending")).toBeInTheDocument();
+    expect(screen.getAllByText("Awaiting controller integration").length).toBeGreaterThan(0);
     expect(screen.getByTestId("latest-decision-action")).toHaveTextContent("—");
-    expect(screen.getByText("Awaiting controller integration.")).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByText("Burst adaptive")).toBeInTheDocument();
-      expect(screen.getAllByText("adaptive").length).toBeGreaterThan(0);
+      expect(screen.getByText(/Burst adaptive/)).toBeInTheDocument();
+      expect(screen.getAllByText(/adaptive/).length).toBeGreaterThan(0);
       expect(screen.getAllByText("64 ms").length).toBeGreaterThan(0);
     });
 
-    expect(screen.getByText(/does not mean the controller is applying changes/)).toBeInTheDocument();
+    expect(screen.getByText(/Experiment policy mode is not treated as a decision/)).toBeInTheDocument();
     expect(document.querySelector('[data-control-service="identity"]')).not.toBeNull();
     expect(document.querySelector('[data-control-service="heavy_compute"]')).not.toBeNull();
     expect(screen.getByText("80 RPS")).toBeInTheDocument();

@@ -43,9 +43,9 @@ export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
   return (
     <section
       aria-label="Real-Time System Health Monitor"
-      className="w-full border border-white/15 bg-[#0a0a0ad9] px-4 py-3"
+      className="w-full rounded-[20px] border border-white/12 bg-[#0a0a0ce6] px-5 py-4"
     >
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.18em] text-zinc-300 uppercase">
           Real-Time System Health
         </span>
@@ -60,9 +60,9 @@ export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
         </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
         <div
-          className={`flex flex-col justify-between border bg-black/75 px-3.5 py-2.5 ${statusMeta.border}`}
+          className={`flex flex-col justify-between rounded-xl border bg-black/75 px-3.5 py-2.5 ${statusMeta.border}`}
         >
           <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Gateway Status
@@ -75,7 +75,7 @@ export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
           </div>
         </div>
 
-        <div className="flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5">
+        <div className="flex flex-col justify-between rounded-xl border border-white/12 bg-black/75 px-3.5 py-2.5">
           <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Processing Rate
           </span>
@@ -85,7 +85,7 @@ export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
           </p>
         </div>
 
-        <div className="flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5">
+        <div className="flex flex-col justify-between rounded-xl border border-white/12 bg-black/75 px-3.5 py-2.5">
           <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Active Requests
           </span>
@@ -94,7 +94,7 @@ export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
           </p>
         </div>
 
-        <div className="flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5">
+        <div className="flex flex-col justify-between rounded-xl border border-white/12 bg-black/75 px-3.5 py-2.5">
           <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             Rejected Requests
           </span>
@@ -103,7 +103,7 @@ export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
           </p>
         </div>
 
-        <div className="col-span-2 flex flex-col justify-between border border-white/15 bg-black/75 px-3.5 py-2.5 sm:col-span-1">
+        <div className="col-span-2 flex flex-col justify-between rounded-xl border border-white/12 bg-black/75 px-3.5 py-2.5 sm:col-span-1">
           <span className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.1em] text-zinc-400 uppercase">
             System Latency
           </span>

@@ -9,6 +9,7 @@ import {
 } from "../../types/simulation";
 import type { MeasuredFeatureWindow } from "../../hooks/usePredictiveIntelligence";
 import { ObservabilityChart } from "../observability/ObservabilityChart";
+import { ActionButton, EyebrowLabel, SurfaceCard } from "../ui/InnerPagePrimitives";
 import { formatMeasured, formatUtc } from "./predictionFormat";
 
 interface HistoricalMetricRelationshipsSectionProps {
@@ -51,10 +52,10 @@ export function HistoricalMetricRelationshipsSection({
   onRefresh,
 }: HistoricalMetricRelationshipsSectionProps) {
   const emptyGateway = error
-    ? "Monitoring endpoint returned an error."
+    ? "Monitoring data unavailable right now."
     : "No persisted gateway samples for this selection.";
   const emptyService = error
-    ? "Monitoring endpoint returned an error."
+    ? "Monitoring data unavailable right now."
     : "No persisted service CPU samples for this selection.";
 
   const rpsLatencyPoints = gatewaySamples
@@ -71,22 +72,17 @@ export function HistoricalMetricRelationshipsSection({
   const maxLatency = Math.max(50, ...rpsLatencyPoints.map((point) => point.latencyMs * 1.15));
 
   return (
-    <section
-      aria-label="Historical Metric Relationships"
-      className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5"
-    >
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/15 pb-3.5">
+    <SurfaceCard asMotion={false} aria-label="Historical Metric Relationships">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/12 pb-3.5">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
-              Historical Metric Relationships
-            </span>
-            <span className="rounded-full border border-white/15 bg-white/35 px-2 py-0.5 text-[10px] font-medium text-white uppercase">
+            <EyebrowLabel>Historical Metric Relationships</EyebrowLabel>
+            <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium text-white uppercase">
               Measured
             </span>
           </div>
-          <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">
-            Observed conditions the model will read
+          <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
+            Observed conditions and feature relationships
           </h2>
           <p className="mt-0.5 max-w-2xl text-xs leading-relaxed text-zinc-400">
             CPU, latency, throughput, error rate, and queue depth come from the monitoring APIs.
@@ -99,7 +95,7 @@ export function HistoricalMetricRelationshipsSection({
             aria-label="Select monitoring service"
             value={selectedServiceKey}
             onChange={(event) => onSelectServiceKey(event.target.value as ConstellationServiceId)}
-            className="rounded-lg border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
+            className="rounded-xl border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
           >
             {CONSTELLATION_SERVICES.map((service) => (
               <option key={service.id} value={service.id}>
@@ -112,7 +108,7 @@ export function HistoricalMetricRelationshipsSection({
             aria-label="Select experiment run"
             value={selectedExperimentId}
             onChange={(event) => onSelectExperimentId(event.target.value)}
-            className="max-w-[260px] rounded-lg border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
+            className="max-w-[260px] rounded-xl border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
           >
             <option value="service-latest">Latest service window</option>
             {experiments.map((experiment) => (
@@ -122,14 +118,10 @@ export function HistoricalMetricRelationshipsSection({
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-white/15 hover:text-white"
-          >
+          <ActionButton type="button" onClick={onRefresh}>
             <RefreshCw className={`h-3.5 w-3.5 text-white ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
-          </button>
+          </ActionButton>
         </div>
       </div>
 
@@ -147,7 +139,7 @@ export function HistoricalMetricRelationshipsSection({
         ) : experimentsError ? (
           <p className="text-xs text-zinc-200">{experimentsError}</p>
         ) : (
-          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
             {SIMULATION_SCENARIOS.map((scenario) => {
               const runs = experiments.filter((experiment) => experiment.scenarioKey === scenario.key);
               const latest = [...runs].sort(
@@ -156,13 +148,13 @@ export function HistoricalMetricRelationshipsSection({
               return (
                 <div
                   key={scenario.key}
-                  className="rounded-xl border border-white/15 bg-black/75 px-3 py-2.5"
+                  className="min-w-0 rounded-xl border border-white/15 bg-black/75 px-3 py-2.5"
                 >
-                  <p className="truncate text-xs font-semibold text-white">{scenario.title}</p>
-                  <p className="mt-1 text-[11px] text-white/50 tabular-nums">
+                  <p className="break-words text-xs font-semibold text-white">{scenario.title}</p>
+                  <p className="mt-1 text-[11px] text-zinc-400 tabular-nums">
                     {runs.length} {runs.length === 1 ? "run" : "runs"}
                   </p>
-                  <p className="mt-0.5 truncate text-[10px] tracking-[0.08em] text-white/35 uppercase">
+                  <p className="mt-0.5 break-words text-[10px] tracking-[0.08em] text-zinc-500 uppercase">
                     {latest ? latest.status : "No runs"}
                   </p>
                 </div>
@@ -178,7 +170,7 @@ export function HistoricalMetricRelationshipsSection({
             Latest measured feature window
           </p>
           <p className="text-[11px] text-zinc-400">
-            GET /api/v1/metrics/latest
+            Latest metrics snapshot
             {measuredFeatures?.observedAt ? ` · ${formatUtc(measuredFeatures.observedAt)}` : ""}
             {measuredFeatures?.stale ? " · stale" : ""}
           </p>
@@ -186,7 +178,7 @@ export function HistoricalMetricRelationshipsSection({
         {measuredFeaturesError ? (
           <p className="mt-3 text-xs text-zinc-200">{measuredFeaturesError}</p>
         ) : (
-          <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+          <dl className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
             <Feature label="CPU utilization" value={formatMeasured(measuredFeatures?.cpu ?? null, 1, "%")} />
             <Feature label="Response latency" value={formatMeasured(measuredFeatures?.latencyMs ?? null, 0, "ms")} />
             <Feature label="Requests / sec" value={formatMeasured(measuredFeatures?.rps ?? null, 1)} />
@@ -290,7 +282,7 @@ export function HistoricalMetricRelationshipsSection({
           className="h-[220px]"
         />
 
-        <div className="flex h-[220px] flex-col rounded-xl border border-white/15 bg-[#0a0a0ad9] p-3.5">
+        <div className="flex h-[220px] flex-col rounded-[20px] border border-white/15 bg-[#0a0a0ad9] p-4">
           <div className="mb-2 flex items-start justify-between gap-2">
             <div>
               <h3 className="text-[13px] font-semibold text-white">Requests/sec vs. latency</h3>
@@ -332,7 +324,7 @@ export function HistoricalMetricRelationshipsSection({
 
         <div
           aria-label="Reserved Prediction Overlay"
-          className="flex min-h-[220px] flex-col justify-between rounded-xl border border-white/15 bg-[#0a0a0ad9] p-4 lg:col-span-2"
+          className="flex min-h-[220px] flex-col justify-between rounded-[20px] border border-white/15 bg-[#0a0a0ad9] p-5 lg:col-span-2"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -361,13 +353,13 @@ export function HistoricalMetricRelationshipsSection({
             <div className="rounded-lg border border-dashed border-white/15 bg-black/75 px-4 py-5 text-center">
               <p className="text-xs font-medium text-zinc-200">No predicted series to overlay</p>
               <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
-                This frame connects when GET /api/v1/predictions returns real risk scores. It will not draw a stand-in curve.
+                This frame connects when the prediction service returns real risk scores. It will not draw a stand-in curve.
               </p>
             </div>
           </div>
         </div>
       </div>
-    </section>
+    </SurfaceCard>
   );
 }
 

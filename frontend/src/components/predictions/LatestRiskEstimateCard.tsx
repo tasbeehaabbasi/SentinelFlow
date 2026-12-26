@@ -151,7 +151,7 @@ export function LatestRiskEstimateCard({
           </div>
         </div>
 
-        <dl className="grid w-full grid-cols-2 gap-2.5 sm:grid-cols-3 xl:w-[520px]">
+        <dl className="grid w-full grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
           <Meta label="Risk classification" value={classificationText(prediction)} />
           <Meta label="Prediction horizon" value={PREDICTION_HORIZON_LABEL} accent />
           <Meta label="Associated service" value={matchedService?.displayName ?? "—"} />
@@ -159,7 +159,7 @@ export function LatestRiskEstimateCard({
             label="Prediction status"
             value={prediction ? prediction.status : apiAvailable ? "unavailable" : "pending"}
           />
-          <Meta label="Prediction timestamp" value={formatUtc(prediction?.createdAt)} wide />
+          <Meta label="Prediction timestamp" value={formatUtc(prediction?.createdAt)} />
           <Meta
             label="Model version"
             value={prediction?.modelVersion ?? "—"}
@@ -175,24 +175,18 @@ function Meta({
   label,
   value,
   accent = false,
-  wide = false,
   mono = false,
 }: {
   label: string;
   value: string;
   accent?: boolean;
-  wide?: boolean;
   mono?: boolean;
 }) {
   return (
-    <div
-      className={`rounded-xl border border-white/15 bg-black/75 px-3 py-2.5 ${
-        wide ? "col-span-2 sm:col-span-2" : ""
-      }`}
-    >
+    <div className="min-w-0 rounded-xl border border-white/15 bg-black/75 px-3 py-2.5">
       <dt className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">{label}</dt>
       <dd
-        className={`mt-1 truncate text-sm font-semibold ${
+        className={`mt-1 break-words text-sm font-semibold ${
           accent ? "text-white" : "text-white"
         } ${mono ? "font-mono text-xs font-medium" : ""}`}
       >

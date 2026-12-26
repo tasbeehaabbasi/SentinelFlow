@@ -33,39 +33,27 @@ describe("ServicesPage & 5 Real Service Dashboards", () => {
     ]);
   });
 
-  it("renders all five service dashboards in ServicesPage with Identity first and smooth scroll on card click", () => {
+  it("renders one active service dashboard at a time with Identity first and switches via selector pills", () => {
     const { container } = render(<ServicesPage />);
-    const sections = Array.from(
+    const initialSections = Array.from(
       container.querySelectorAll("[data-service-dashboard]"),
     ).map((el) => el.getAttribute("data-service-dashboard"));
 
-    expect(sections).toEqual([
-      "identity",
-      "core_api",
-      "query",
-      "worker",
-      "heavy_compute",
-    ]);
+    expect(initialSections).toEqual(["identity"]);
 
-    const layoutVariants = Array.from(
-      container.querySelectorAll("[data-layout-variant]"),
-    ).map((el) => el.getAttribute("data-layout-variant"));
-
-    expect(layoutVariants).toEqual([
-      "identity",
-      "core_api",
-      "query",
-      "worker",
-      "heavy_compute",
-    ]);
-
-    const identityCard = container.querySelector('[data-service-card="identity"]') as HTMLElement;
-    expect(identityCard).not.toBeNull();
-    fireEvent.click(identityCard);
-    expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({
-      behavior: "smooth",
-      block: "start",
-    });
+    for (const [id, name] of [
+      ["core_api", "Core API"],
+      ["query", "Query"],
+      ["worker", "Worker"],
+      ["heavy_compute", "Heavy Compute"],
+      ["identity", "Identity"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("tab", { name: new RegExp(name, "i") }));
+      const active = Array.from(
+        container.querySelectorAll("[data-service-dashboard]"),
+      ).map((el) => el.getAttribute("data-service-dashboard"));
+      expect(active).toEqual([id]);
+    }
   });
 
   it("keeps Overview and Services as separate top-level pages", () => {

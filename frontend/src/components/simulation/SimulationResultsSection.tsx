@@ -83,7 +83,7 @@ export function SimulationResultsSection({
         </p>
       ) : (
         <>
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+          <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3">
             <div className="rounded-xl border border-white/15 bg-black/75 p-3">
               <p className="text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
                 Total Requests

@@ -78,7 +78,7 @@ export function SimulationHistorySection({
                       {fmtUtcShort(exp.startedAt ?? exp.createdAt)}
                     </span>
                   </div>
-                  <p className="mt-0.5 truncate text-[11px] text-zinc-400">
+                  <p className="mt-0.5 break-words text-[11px] text-zinc-400">
                     {exp.name} · {exp.trafficConfig.users} users · {exp.trafficConfig.durationSeconds}s
                   </p>
                 </div>

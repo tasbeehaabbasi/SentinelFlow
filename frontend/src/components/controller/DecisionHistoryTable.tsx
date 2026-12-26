@@ -1,6 +1,7 @@
 import { Ban, CheckCircle2, Clock, HelpCircle, XCircle } from "lucide-react";
 import { CONSTELLATION_SERVICES } from "../../types/constellation";
 import type { ControllerDecisionDto } from "../../types/controller";
+import { EyebrowLabel, SurfaceCard } from "../ui/InnerPagePrimitives";
 import { formatAction, formatRate, formatUtc } from "./controllerFormat";
 
 interface DecisionHistoryTableProps {
@@ -11,15 +12,17 @@ interface DecisionHistoryTableProps {
 
 export function DecisionHistoryTable({ records, apiAvailable, error }: DecisionHistoryTableProps) {
   return (
-    <section aria-label="Decision History" className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3">
+    <SurfaceCard asMotion={false} aria-label="Decision History">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/12 pb-3">
         <div>
-          <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
-            Decision history
-          </span>
-          <h2 className="mt-1 text-lg font-semibold tracking-[-0.02em] text-white">Control audit log</h2>
+          <EyebrowLabel>Decision history</EyebrowLabel>
+          <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
+            Control audit log
+          </h2>
         </div>
-        <span className="text-xs text-zinc-400 tabular-nums">{records.length} records</span>
+        <span className="font-['IBM_Plex_Mono',monospace] text-xs text-zinc-400 tabular-nums">
+          {records.length} records
+        </span>
       </div>
       <div className="mt-3 overflow-x-auto">
         <table className="w-full min-w-[880px] border-collapse text-left text-xs">
@@ -96,6 +99,6 @@ export function DecisionHistoryTable({ records, apiAvailable, error }: DecisionH
           </tbody>
         </table>
       </div>
-    </section>
+    </SurfaceCard>
   );
 }

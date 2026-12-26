@@ -431,11 +431,13 @@ describe("SimulationCenterPage (Page 3)", () => {
     fireEvent.click(screen.getByRole("button", { name: "02 · Experiments" }));
     expect(window.location.pathname).toBe("/experiments");
 
+    fireEvent.click(screen.getByRole("tab", { name: /^Comparison/i }));
     const comparison = screen.getByLabelText("Side-by-Side Simulation Comparison");
     await waitFor(() => {
       expect(within(comparison).getByText(/Throughput delta/i)).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByRole("tab", { name: /^History/i }));
     const historySection = screen.getByLabelText("Simulation History");
     const viewButtons = within(historySection).getAllByRole("button", { name: "View Results" });
     fireEvent.click(viewButtons[0]);

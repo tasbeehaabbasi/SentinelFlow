@@ -568,8 +568,8 @@ export function NeuralNetworkCanvas({
 
       const scrollY = window.scrollY || 0;
       const fade = isOpen
-        ? Math.max(0.28, 1 - e * 0.68)
-        : (1 - Math.min(1, scrollY / Math.max(1, H)) * 0.75) * (1 - e * 0.65);
+        ? Math.max(0.18, 1 - e * 0.8)
+        : (1 - Math.min(1, scrollY / Math.max(1, H)) * 0.85) * (1 - e * 0.65);
 
       const drawLine = (p: ProjPt, q: ProjPt) => {
         if (p && q) {

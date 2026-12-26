@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { PredictionsPage } from "../pages/PredictionsPage";
@@ -170,7 +170,7 @@ describe("PredictionsPage (Page 4)", () => {
     const { container } = render(<PredictionsPage />);
 
     expect(screen.getByRole("heading", { name: "Predictive Intelligence" })).toBeInTheDocument();
-    expect(screen.getByText("Prediction API: Pending Backend")).toBeInTheDocument();
+    expect(screen.getByText("Prediction service: Not connected")).toBeInTheDocument();
 
     // Latest Risk Estimate never displays 0% when unavailable
     const latestProb = screen.getByTestId("latest-risk-probability");
@@ -181,6 +181,7 @@ describe("PredictionsPage (Page 4)", () => {
     expect(screen.getByLabelText("Prediction Engine and Model Status")).toBeInTheDocument();
     expect(screen.getByLabelText("Prediction History")).toBeInTheDocument();
 
+    // Five compact service risk tiles
     const serviceRisk = screen.getByLabelText("Service-Specific Risk");
     for (const key of ["identity", "core_api", "query", "worker", "heavy_compute"]) {
       expect(
@@ -190,18 +191,8 @@ describe("PredictionsPage (Page 4)", () => {
     expect(within(serviceRisk).getByText("Identity Service")).toBeInTheDocument();
     expect(within(serviceRisk).getByText("Heavy Compute Service")).toBeInTheDocument();
 
-    // Historical Metric Relationships uses real backend endpoints
-    await waitFor(() => {
-      expect(screen.getAllByText("64 ms").length).toBeGreaterThan(0);
-      expect(screen.getAllByText("38.4 %").length).toBeGreaterThan(0);
-      expect(screen.getByText(/Evidence complete/)).toBeInTheDocument();
-    });
-
-    expect(requestedUrls.some((u) => u.includes("/api/v1/metrics/latest"))).toBe(true);
-    expect(requestedUrls.some((u) => u.includes("/results"))).toBe(true);
-
-    // Reserved overlay & records table remain honest
-    expect(screen.getByLabelText("Reserved Prediction Overlay")).toBeInTheDocument();
+    // Records tab shows Detailed Prediction Records without fabricating predictions
+    fireEvent.click(screen.getByRole("tab", { name: /^Records/i }));
     expect(screen.getByLabelText("Detailed Prediction Records")).toBeInTheDocument();
 
     // Confirm nonexistent /api/v1/predictions* endpoints were NOT called while disabled

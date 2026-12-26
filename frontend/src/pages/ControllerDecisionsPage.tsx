@@ -1,126 +1,111 @@
-import { PageHeader, StatusBadge } from "../components/ui/InnerPagePrimitives";
+import { EyebrowLabel, PageHeader, StatusBadge, SurfaceCard } from "../components/ui/InnerPagePrimitives";
 import { ControllerStatusPanel } from "../components/controller/ControllerStatusPanel";
 import { CooldownRecoveryPanel } from "../components/controller/CooldownRecoveryPanel";
 import { CurrentConditionsSection } from "../components/controller/CurrentConditionsSection";
 import { DecisionHistoryTable } from "../components/controller/DecisionHistoryTable";
 import { LatestDecisionCard } from "../components/controller/LatestDecisionCard";
-import { ProposedAppliedPanel } from "../components/controller/ProposedAppliedPanel";
 import { ServiceLevelControlSection } from "../components/controller/ServiceLevelControlSection";
 import { useControllerDecisions } from "../hooks/useControllerDecisions";
 import { SCENARIO_TITLE_BY_KEY } from "../types/simulation";
 
-interface ControllerDecisionsPageProps {
-  onNavigate?: (href: string) => void;
-}
-
-export function ControllerDecisionsPage(_props: ControllerDecisionsPageProps = {}) {
+export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) => void } = {}) {
   const model = useControllerDecisions();
-  const experiment = model.selectedExperiment;
+  const selected = model.selectedExperiment;
 
   return (
-    <div className="min-h-screen bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
-      <main>
-        <div className="mx-auto max-w-[1440px] space-y-6 px-4 pt-6 pb-8 sm:px-6 lg:px-8">
-          <PageHeader
-            eyebrow="04 · Controller"
-            title="Controller Decisions"
-            description="Understand how SentinelFlow evaluates system conditions and manages traffic control decisions."
-            actions={
-              <>
-                <StatusBadge
-                  tone={model.availability.enabled ? "healthy" : "neutral"}
-                  label={model.availability.enabled ? "Controller API: Available" : "Controller API: Pending"}
-                />
-                <StatusBadge
-                  tone={model.health ? "healthy" : model.healthError ? "danger" : "neutral"}
-                  label={
-                    model.health
-                      ? `Monitoring: ${model.health.status}`
-                      : model.healthError
-                        ? "Monitoring: Unavailable"
-                        : "Monitoring: Connecting…"
-                  }
-                />
-              </>
-            }
-          />
-
-          <section aria-label="Experiment context" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Context
-              label="Experiment"
-              value={
-                model.experimentsLoading
-                  ? "Loading…"
-                  : model.experimentsError
-                    ? "Unavailable"
-                    : (experiment?.name ?? "No experiment recorded")
-              }
+    <div className="mx-auto max-w-6xl space-y-6">
+      <PageHeader
+        eyebrow="Adaptive control"
+        title="Controller Decisions"
+        description="Proposed, validated, applied, rejected, and failed rate-limit actions alongside cooldown recovery and per-service control slots."
+        actions={
+          <>
+            <StatusBadge
+              tone={model.availability.enabled ? "healthy" : "neutral"}
+              label={model.availability.enabled ? "Controller active" : "Awaiting controller integration"}
             />
-            <Context
-              label="Policy mode"
-              value={experiment ? experiment.policyMode : "—"}
-              note="Recorded on the experiment. This does not mean the controller is applying changes."
-            />
-            <Context
-              label="Scenario"
-              value={experiment ? SCENARIO_TITLE_BY_KEY[experiment.scenarioKey] : "—"}
-            />
-            {model.experiments.length > 0 && (
-              <div className="sm:col-span-3">
-                <label className="text-[10px] tracking-[0.08em] text-zinc-300 uppercase" htmlFor="controller-experiment">
-                  Experiment context
-                </label>
-                <select
-                  id="controller-experiment"
-                  aria-label="Select experiment context"
-                  value={experiment?.id ?? ""}
-                  onChange={(event) => model.setSelectedExperimentId(event.target.value)}
-                  className="mt-1 w-full max-w-md rounded-lg border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-white focus:outline-none"
-                >
-                  {model.experiments.map((row) => (
-                    <option key={row.id} value={row.id}>
-                      {SCENARIO_TITLE_BY_KEY[row.scenarioKey]} · {row.name} · {row.policyMode} · {row.status}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {selected && (
+              <StatusBadge
+                tone="neutral"
+                label={`${SCENARIO_TITLE_BY_KEY[selected.scenarioKey]} · ${selected.policyMode}`}
+              />
             )}
-          </section>
+          </>
+        }
+      />
 
-          <CurrentConditionsSection
-            selectedServiceKey={model.selectedServiceKey}
-            onSelectServiceKey={model.setSelectedServiceKey}
-            conditions={model.conditions}
-            gatewaySamples={model.gatewaySamples}
-            loading={model.conditionsLoading}
-            error={model.conditionsError}
-            onRefresh={() => {
-              void model.refreshConditions();
-            }}
-          />
-
-          <ControllerStatusPanel status={model.controllerStatus} pendingMessage={model.availability.reason} />
-
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <LatestDecisionCard decision={model.latestDecision} apiAvailable={model.availability.enabled} />
-            <ProposedAppliedPanel decision={model.latestDecision} />
+      <SurfaceCard asMotion={false} aria-label="Experiment context">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-[240px]">
+            <EyebrowLabel>Context source</EyebrowLabel>
+            <p className="mt-1.5 text-xs text-zinc-400">
+              {selected
+                ? `Run ${selected.id.slice(0, 8)} · ${SCENARIO_TITLE_BY_KEY[selected.scenarioKey]} (${selected.policyMode})`
+                : "No persisted experiment run selected yet."}
+            </p>
           </div>
+          <label className="flex flex-col gap-1 text-[11px] text-zinc-400">
+            <span className="font-['IBM_Plex_Mono',monospace] tracking-[0.08em] uppercase">
+              Persisted experiment
+            </span>
+            <select
+              id="controller-experiment"
+              value={selected?.id ?? ""}
+              onChange={(event) => model.setSelectedExperimentId(event.target.value)}
+              disabled={model.experimentsLoading || model.experiments.length === 0}
+              className="rounded-xl border border-white/15 bg-black px-3 py-2 text-xs text-zinc-200 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white disabled:opacity-50"
+            >
+              {model.experiments.length === 0 ? (
+                <option value="">No persisted experiments</option>
+              ) : (
+                model.experiments.map((experiment) => (
+                  <option key={experiment.id} value={experiment.id}>
+                    {`${SCENARIO_TITLE_BY_KEY[experiment.scenarioKey]} · ${experiment.name} · ${experiment.policyMode} · ${experiment.id.slice(0, 8)}`}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+        </div>
+        {model.experimentsError && (
+          <p className="mt-2 text-xs text-zinc-200">{model.experimentsError}</p>
+        )}
+      </SurfaceCard>
 
-          <ServiceLevelControlSection states={model.serviceStates} />
-          <DecisionHistoryTable records={model.decisions} apiAvailable={model.availability.enabled} />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-7">
+          <LatestDecisionCard
+            decision={model.latestDecision}
+            apiAvailable={model.availability.enabled}
+          />
+        </div>
+        <div className="lg:col-span-5">
           <CooldownRecoveryPanel recovery={model.recovery} />
         </div>
-      </main>
-    </div>
-  );
-}
+      </div>
 
-function Context({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="rounded-xl border border-white/15 bg-[#0a0a0ad9] px-3.5 py-3">
-      <p className="text-[10px] tracking-[0.1em] text-zinc-400 uppercase">{label}</p>
-      <p className="mt-1 text-sm font-semibold text-white">{value}</p>
-      {note && <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">{note}</p>}
+      <CurrentConditionsSection
+        selectedServiceKey={model.selectedServiceKey}
+        onSelectServiceKey={model.setSelectedServiceKey}
+        conditions={model.conditions}
+        gatewaySamples={model.gatewaySamples}
+        loading={model.conditionsLoading}
+        error={model.conditionsError}
+        onRefresh={model.refreshConditions}
+      />
+
+      <ControllerStatusPanel
+        status={model.controllerStatus}
+        pendingMessage={model.availability.reason}
+      />
+
+      <ServiceLevelControlSection states={model.serviceStates} />
+
+      <DecisionHistoryTable
+        records={model.decisions}
+        apiAvailable={model.availability.enabled}
+        error={model.healthError}
+      />
     </div>
   );
 }

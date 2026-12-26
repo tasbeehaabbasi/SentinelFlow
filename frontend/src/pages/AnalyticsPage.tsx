@@ -1,8 +1,9 @@
-import { PageHeader } from "../components/ui/InnerPagePrimitives";
-import { InsightLine, ReservedAnalyticsCard } from "../components/analytics/AnalyticsNotes";
+import { EyebrowLabel, PageHeader, SurfaceCard } from "../components/ui/InnerPagePrimitives";
+import { InsightLine } from "../components/analytics/AnalyticsNotes";
 import { peakInsight, trendInsight } from "../components/analytics/analyticsInsights";
-import { ObservabilityChart } from "../components/observability/ObservabilityChart";
+import { HistoricalMetricRelationshipsSection } from "../components/predictions/HistoricalMetricRelationshipsSection";
 import { useAnalyticsDashboard } from "../hooks/useAnalyticsDashboard";
+import { usePredictiveIntelligence } from "../hooks/usePredictiveIntelligence";
 import { CONSTELLATION_SERVICES } from "../types/constellation";
 import { SCENARIO_TITLE_BY_KEY, SIMULATION_SCENARIOS } from "../types/simulation";
 
@@ -16,6 +17,8 @@ function fmt(value: number, digits: number): string {
 
 export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
   const model = useAnalyticsDashboard();
+  const relationships = usePredictiveIntelligence();
+
   const service = CONSTELLATION_SERVICES.find((item) => item.id === model.selectedServiceKey);
   const serviceSamples = service
     ? model.samples.filter((sample) => sample.serviceId === service.backendServiceId)
@@ -63,284 +66,257 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
     ? SCENARIO_TITLE_BY_KEY[model.selectedExperiment.scenarioKey]
     : null;
 
+  const fixedRuns = model.experiments.filter((exp) => exp.policyMode === "fixed");
+  const adaptiveRuns = model.experiments.filter((exp) => exp.policyMode === "adaptive");
+  const fixedCompleted = fixedRuns.filter((exp) => exp.status === "completed").length;
+  const adaptiveCompleted = adaptiveRuns.filter((exp) => exp.status === "completed").length;
+
   return (
-    <div className="min-h-screen overflow-x-hidden bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
-      <main>
-        <div className="mx-auto max-w-[1440px] space-y-6 px-4 pt-6 pb-8 sm:px-6 lg:px-8">
-          <PageHeader
-            eyebrow="05 · Analytics"
-            title="Analytics"
-            description="Historical measurements from recorded experiments, with short observations only where the samples support them."
-          />
+    <div className="mx-auto max-w-6xl space-y-6">
+      <PageHeader
+        eyebrow="Analytics"
+        title="Analytics"
+        description="Experiment and service filters, fixed-versus-adaptive policy comparison, measured metric relationships, and raw historical samples."
+      />
 
-          <section aria-label="Analytics scope" className="grid grid-cols-1 gap-3 lg:grid-cols-[1.4fr_1fr]">
-            <div className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-4">
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <label className="min-w-0 flex-1 text-[10px] tracking-[0.08em] text-zinc-300 uppercase">
-                  Experiment
-                  <select
-                    aria-label="Select analytics experiment"
-                    value={model.selectedExperimentId}
-                    onChange={(event) => model.setSelectedExperimentId(event.target.value)}
-                    className="mt-1 w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-white focus:outline-none"
-                  >
-                    <option value="latest-window">Latest service window</option>
-                    {model.experiments.map((experiment) => (
-                      <option key={experiment.id} value={experiment.id}>
-                        {SCENARIO_TITLE_BY_KEY[experiment.scenarioKey]} · {experiment.name} · {experiment.status}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="min-w-0 flex-1 text-[10px] tracking-[0.08em] text-zinc-300 uppercase">
-                  Service
-                  <select
-                    aria-label="Select analytics service"
-                    value={model.selectedServiceKey}
-                    onChange={(event) =>
-                      model.setSelectedServiceKey(event.target.value as typeof model.selectedServiceKey)
-                    }
-                    className="mt-1 w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-white focus:outline-none"
-                  >
-                    {CONSTELLATION_SERVICES.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.displayName}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              {model.experimentsError && (
-                <p className="mt-3 text-xs text-zinc-200">{model.experimentsError}</p>
-              )}
-              <div className="mt-4 rounded-xl border border-white/15 bg-black/75 p-3">
-                <p className="text-[10px] tracking-[0.14em] text-white uppercase">Scenario settings</p>
-                {model.selectedExperiment ? (
-                  <p className="mt-1 text-sm text-zinc-200">
-                    {scenario} · policy mode {model.selectedExperiment.policyMode} ·{" "}
-                    {model.selectedExperiment.trafficConfig.users} users · spawn{" "}
-                    {model.selectedExperiment.trafficConfig.spawnRate} ·{" "}
-                    {model.selectedExperiment.trafficConfig.durationSeconds}s
-                  </p>
-                ) : (
-                  <p className="mt-1 text-sm text-zinc-400">
-                    Latest service window is not a scenario run. Scenario settings appear when an experiment is selected.
-                  </p>
-                )}
-                <p className="mt-1 text-[11px] text-zinc-400">
-                  These figures are the recorded experiment configuration, not measured throughput.
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-4">
-              <p className="text-[10px] tracking-[0.14em] text-zinc-400 uppercase">Recorded experiments by scenario</p>
-              <p className="mt-1 text-[11px] text-zinc-400">Catalogue counts. Not operational measurements.</p>
-              <ul className="mt-3 grid grid-cols-2 gap-2">
-                {SIMULATION_SCENARIOS.map((item) => {
-                  const count = model.experiments.filter((row) => row.scenarioKey === item.key).length;
-                  return (
-                    <li key={item.key} className="rounded-lg border border-white/15 px-2.5 py-2">
-                      <p className="truncate text-xs font-medium text-white">{item.title}</p>
-                      <p className="text-[11px] text-white/50 tabular-nums">
-                        {model.experimentsLoading ? "…" : `${count} ${count === 1 ? "run" : "runs"}`}
-                      </p>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          </section>
-
-          {model.results && (
-            <p className="text-xs text-zinc-400">
-              Evidence {model.results.completeness.evidenceComplete ? "complete" : "incomplete"} ·{" "}
-              {model.results.metricSummary.totalSamples} stored samples
-              {model.results.metricSummary.firstObservedAt
-                ? ` · ${model.results.metricSummary.firstObservedAt} to ${model.results.metricSummary.lastObservedAt ?? "—"}`
-                : ""}
-              {model.sampleLimitHit ? " · this view is truncated at the request limit" : ""}
+      <section aria-label="Analytics scope" className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <SurfaceCard asMotion={false} className="lg:col-span-7">
+          <EyebrowLabel>Scope filters</EyebrowLabel>
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+            <label className="min-w-0 flex-1 text-[10px] tracking-[0.08em] text-zinc-300 uppercase">
+              Experiment
+              <select
+                aria-label="Select analytics experiment"
+                value={model.selectedExperimentId}
+                onChange={(event) => model.setSelectedExperimentId(event.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-white focus:outline-none"
+              >
+                <option value="latest-window">Latest service window</option>
+                {model.experiments.map((experiment) => (
+                  <option key={experiment.id} value={experiment.id}>
+                    {SCENARIO_TITLE_BY_KEY[experiment.scenarioKey]} · {experiment.name} · {experiment.status}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="min-w-0 flex-1 text-[10px] tracking-[0.08em] text-zinc-300 uppercase">
+              Service
+              <select
+                aria-label="Select analytics service"
+                value={model.selectedServiceKey}
+                onChange={(event) =>
+                  model.setSelectedServiceKey(event.target.value as typeof model.selectedServiceKey)
+                }
+                className="mt-1.5 w-full rounded-xl border border-white/15 bg-black px-3 py-2 text-xs normal-case tracking-normal text-white focus:border-white focus:outline-none"
+              >
+                {CONSTELLATION_SERVICES.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {model.experimentsError && (
+            <p className="mt-3 text-xs text-zinc-200">{model.experimentsError}</p>
+          )}
+          <div className="mt-4 rounded-xl border border-white/12 bg-black/75 p-3.5">
+            <p className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.14em] text-white uppercase">
+              Scenario settings
             </p>
-          )}
-          {model.resultsError && model.selectedExperimentId !== "latest-window" && (
-            <p className="text-xs text-zinc-200">{model.resultsError}</p>
-          )}
+            {model.selectedExperiment ? (
+              <p className="mt-1 text-sm text-zinc-200">
+                {scenario} · policy mode {model.selectedExperiment.policyMode} ·{" "}
+                {model.selectedExperiment.trafficConfig.users} users · spawn{" "}
+                {model.selectedExperiment.trafficConfig.spawnRate} ·{" "}
+                {model.selectedExperiment.trafficConfig.durationSeconds}s
+              </p>
+            ) : (
+              <p className="mt-1 text-sm text-zinc-400">
+                Latest service window is not a scenario run. Scenario settings appear when an experiment is selected.
+              </p>
+            )}
+            <p className="mt-1 text-[11px] text-zinc-400">
+              These figures are the recorded experiment configuration, not measured throughput.
+            </p>
+          </div>
+        </SurfaceCard>
 
-          <section aria-label="Measured analytics" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div>
-              <ObservabilityChart
-                title="Response latency"
-                subtitle={scenario ? `Measured during ${scenario}` : "Measured gateway p95"}
-                unit="ms"
-                samples={gateway}
-                accessor={(sample) => sample.latencyMs}
-                linePattern="dotted"
-                legendLabel="Gateway p95 latency (ms)"
-                loading={model.loading}
-                error={model.error}
-                emptyMessage="No gateway latency samples for this selection."
-                className="h-[240px]"
-              />
-              <InsightLine insight={trendInsight(latencyValues, "Latency", "ms")} />
-            </div>
-            <div>
-              <ObservabilityChart
-                title="CPU utilization"
-                subtitle="Measured service CPU"
-                unit="%"
-                samples={cpuSamples}
-                accessor={(sample) => sample.cpu}
-                linePattern="dashed"
-                legendLabel="Service CPU (%)"
-                color="#f4f4f5"
-                fixedMax={100}
-                loading={model.loading}
-                error={model.error}
-                emptyMessage="No service CPU samples for this selection."
-                className="h-[240px]"
-              />
-              <InsightLine insight={trendInsight(cpuValues, "CPU utilization", "%")} />
-            </div>
-            <div>
-              <ObservabilityChart
-                title="Requests per second"
-                subtitle="Measured gateway throughput"
-                unit=""
-                samples={gateway}
-                accessor={(sample) => sample.rps}
-                linePattern="solid"
-                legendLabel="Gateway RPS"
-                color="#f4f4f5"
-                loading={model.loading}
-                error={model.error}
-                emptyMessage="No gateway throughput samples for this selection."
-                className="h-[230px]"
-              />
-              <InsightLine insight={trendInsight(rpsValues, "Request rate", "rps")} />
-            </div>
-            <div>
-              <ObservabilityChart
-                title="Error rate"
-                subtitle="Measured gateway error ratio"
-                unit=""
-                samples={gateway}
-                accessor={(sample) => sample.errorRate}
-                kind="bar"
-                color="#f4f4f5"
-                fixedMax={0.35}
-                valueFormatter={(value) => value.toFixed(2)}
-                loading={model.loading}
-                error={model.error}
-                emptyMessage="No gateway error-rate samples for this selection."
-                className="h-[230px]"
-              />
-              <InsightLine insight={peakInsight(peaks, "error rate", (value) => value.toFixed(3))} />
-            </div>
-            <div className="lg:col-span-2">
-              <ObservabilityChart
-                title="Queue depth"
-                subtitle="Measured waiting requests"
-                unit=""
-                samples={gateway}
-                accessor={(sample) => sample.queueDepth}
-                kind="bar"
-                color="#f4f4f5"
-                loading={model.loading}
-                error={model.error}
-                emptyMessage="No queue-depth samples for this selection."
-                className="h-[220px]"
-              />
-              <InsightLine insight={trendInsight(queueValues, "Queue depth", "count")} />
-            </div>
-          </section>
+        <SurfaceCard asMotion={false} className="lg:col-span-5">
+          <EyebrowLabel>Recorded experiments by scenario</EyebrowLabel>
+          <p className="mt-1.5 text-[11px] text-zinc-400">Catalogue counts. Not operational measurements.</p>
+          <ul className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
+            {SIMULATION_SCENARIOS.map((item) => {
+              const count = model.experiments.filter((row) => row.scenarioKey === item.key).length;
+              return (
+                <li key={item.key} className="min-w-0 rounded-xl border border-white/12 bg-black/60 px-3 py-2">
+                  <p className="break-words text-xs font-medium text-white">{item.title}</p>
+                  <p className="text-[11px] text-zinc-400 tabular-nums">
+                    {model.experimentsLoading ? "…" : `${count} ${count === 1 ? "run" : "runs"}`}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </SurfaceCard>
+      </section>
 
-          <section aria-label="Historical records" className="rounded-2xl border border-white/15 bg-[#0a0a0ad9] p-4 sm:p-5">
-            <div className="flex flex-wrap items-end justify-between gap-2 border-b border-white/15 pb-3">
-              <div>
-                <span className="text-[10px] font-medium tracking-[0.18em] text-white uppercase">
-                  Historical records
-                </span>
-                <h2 className="mt-1 text-lg font-semibold">Samples behind these charts</h2>
-              </div>
-              <span className="text-xs text-zinc-400 tabular-nums">{orderedHistory.length} rows</span>
-            </div>
-            <div className="mt-3 max-h-[420px] overflow-auto">
-              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
-                <thead className="sticky top-0 bg-[#0a0a0ad9] text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
-                  <tr>
-                    <th className="py-2 pr-3 font-medium">Observed</th>
-                    <th className="py-2 pr-3 font-medium">Source</th>
-                    <th className="py-2 pr-3 font-medium">CPU</th>
-                    <th className="py-2 pr-3 font-medium">Latency</th>
-                    <th className="py-2 pr-3 font-medium">RPS</th>
-                    <th className="py-2 pr-3 font-medium">Error rate</th>
-                    <th className="py-2 pr-3 font-medium">Queue</th>
-                    <th className="py-2 font-medium">Quality</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {model.loading ? (
-                    <tr>
-                      <td colSpan={8} className="py-8 text-center text-zinc-400">
-                        Loading historical samples…
-                      </td>
-                    </tr>
-                  ) : model.error ? (
-                    <tr>
-                      <td colSpan={8} className="py-8 text-center text-zinc-200">
-                        {model.error}
-                      </td>
-                    </tr>
-                  ) : orderedHistory.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} className="py-8 text-center text-white/50">
-                        No historical samples for this service and selection.
-                      </td>
-                    </tr>
-                  ) : (
-                    orderedHistory.map((sample, index) => (
-                      <tr key={`${sample.observedAt}-${sample.source}-${index}`} className="border-t border-white/15">
-                        <td className="py-2 pr-3 tabular-nums text-zinc-200">{sample.observedAt}</td>
-                        <td className="py-2 pr-3 text-zinc-300">{sample.source}</td>
-                        <td className="py-2 pr-3 tabular-nums">{sample.cpu === null ? "—" : fmt(sample.cpu, 1)}</td>
-                        <td className="py-2 pr-3 tabular-nums">
-                          {sample.latencyMs === null ? "—" : fmt(sample.latencyMs, 0)}
-                        </td>
-                        <td className="py-2 pr-3 tabular-nums">{sample.rps === null ? "—" : fmt(sample.rps, 1)}</td>
-                        <td className="py-2 pr-3 tabular-nums">
-                          {sample.errorRate === null ? "—" : sample.errorRate.toFixed(3)}
-                        </td>
-                        <td className="py-2 pr-3 tabular-nums">
-                          {sample.queueDepth === null ? "—" : String(sample.queueDepth)}
-                        </td>
-                        <td className="py-2 text-zinc-400">{sample.isStale ? "Stale" : "Usable"}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section aria-label="Reserved analytics" className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <ReservedAnalyticsCard
-              label="Data Not Available"
-              title="Fixed versus adaptive outcomes"
-              explanation="Policy mode is stored on each experiment, but no comparison endpoint pairs a fixed run with an adaptive run or reports outcome differences. This section will not infer a winner from mode alone."
-            />
-            <ReservedAnalyticsCard
-              label="Under Development"
-              title="Prediction quality"
-              explanation="Degradation predictions are not exposed over HTTP yet, so accuracy against later latency or error rate cannot be calculated."
-            />
-            <ReservedAnalyticsCard
-              label="Coming Soon"
-              title="Controller effect on response time"
-              explanation="Controller decisions are not recorded. A change in latency is not attributed to an intervention."
-            />
-          </section>
+      <SurfaceCard asMotion={false} aria-label="Fixed versus adaptive comparison">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/12 pb-3">
+          <div>
+            <EyebrowLabel>Policy comparison</EyebrowLabel>
+            <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
+              Fixed versus adaptive runs
+            </h2>
+          </div>
+          <span className="font-['IBM_Plex_Mono',monospace] text-xs text-zinc-400 tabular-nums">
+            {model.experiments.length} total experiments
+          </span>
         </div>
-      </main>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-white/15 bg-black/75 p-4">
+            <p className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.14em] text-zinc-400 uppercase">
+              Fixed baseline policy
+            </p>
+            <p className="mt-2 font-['Space_Grotesk',sans-serif] text-3xl font-semibold text-white tabular-nums">
+              {model.experimentsLoading ? "—" : fixedRuns.length}
+            </p>
+            <p className="mt-1 text-xs text-zinc-400 tabular-nums">
+              {fixedCompleted} completed · static token-bucket limits
+            </p>
+          </div>
+          <div className="rounded-xl border border-white/15 bg-black/75 p-4">
+            <p className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.14em] text-zinc-400 uppercase">
+              Adaptive controller policy
+            </p>
+            <p className="mt-2 font-['Space_Grotesk',sans-serif] text-3xl font-semibold text-white tabular-nums">
+              {model.experimentsLoading ? "—" : adaptiveRuns.length}
+            </p>
+            <p className="mt-1 text-xs text-zinc-400 tabular-nums">
+              {adaptiveCompleted} completed · risk-driven rate adjustments
+            </p>
+          </div>
+        </div>
+
+        <p className="mt-3 text-xs text-zinc-400">
+          {adaptiveRuns.length === 0
+            ? "No adaptive-policy experiments are recorded in the catalogue yet. Paired outcome comparison will populate once fixed and adaptive runs exist for the same scenario."
+            : "Counts reflect persisted experiment metadata. Select specific runs in Experiments → Comparison to inspect side-by-side results."}
+        </p>
+      </SurfaceCard>
+
+      {model.results && (
+        <p className="text-xs text-zinc-400">
+          Evidence {model.results.completeness.evidenceComplete ? "complete" : "incomplete"} ·{" "}
+          {model.results.metricSummary.totalSamples} stored samples
+          {model.results.metricSummary.firstObservedAt
+            ? ` · ${model.results.metricSummary.firstObservedAt} to ${model.results.metricSummary.lastObservedAt ?? "—"}`
+            : ""}
+          {model.sampleLimitHit ? " · this view is truncated at the request limit" : ""}
+        </p>
+      )}
+      {model.resultsError && model.selectedExperimentId !== "latest-window" && (
+        <p className="text-xs text-zinc-200">{model.resultsError}</p>
+      )}
+
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-2.5">
+        <InsightLine insight={trendInsight(latencyValues, "Latency", "ms")} />
+        <InsightLine insight={trendInsight(cpuValues, "CPU utilization", "%")} />
+        <InsightLine insight={trendInsight(rpsValues, "Request rate", "rps")} />
+        <InsightLine insight={peakInsight(peaks, "error rate", (value) => value.toFixed(3))} />
+        <InsightLine insight={trendInsight(queueValues, "Queue depth", "count")} />
+      </div>
+
+      <HistoricalMetricRelationshipsSection
+        experiments={relationships.experiments}
+        experimentsLoading={relationships.experimentsLoading}
+        experimentsError={relationships.experimentsError}
+        selectedExperimentId={relationships.selectedExperimentId}
+        onSelectExperimentId={relationships.setSelectedExperimentId}
+        selectedServiceKey={relationships.selectedServiceKey}
+        onSelectServiceKey={relationships.setSelectedServiceKey}
+        gatewaySamples={relationships.gatewaySamples}
+        serviceSamples={relationships.serviceSamples}
+        loading={relationships.metricsLoading}
+        error={relationships.metricsError}
+        measuredFeatures={relationships.measuredFeatures}
+        measuredFeaturesError={relationships.measuredFeaturesError}
+        experimentResults={relationships.experimentResults}
+        resultsLoading={relationships.resultsLoading}
+        resultsError={relationships.resultsError}
+        onRefresh={relationships.refreshMetrics}
+      />
+
+      <SurfaceCard asMotion={false} aria-label="Historical records">
+        <div className="flex flex-wrap items-end justify-between gap-2 border-b border-white/12 pb-3">
+          <div>
+            <EyebrowLabel>Historical records</EyebrowLabel>
+            <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
+              Samples behind the selected scope
+            </h2>
+          </div>
+          <span className="font-['IBM_Plex_Mono',monospace] text-xs text-zinc-400 tabular-nums">
+            {orderedHistory.length} rows
+          </span>
+        </div>
+        <div className="mt-3 max-h-[420px] overflow-auto">
+          <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+            <thead className="sticky top-0 bg-[#0a0a0ce6] text-[10px] tracking-[0.08em] text-zinc-400 uppercase">
+              <tr>
+                <th className="py-2 pr-3 font-medium">Observed</th>
+                <th className="py-2 pr-3 font-medium">Source</th>
+                <th className="py-2 pr-3 font-medium">CPU</th>
+                <th className="py-2 pr-3 font-medium">Latency</th>
+                <th className="py-2 pr-3 font-medium">RPS</th>
+                <th className="py-2 pr-3 font-medium">Error rate</th>
+                <th className="py-2 pr-3 font-medium">Queue</th>
+                <th className="py-2 font-medium">Quality</th>
+              </tr>
+            </thead>
+            <tbody>
+              {model.loading ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-zinc-400">
+                    Loading historical samples…
+                  </td>
+                </tr>
+              ) : model.error ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-zinc-200">
+                    {model.error}
+                  </td>
+                </tr>
+              ) : orderedHistory.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-white/50">
+                    No historical samples for this service and selection.
+                  </td>
+                </tr>
+              ) : (
+                orderedHistory.map((sample, index) => (
+                  <tr key={`${sample.observedAt}-${sample.source}-${index}`} className="border-t border-white/12">
+                    <td className="py-2 pr-3 tabular-nums text-zinc-200">{sample.observedAt}</td>
+                    <td className="py-2 pr-3 text-zinc-300">{sample.source}</td>
+                    <td className="py-2 pr-3 tabular-nums">{sample.cpu === null ? "—" : fmt(sample.cpu, 1)}</td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {sample.latencyMs === null ? "—" : fmt(sample.latencyMs, 0)}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">{sample.rps === null ? "—" : fmt(sample.rps, 1)}</td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {sample.errorRate === null ? "—" : sample.errorRate.toFixed(3)}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {sample.queueDepth === null ? "—" : String(sample.queueDepth)}
+                    </td>
+                    <td className="py-2 text-zinc-400">{sample.isStale ? "Stale" : "Usable"}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </SurfaceCard>
     </div>
   );
 }
