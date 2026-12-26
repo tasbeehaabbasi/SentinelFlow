@@ -4,8 +4,16 @@
  * and shows explicit empty/loading/error states.
  */
 import type { MetricSample } from "../../services/observabilityApi";
+import { MONOCHROME_CHART_COLORS } from "../ui/InnerPagePrimitives";
 
 export type ChartKind = "area" | "line" | "bar";
+export type LinePattern = "solid" | "dashed" | "dotted";
+
+const DASH_PATTERN: Record<LinePattern, string | undefined> = {
+  solid: undefined,
+  dashed: "6 4",
+  dotted: "2 3",
+};
 
 interface ObservabilityChartProps {
   title: string;
@@ -14,6 +22,8 @@ interface ObservabilityChartProps {
   samples: MetricSample[];
   accessor: (sample: MetricSample) => number | null;
   kind?: ChartKind;
+  linePattern?: LinePattern;
+  legendLabel?: string;
   color?: string;
   referenceValue?: number;
   referenceLabel?: string;
@@ -38,7 +48,9 @@ export function ObservabilityChart({
   samples,
   accessor,
   kind = "area",
-  color = "#00D6FF",
+  linePattern = "solid",
+  legendLabel,
+  color: _color = MONOCHROME_CHART_COLORS.primary,
   referenceValue,
   referenceLabel,
   fixedMax,
@@ -111,38 +123,76 @@ export function ObservabilityChart({
 
   const gradId = `sf-grad-${title.replace(/[^a-zA-Z0-9]/g, "")}`;
 
+  const strokeColor = MONOCHROME_CHART_COLORS.primary;
+  const strokeDash = DASH_PATTERN[linePattern];
+
   return (
     <div
-      className={`flex min-h-0 flex-col rounded-xl border border-white/10 bg-[#0A171E]/85 p-3.5 ${className}`}
+      className={`flex min-h-0 flex-col border border-white/15 bg-[#0a0a0ad9] p-3.5 ${className}`}
     >
       <div className="mb-2 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="truncate text-[13px] font-semibold tracking-[-0.01em] text-white">
+          <h3 className="truncate font-['IBM_Plex_Sans',system-ui,sans-serif] text-[13px] font-medium text-white">
             {title}
           </h3>
           {subtitle && (
-            <p className="mt-0.5 truncate text-[11px] text-white/45">{subtitle}</p>
+            <p className="mt-0.5 truncate text-[11px] text-zinc-400">{subtitle}</p>
           )}
         </div>
         <div className="shrink-0 text-right">
-          <span className="text-sm font-semibold tabular-nums" style={{ color }}>
+          <span className="font-['IBM_Plex_Mono',monospace] text-sm font-medium text-white tabular-nums">
             {latestValue !== null ? `${valueFormatter(latestValue)}${unit ? ` ${unit}` : ""}` : "—"}
           </span>
         </div>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center rounded-lg border border-white/[0.06] bg-[#071318]/75">
+      {(legendLabel || referenceLabel) && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-3 font-['IBM_Plex_Mono',monospace] text-[10px] text-zinc-400">
+          <span className="inline-flex items-center gap-1.5">
+            <svg width="16" height="6" aria-hidden="true">
+              <line
+                x1="0"
+                y1="3"
+                x2="16"
+                y2="3"
+                stroke={strokeColor}
+                strokeWidth="1.8"
+                strokeDasharray={strokeDash}
+              />
+            </svg>
+            <span>{legendLabel ?? title}</span>
+          </span>
+          {referenceLabel && (
+            <span className="inline-flex items-center gap-1.5">
+              <svg width="16" height="6" aria-hidden="true">
+                <line
+                  x1="0"
+                  y1="3"
+                  x2="16"
+                  y2="3"
+                  stroke="#a1a1aa"
+                  strokeWidth="1.2"
+                  strokeDasharray="4 4"
+                />
+              </svg>
+              <span>{referenceLabel}</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      <div className="relative flex min-h-0 flex-1 items-center justify-center border border-white/10 bg-black/70">
         {loading ? (
-          <p className="text-xs text-white/45">Loading backend telemetry…</p>
+          <p className="text-xs text-zinc-400">Loading backend telemetry…</p>
         ) : error ? (
           <div className="px-4 text-center">
-            <p className="text-xs font-medium text-amber-300">Telemetry unavailable</p>
-            <p className="mt-1 text-[11px] text-white/45">{error}</p>
+            <p className="text-xs font-medium text-zinc-200">Telemetry unavailable</p>
+            <p className="mt-1 text-[11px] text-zinc-400">{error}</p>
           </div>
         ) : validValues.length === 0 ? (
           <div className="px-4 text-center">
-            <p className="text-xs font-medium text-white/55">No data</p>
-            <p className="mt-0.5 text-[11px] text-white/35">{emptyMessage}</p>
+            <p className="text-xs font-medium text-zinc-300">No data</p>
+            <p className="mt-0.5 text-[11px] text-zinc-400">{emptyMessage}</p>
           </div>
         ) : (
           <svg
@@ -154,8 +204,8 @@ export function ObservabilityChart({
           >
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={color} stopOpacity="0.28" />
-                <stop offset="100%" stopColor={color} stopOpacity="0.01" />
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.2" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0.01" />
               </linearGradient>
             </defs>
 
@@ -170,7 +220,7 @@ export function ObservabilityChart({
                     x2={vbW - padR}
                     y1={gy}
                     y2={gy}
-                    stroke="rgba(255,255,255,0.07)"
+                    stroke="rgba(255, 255, 255, 0.08)"
                     strokeWidth="1"
                   />
                   <text
@@ -178,7 +228,7 @@ export function ObservabilityChart({
                     y={gy + 3.5}
                     textAnchor="end"
                     fontSize="10"
-                    fill="rgba(255,255,255,0.42)"
+                    fill="rgba(244, 244, 245, 0.5)"
                   >
                     {valueFormatter(gv)}
                   </text>
@@ -194,7 +244,7 @@ export function ObservabilityChart({
                   x2={vbW - padR}
                   y1={refY}
                   y2={refY}
-                  stroke="rgba(0, 214, 255, 0.45)"
+                  stroke="rgba(244, 244, 245, 0.45)"
                   strokeWidth="1.2"
                   strokeDasharray="4 4"
                 />
@@ -204,7 +254,7 @@ export function ObservabilityChart({
                     y={Math.max(padT + 9, refY - 4)}
                     textAnchor="end"
                     fontSize="9.5"
-                    fill="rgba(0, 214, 255, 0.85)"
+                    fill="rgba(244, 244, 245, 0.75)"
                   >
                     {referenceLabel}
                   </text>
@@ -227,9 +277,9 @@ export function ObservabilityChart({
                     y={by}
                     width={barW}
                     height={bh}
-                    rx="1.5"
-                    fill={pt.isStale ? "rgba(251,191,36,0.65)" : color}
-                    fillOpacity="0.82"
+                    rx="1"
+                    fill={pt.isStale ? MONOCHROME_CHART_COLORS.stale : strokeColor}
+                    fillOpacity={pt.isStale ? "0.5" : "0.85"}
                   />
                 );
               })
@@ -242,7 +292,7 @@ export function ObservabilityChart({
                       cx={seg[0].x}
                       cy={seg[0].y}
                       r="3"
-                      fill={color}
+                      fill={strokeColor}
                     />
                   );
                 }
@@ -256,8 +306,9 @@ export function ObservabilityChart({
                     <path
                       d={linePath}
                       fill="none"
-                      stroke={color}
-                      strokeWidth="2"
+                      stroke={strokeColor}
+                      strokeWidth="1.8"
+                      strokeDasharray={strokeDash}
                       strokeLinejoin="round"
                       strokeLinecap="round"
                     />
@@ -268,7 +319,7 @@ export function ObservabilityChart({
 
             {/* Time axis edge labels */}
             {firstTs && (
-              <text x={padL} y={vbH - 7} fontSize="10" fill="rgba(255,255,255,0.4)">
+              <text x={padL} y={vbH - 7} fontSize="10" fill="rgba(244, 244, 245, 0.45)">
                 {firstTs} UTC
               </text>
             )}
@@ -278,7 +329,7 @@ export function ObservabilityChart({
                 y={vbH - 7}
                 textAnchor="end"
                 fontSize="10"
-                fill="rgba(255,255,255,0.4)"
+                fill="rgba(244, 244, 245, 0.45)"
               >
                 {lastTs} UTC
               </text>
