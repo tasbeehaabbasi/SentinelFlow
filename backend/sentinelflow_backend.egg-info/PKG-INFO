@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: sentinelflow-backend
+Version: 0.1.0
+Summary: SentinelFlow API Gateway and simulated microservices backend
+Requires-Python: >=3.10
+Requires-Dist: fastapi<1.0,>=0.115
+Requires-Dist: uvicorn<1.0,>=0.30
+Requires-Dist: httpx<1.0,>=0.27
+Requires-Dist: starlette<1.0,>=0.37
+Requires-Dist: asyncpg<1.0,>=0.29
+Provides-Extra: dev
+Requires-Dist: pytest<10.0,>=8.0; extra == "dev"
+Requires-Dist: pytest-asyncio<2.0,>=0.24; extra == "dev"

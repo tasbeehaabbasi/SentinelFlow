@@ -1,0 +1,90 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SentinelFlow neural terminal preview</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;500&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;background:#000;color:#f4f4f5;font:300 15px/1.6 'IBM Plex Sans',system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%}#hero{touch-action:pan-y;position:relative;height:100vh;cursor:grab}
+.n{position:fixed;transform:translateX(-50%);background:none;border:0;color:#fff;font:500 12px 'IBM Plex Mono',monospace;letter-spacing:.18em;text-transform:uppercase;white-space:nowrap;cursor:pointer;padding:8px;z-index:2}
+.n:hover,.n:focus-visible,#back:hover{color:#fff;text-shadow:0 0 12px #fff}
+#boot{position:fixed;left:24px;top:20px;font:13px/1.8 'IBM Plex Mono',monospace;color:#8cc8ff;white-space:pre;pointer-events:none;z-index:3}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px 0;border-bottom:1px solid #ffffff1f}h3{font-weight:500;margin:48px 0 16px}#ov{position:relative;max-width:820px;margin:auto;padding:15vh 24px 25vh}h2{font-weight:500;font-size:30px;margin:0 0 12px}
+#page{position:fixed;inset:0;overflow:auto;z-index:4;opacity:0;visibility:hidden;transition:opacity .6s,visibility .6s;padding:80px 7vw;box-sizing:border-box}
+#page.on{opacity:1;visibility:visible}#back{position:fixed;left:24px;top:20px;background:#000c;border:1px solid #ffffff55;color:#fff;font:13px 'IBM Plex Mono',monospace;padding:8px 14px;cursor:pointer}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}.c{background:#0a0a0ad9;border:1px solid #ffffff26;padding:18px}.c b{display:block;font:500 24px 'IBM Plex Mono',monospace}
+body.in{overflow:hidden}body.in .n{display:none}
+</style>
+<canvas></canvas><div id="hero"></div>
+<section id="ov"><h2>An adaptive gateway that watches, predicts and responds</h2>
+<p>SentinelFlow is an academic prototype of an API gateway in front of five simulated services. It studies how rate limits and priority queueing can protect them from traffic bursts and sustained overload.</p>
+<h3>The control loop</h3><div class="g"><div class="c"><b>Observe</b>Collects CPU, latency, request rate, errors and queue depth.</div><div class="c"><b>Predict</b>A trained classifier estimates the risk of near-term degradation.</div><div class="c"><b>Decide</b>A separate controller proposes a bounded rate-limit change.</div><div class="c"><b>Enforce</b>The gateway validates the proposal and applies it.</div><div class="c"><b>Evaluate</b>Experiments compare what happened, using recorded evidence.</div></div>
+<h3>Five services, three priorities</h3><table><tr><th>Service</th><th>Priority</th><th>Starting limit</th></tr><tr><td>Identity</td><td>High</td><td>80 RPS</td></tr><tr><td>Core API</td><td>High</td><td>60 RPS</td></tr><tr><td>Query</td><td>Normal</td><td>100 RPS</td></tr><tr><td>Worker</td><td>Low</td><td>30 RPS</td></tr><tr><td>Heavy Compute</td><td>Low</td><td>20 RPS</td></tr></table>
+<p>These limits are configurable prototype baselines, not measured capacity.</p></section>
+<main id="page"><button id="back">← network (Esc)</button><h2 id="title"></h2><div class="g" id="body"></div></main>
+<script>
+const $=s=>document.querySelector(s),c=$('canvas'),g=c.getContext('2d'),R=Math.random,TAU=6.283;
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const K=[['gateway',0,0,0,2.1,900],['services',-2,3,-.5,1.6,600],['experiments',7,2.3,-1,1.55,560],['predictions',5,-3,1,1.4,500],['controller',-1.8,-2.8,1.8,1.4,500],['analytics',-7,.1,0,1.8,640]]
+.map(([id,x,y,z,r,n],i)=>{const P=[],E=[[],[],[],[]];
+ for(let j=0;j<n;j++){const u=R()*2-1,a=R()*TAU,q=Math.sqrt(1-u*u),m=r*(R()<.65?.75+R()*.35:R()*R());P.push([x+q*Math.cos(a)*m*1.15,y+u*m*.85,z+q*Math.sin(a)*m,R()])}
+ P.forEach((p,j)=>P.map((o,k)=>[Math.hypot(o[0]-p[0],o[1]-p[1],o[2]-p[2]),k]).sort((a,b)=>a[0]-b[0]).slice(1,5).forEach(([,k])=>E[(j+k)%4].push([j,k])));
+ const Hr=[...Array(n*.3|0)].map(()=>{const j=R()*n|0,p=P[j],l=.25+R()*R()*1.1,d=Math.hypot(p[0]-x,p[1]-y,p[2]-z)||1,m=[0,1,2].map(v=>p[v]+(p[v]-[x,y,z][v])/d*l*.55+(R()-.5)*.35);return[j,m,m.map((q,v)=>q+(p[v]-[x,y,z][v])/d*l*.45+(R()-.5)*.45)]});return{id,x,y,z,r,P,E,Hr,i,h:0}});
+const T=[];for(let i=0;i<900;i++){const a=K[i%6],b=K[i%3?0:(i%6+1+R()*4|0)%6];if(a!==b)T.push([a,R()*a.P.length|0,b,R()*b.P.length|0,R()])}
+// plexus background: blurred depth layers plus a detailed 3D mesh
+const mesh=(n,spread)=>{const P=[],per=n/35|0;for(let gx=0;gx<7;gx++)for(let gy=0;gy<5;gy++){
+ const c=[(gx+R()-3.5)*.37,(gy+R()-2.5)*.34,(R()-.5)*1.3],first=P.length;
+ for(let i=0;i<per;i++){const o=i%6?P[first+(R()*(P.length-first)|0)]:c;P.push([o[0]+(R()-.5)*spread,o[1]+(R()-.5)*spread,o[2]+(R()-.5)*spread,R()])}}
+ const E=[],F=[];P.forEach((p,i)=>{const n=P.map((o,j)=>[(o[0]-p[0])**2+(o[1]-p[1])**2+(o[2]-p[2])**2,j]).filter(v=>v[0]<.09&&v[1]!==i).sort((a,b)=>a[0]-b[0]).slice(0,4);
+  n.forEach(([,j])=>E.push([i,j]));if(n.length>1&&R()<.09)F.push([i,n[0][1],n[1][1]])});return{P,E,F}};
+const M=mesh(1750,.17),FAR=mesh(900,.2);
+function web(x,m,W,H,ry,rx,al){const ca=Math.cos(ry),sa=Math.sin(ry),cb=Math.cos(rx),sb=Math.sin(rx),S=Math.max(W,H*1.6)*.62;
+ const Q=m.P.map(([X,Y,Z,r])=>{const x1=X*ca+Z*sa,z1=Z*ca-X*sa,y1=Y*cb-z1*sb,z2=Y*sb+z1*cb,k=1.7/(2.1-z2);return[W/2+x1*S*k,H/2+y1*S*k,k,r]});
+ x.fillStyle=`rgba(190,195,205,${al*.12})`;x.beginPath();for(const[i,j,k]of m.F){x.moveTo(Q[i][0],Q[i][1]);x.lineTo(Q[j][0],Q[j][1]);x.lineTo(Q[k][0],Q[k][1]);x.closePath()}x.fill();
+ const B=[[],[],[],[]];for(const[i,j]of m.E)B[Math.max(0,Math.min(3,(Q[i][2]-.6)*4|0))].push([Q[i],Q[j]]);
+ B.forEach((e,d)=>{x.lineWidth=.4+d*.2;x.strokeStyle=`rgba(195,200,210,${al*(.25+d*.25)})`;x.beginPath();for(const[p,q]of e){x.moveTo(p[0],p[1]);x.lineTo(q[0],q[1])}x.stroke()});
+ for(const[px,py,k,r]of Q){x.fillStyle=`rgba(255,255,255,${Math.min(1,al*k*(.5+r*1.6))})`;const z=k*k*(.5+r*r*1.5);
+  if(r>.975){x.beginPath();x.moveTo(px,py-z*2.5);x.lineTo(px+z*3.5,py+z);x.lineTo(px-z*2,py+z*2);x.fill()}else x.fillRect(px-z/2,py-z/2,z,z)}}
+function makeBg(W,H){return[[10,1.6,.4],[3,1.05,.34]].map(([blur,sc,al])=>{const l=document.createElement('canvas');l.width=W*1.2;l.height=H*1.2;const o=document.createElement('canvas');o.width=l.width;o.height=l.height;
+  const c=l.getContext('2d');c.save();c.translate(l.width/2,l.height/2);c.scale(sc,sc);c.translate(-l.width/2,-l.height/2);web(c,FAR,l.width,l.height,blur,.2,al);c.restore();
+  for(let i=0;i<60;i++){const a=R()*TAU,d=(.12+R()*.5)*l.width,n=d+40+R()*220;c.strokeStyle=`rgba(200,205,215,${.05+R()*.1})`;c.lineWidth=2+R()*9;c.beginPath();c.moveTo(l.width/2+Math.cos(a)*d,l.height/2+Math.sin(a)*d);c.lineTo(l.width/2+Math.cos(a)*n,l.height/2+Math.sin(a)*n);c.stroke()}
+  const x=o.getContext('2d');x.filter=`blur(${blur}px)`;x.drawImage(l,0,0);return o})}
+const dot=document.createElement('canvas');dot.width=dot.height=64;{const d=dot.getContext('2d'),f=d.createRadialGradient(32,32,0,32,32,32);f.addColorStop(0,'#fff');f.addColorStop(.15,'#e3f1ffcc');f.addColorStop(.45,'#8cc0ff24');f.addColorStop(1,'#0000');d.fillStyle=f;d.fillRect(0,0,64,64)}
+const names=['','01 · Services','02 · Experiments','03 · Predictions','04 · Controller','05 · Analytics'];
+const btn=K.map((k,i)=>{if(!i)return;const b=document.createElement('button');b.className='n';b.textContent=names[i];b.onclick=()=>location.hash=k.id;b.onmouseenter=b.onfocus=()=>hov=i;b.onmouseleave=b.onblur=()=>hov=0;document.body.append(b);return b});
+const card=(a,b)=>`<div class="c">${a}<b>${b}</b></div>`;
+const pages={services:[['Identity','80'],['Core API','60'],['Query','100'],['Worker','30'],['Heavy Compute','20']].map(([a,b])=>card(a+' · baseline limit',b)).join(''),
+experiments:card('Sample scenario','Burst')+card('Sample scenario','Steady'),predictions:card('Sample forecast','142 rps'),controller:card('Sample decision','Hold'),analytics:card('Sample requests/s','128')+card('Sample p95','214 ms')+card('Sample rejected','3.1%')};
+let cur=null,zoom=0,hov=0,yaw=0,pit=0,ty2=0,tp=0,bgc,drag=null,moved=0,t0=performance.now(),skip=still;
+function route(){const k=K.find(k=>k.i&&k.id===location.hash.slice(1));if(k){cur=k;skip=true;$('#title').textContent=k.id[0].toUpperCase()+k.id.slice(1);$('#body').innerHTML=pages[k.id]}
+ document.body.classList.toggle('in',!!k);if(!k)$('#page').classList.remove('on');open=!!k}
+let open=false;addEventListener('hashchange',route);route();
+const leave=()=>location.hash='';$('#back').onclick=leave;
+addEventListener('keydown',e=>{skip=true;if(e.key==='Escape'&&open)leave()});
+const hero=$('#hero');hero.onpointerdown=e=>{skip=true;drag=[e.clientX,e.clientY];moved=0};addEventListener('pointerup',()=>drag=null);
+addEventListener('pointermove',e=>{if(drag!==null){const dx=e.clientX-drag[0],dy=e.clientY-drag[1];moved+=Math.abs(dx)+Math.abs(dy);ty2+=dx*.003;tp=Math.max(-.8,Math.min(.8,tp+dy*.0025));drag=[e.clientX,e.clientY]}else if(e.target===hero){const k=K.find(k=>k.i&&k.s&&Math.hypot(k.s[0]-e.clientX,k.s[1]-e.clientY)<k.s[2]*k.r);hov=k?k.i:0;hero.style.cursor=k?'pointer':'grab'}});
+hero.onclick=()=>{if(hov&&moved<5)location.hash=K[hov].id};
+function frame(ms){
+ const t=still?0:ms/1000,el=(ms-t0)/1000,boot=skip?1:Math.min(1,el/3.2),grow=1-Math.pow(1-boot,3);
+ const d=Math.min(devicePixelRatio,1.5),W=innerWidth,H=innerHeight;if(c.width!=(W*d|0)||c.height!=(H*d|0)){c.width=W*d;c.height=H*d;bgc=makeBg(W,H)}
+ g.setTransform(d,0,0,d,0,0);g.globalCompositeOperation='source-over';g.fillStyle='#000';g.fillRect(0,0,W,H);bgc.forEach((l,i)=>g.drawImage(l,-W*.1-Math.sin(yaw)*W*.02*(i+1)+Math.sin(t*.05+i*2)*W*.02,-H*.1-pit*H*.02*(i+1)+Math.cos(t*.04+i)*H*.02,W*1.2,H*1.2));
+ g.globalCompositeOperation='source-over';web(g,M,W,H,Math.sin(t*.04)*.3+yaw*.25,pit*.25+Math.sin(t*.03)*.08,.34);
+ {const v=g.createRadialGradient(W/2,H/2,0,W/2,H/2,Math.max(W,H)*.55);v.addColorStop(0,'#0007');v.addColorStop(1,'#0000');g.fillStyle=v;g.fillRect(0,0,W,H)}g.globalCompositeOperation='lighter';
+ yaw+=(ty2-yaw)*.045;pit+=(tp-pit)*.045;
+ zoom=still?+open:Math.max(0,Math.min(1,zoom+(open?.012:-.014)));const e=zoom<.5?4*zoom**3:1-Math.pow(-2*zoom+2,3)/2;
+ if(open&&zoom>.75)$('#page').classList.add('on');
+ const tx=cur?cur.x*e:0,ty=cur?cur.y*e:0,tz=cur?cur.z*e:0,dist=20-18*e,a=(yaw+Math.sin(t*.1)*.14)*(1-e),ca=Math.cos(a),sa=Math.sin(a),b=pit*(1-e),cb=Math.cos(b),sb=Math.sin(b),S=Math.min(W/19,H/11.5),F=S*20;
+ const pr=(x,y,z)=>{x-=tx;y-=ty;z-=tz;const z1=z*ca-x*sa,q=dist-(y*sb+z1*cb);if(q<.6)return null;const s=F/q;return[W/2+(x*ca+z*sa)*s,H*.5-(y*cb-z1*sb)*s,s]};
+ const fade=(1-Math.min(1,scrollY/H)*.75)*(1-e*.65);
+ const line=(p,q)=>{if(p&&q){g.moveTo(p[0],p[1]);g.lineTo(q[0],q[1])}};
+ g.lineWidth=.6;g.strokeStyle=`rgba(70,140,230,${.12*fade})`;
+ for(const k of K){k.h+=((hov===k.i&&k.i?1:0)-k.h)*.1;const s=1+k.h*.07;
+  k.Q=k.P.map(([x,y,z,r])=>{const sc=(1-grow)*(2+r*4);return pr(k.x+(x-k.x)*s*(1+sc)+Math.sin(t*.8+r*30)*.035,k.y+(y-k.y)*s*(1+sc)+Math.cos(t*.7+r*50)*.035,k.z+(z-k.z)*s)});
+  k.s=pr(k.x,k.y,k.z);
+  k.E.forEach((E,j)=>{g.beginPath();for(const[a,b]of E)line(k.Q[a],k.Q[b]);g.strokeStyle=`rgba(${210+j*13},${230+j*7},255,${(.11+j*.035+k.h*.12)*fade*grow})`;g.stroke()});
+  g.beginPath();for(const[j,m,o]of k.Hr){const q=pr(...m);line(k.Q[j],q);line(q,pr(...o))}g.strokeStyle=`rgba(220,237,255,${.13*fade*grow*grow})`;g.stroke();
+  k.Q.forEach((p,j)=>{if(!p)return;const r=k.P[j][3],sz=Math.min(40,p[2]*(r>.96?.4:.09))*(1+.4*Math.sin(t*2+r*60));g.globalAlpha=fade*(.35+r*.55);g.drawImage(dot,p[0]-sz/2,p[1]-sz/2,sz,sz)});
+  if(k.s){const z=Math.min(W,k.s[2]*k.r*1.5);g.globalAlpha=(.3+k.h*.3+.08*Math.sin(t*1.4+k.i))*fade*grow;g.drawImage(dot,k.s[0]-z/2,k.s[1]-z/2,z,z)}g.globalAlpha=1}
+ g.beginPath();for(const[a,i,b,j]of T)line(a.Q[i],b.Q[j]);g.strokeStyle=`rgba(220,237,255,${.1*fade*grow})`;g.stroke();
+ for(let i=0;i<T.length;i+=3){const[a,x,b,y,r]=T[i],p=a.Q[x],q=b.Q[y],u=(t*(.12+r*.2)+r)%1;if(p&&q){g.globalAlpha=fade*grow;g.drawImage(dot,p[0]+(q[0]-p[0])*u-4,p[1]+(q[1]-p[1])*u-4,8,8)}}g.globalAlpha=1;
+ btn.forEach((b,i)=>{if(!b)return;const k=K[i];if(k.s){b.style.left=k.s[0]+'px';b.style.top=k.s[1]+k.s[2]*k.r*.95-scrollY+'px'}b.style.opacity=boot<1?0:Math.max(0,1-scrollY/(H*.4));b.style.pointerEvents=scrollY>H*.3?'none':'auto'});
+ requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+</script></html>
