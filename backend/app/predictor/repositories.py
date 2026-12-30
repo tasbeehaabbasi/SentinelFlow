@@ -224,7 +224,7 @@ class PredictionRepository:
         sql = (
             f"SELECT {_PREDICTION_COLUMNS} FROM public.predictions "
             f"WHERE {' AND '.join(clauses)} "
-            "ORDER BY observation_window_end ASC, service_id ASC, created_at ASC "
+            "ORDER BY observation_window_end ASC, service_id ASC, created_at ASC, id ASC "
             f"LIMIT ${limit_param} OFFSET ${limit_param + 1}"
         )
         async with self._pool.acquire() as conn:

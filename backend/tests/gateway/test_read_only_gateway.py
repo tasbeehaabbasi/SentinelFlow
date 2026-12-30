@@ -137,21 +137,28 @@ def test_mode_validation_and_no_writable_fallback(monkeypatch):
 
 
 class PrivilegeConnection:
-    def __init__(self, protected=True, identity=True, elevated=False, writable=False, rls_ok=True):
+    def __init__(self, protected=True, identity=True, elevated=False, writable=False, rls_ok=True,
+                 rls_enabled=True, rls_active=True):
         self.values = iter([protected, identity, elevated, writable])
         self.rls_ok = rls_ok
+        self.rls_enabled = rls_enabled
+        self.rls_active = rls_active
+        self.privilege_query = ""
 
-    async def fetchval(self, *args):
+    async def fetchval(self, query, *args):
+        if "pg_proc" in query:
+            self.privilege_query = query
         return next(self.values)
 
     async def fetchrow(self, *args):
-        return {"readable": True, "rls": True, "rls_active": True,
+        return {"readable": True, "rls": self.rls_enabled, "rls_active": self.rls_active,
                 "select_policy": self.rls_ok}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("options", [
-    {"protected": False}, {"identity": False}, {"elevated": True}, {"writable": True}, {"rls_ok": False},
+    {"protected": False}, {"identity": False}, {"elevated": True}, {"writable": True},
+    {"rls_ok": False}, {"rls_enabled": False}, {"rls_active": False},
 ])
 async def test_privilege_verification_rejects_unsafe_roles(options):
     with pytest.raises(db.ReadOnlyDatabaseError):
@@ -161,6 +168,19 @@ async def test_privilege_verification_rejects_unsafe_roles(options):
 @pytest.mark.asyncio
 async def test_privilege_verification_accepts_protected_role():
     await db.verify_read_only_connection(PrivilegeConnection())
+
+
+@pytest.mark.asyncio
+async def test_privileged_function_exception_is_limited_to_named_event_trigger():
+    conn = PrivilegeConnection()
+    await db.verify_read_only_connection(conn)
+    query = " ".join(conn.privilege_query.split())
+    assert "WHERE p.prosecdef" in query
+    assert "AND has_function_privilege(current_user, p.oid, 'EXECUTE')" in query
+    assert "AND NOT ( n.nspname = 'public' AND p.proname = 'rls_auto_enable'" in query
+    assert "p.prokind = 'f' AND p.pronargs = 0" in query
+    assert "p.prorettype = 'pg_catalog.event_trigger'::pg_catalog.regtype" in query
+    assert "EXISTS (SELECT 1 FROM pg_event_trigger e WHERE e.evtfoid = p.oid)" in query
 
 
 @pytest.mark.asyncio

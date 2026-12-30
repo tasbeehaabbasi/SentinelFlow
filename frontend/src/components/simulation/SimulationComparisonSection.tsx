@@ -1,13 +1,16 @@
 import {
   SCENARIO_TITLE_BY_KEY,
   type ExperimentRecordDto,
+  type ExperimentResultsDto,
   type SimulationRunMetricsSummary,
 } from "../../types/simulation";
+import { validateComparison } from "../../services/comparisonValidation";
 
 interface SimulationComparisonSectionProps {
   history: ExperimentRecordDto[];
   comparedIds: string[];
   metricsCache: Record<string, SimulationRunMetricsSummary>;
+  resultsCache: Record<string, ExperimentResultsDto>;
   onToggleCompare: (experimentId: string) => void;
 }
 
@@ -20,11 +23,13 @@ export function SimulationComparisonSection({
   history,
   comparedIds,
   metricsCache,
+  resultsCache,
   onToggleCompare,
 }: SimulationComparisonSectionProps) {
   const comparedRuns = comparedIds
     .map((id) => history.find((e) => e.id === id))
     .filter((e): e is ExperimentRecordDto => Boolean(e));
+  const validation = validateComparison(comparedRuns, resultsCache, metricsCache);
 
   const maxRps = Math.max(
     1,
@@ -36,7 +41,7 @@ export function SimulationComparisonSection({
   );
 
   let deltaNote: string | null = null;
-  if (comparedRuns.length >= 2) {
+  if (validation.status === "compatible") {
     const first = metricsCache[comparedRuns[0].id];
     const second = metricsCache[comparedRuns[1].id];
     if (
@@ -101,6 +106,21 @@ export function SimulationComparisonSection({
             })}
           </div>
 
+          {comparedRuns.length >= 2 && (
+            <div role="status" className="mt-3 rounded-xl border border-white/15 bg-black/75 p-3 text-xs text-zinc-300">
+              <p className="font-medium text-white">
+                {validation.status === "compatible" ? "Compatible fixed/adaptive comparison" :
+                  validation.status === "mismatched" ? "Incompatible comparison" : "Comparison evidence incomplete"}
+              </p>
+              {validation.reasons.length > 0 && <>
+                <ul className="mt-1 list-disc pl-4">
+                  {validation.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+                </ul>
+                <p className="mt-1">Individual run details remain available. Comparative deltas are withheld.</p>
+              </>}
+            </div>
+          )}
+
           {comparedRuns.length < 2 ? (
             <p className="py-5 text-xs text-white/50">
               Select at least two runs above to view side-by-side comparison metrics.
@@ -161,8 +181,8 @@ export function SimulationComparisonSection({
                 })}
               </div>
 
-              {/* Simple Comparison Bar Chart */}
-              <div className="flex flex-col justify-between rounded-xl border border-white/15 bg-black/75 p-4 lg:col-span-5">
+              {/* Comparison chart requires verified compatibility. */}
+              {validation.status === "compatible" && <div className="flex flex-col justify-between rounded-xl border border-white/15 bg-black/75 p-4 lg:col-span-5">
                 <h3 className="text-xs font-semibold tracking-[0.08em] text-zinc-200 uppercase">
                   Throughput &amp; Latency Comparison
                 </h3>
@@ -214,7 +234,7 @@ export function SimulationComparisonSection({
                     Avg Latency (ms)
                   </span>
                 </div>
-              </div>
+              </div>}
             </div>
           )}
         </>

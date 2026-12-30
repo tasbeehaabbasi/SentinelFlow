@@ -45,6 +45,23 @@ export interface ServiceMetricsResponse {
   completeness: SamplesCompleteness;
 }
 
+export interface ServiceProfileResponse {
+  id: string;
+  key: string;
+  priority: "critical" | "normal" | "background";
+  configuredRpsLimit: number;
+}
+
+export async function fetchServiceProfiles(signal?: AbortSignal): Promise<ServiceProfileResponse[]> {
+  const response = await fetch("/api/v1/services", { signal });
+  if (!response.ok) throw new Error(await parseErrorMessage(response));
+  const body = await response.json() as { services?: ServiceProfileResponse[] };
+  if (!Array.isArray(body.services)) throw new Error("Invalid service profile response.");
+  return body.services.filter((row) => row && typeof row.id === "string" && typeof row.key === "string" &&
+    ["critical", "normal", "background"].includes(row.priority) &&
+    Number.isFinite(row.configuredRpsLimit) && row.configuredRpsLimit > 0);
+}
+
 export interface BackendHealthResponse {
   status: string;
   timestamp: string;
@@ -58,7 +75,9 @@ export interface BackendHealthResponse {
     predictor?: string;
   };
   predictionEvidence?: { modelVersion?: string | null } | null;
-  serviceCount: number;
+  adaptiveController?: { activeExperiments?: string[] } | null;
+  adaptivePolicyEnforcement?: { enabled?: boolean; mode?: string } | null;
+  serviceCount?: number;
   dataPlaneRouteMounted: boolean;
 }
 
@@ -67,6 +86,8 @@ export interface ServiceTelemetryState {
   serviceId: string;
   loading: boolean;
   error: string | null;
+  gatewayHistoryError?: string | null;
+  serviceHistoryError?: string | null;
   gatewaySamples: MetricSample[];
   serviceSamples: MetricSample[];
   latestGateway: MetricSample | null;
@@ -95,8 +116,10 @@ export function deriveHealthState(
   if (error) return "unavailable";
   const primary = latestGateway ?? latestService;
   if (!primary) return "unknown";
+  if (deriveFreshness(primary) !== "fresh") return "unknown";
   const errorRate = primary.errorRate ?? latestService?.errorRate ?? null;
   const latencyMs = primary.latencyMs ?? latestService?.latencyMs ?? null;
+  if (errorRate === null && latencyMs === null) return "unknown";
   if ((errorRate !== null && errorRate >= 0.05) || (latencyMs !== null && latencyMs >= 1000)) {
     return "degraded";
   }
@@ -131,10 +154,11 @@ export async function fetchBackendHealth(
 
 export async function fetchServiceMetrics(
   serviceId: string,
-  options: { source?: "gateway" | "service"; limit?: number; signal?: AbortSignal } = {},
+  options: { source?: "gateway" | "service"; limit?: number; from?: string; signal?: AbortSignal } = {},
 ): Promise<ServiceMetricsResponse> {
   const params = new URLSearchParams();
   if (options.source) params.set("source", options.source);
+  if (options.from) params.set("from", options.from);
   params.set("limit", String(options.limit ?? 120));
 
   const response = await fetch(`/api/v1/services/${encodeURIComponent(serviceId)}/metrics?${params.toString()}`, {
@@ -144,4 +168,12 @@ export async function fetchServiceMetrics(
     throw new Error(await parseErrorMessage(response));
   }
   return (await response.json()) as ServiceMetricsResponse;
+}
+
+export async function fetchLatestServiceMetrics(signal?: AbortSignal): Promise<MetricSample[]> {
+  const response = await fetch("/api/v1/metrics/latest?limit=100", { signal });
+  if (!response.ok) throw new Error(await parseErrorMessage(response));
+  const body = await response.json() as { samples?: MetricSample[] };
+  if (!Array.isArray(body.samples)) throw new Error("Invalid latest metrics response.");
+  return body.samples;
 }

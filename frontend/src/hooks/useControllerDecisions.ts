@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CONSTELLATION_SERVICES, type ConstellationServiceId } from "../types/constellation";
 import type {
-  ControllerApiAvailability,
   ControllerDecisionDto,
   ControllerStatusDto,
   CooldownRecoveryDto,
@@ -16,12 +15,9 @@ import {
 } from "../services/observabilityApi";
 import { getLatestMetrics, listExperiments } from "../services/simulationApi";
 import {
-  CONTROLLER_API_ENABLED,
   fetchControlEventHistory,
-  fetchControllerStatus,
-  fetchCooldownRecovery,
-  fetchServiceControlStates,
-  getControllerApiAvailability,
+  controllerStatusFromHealth,
+  fetchGatewayPolicyStates,
 } from "../services/controllerApi";
 
 const POLL_MS = 5000;
@@ -59,7 +55,6 @@ function blankServiceState(): ServiceControlStateDto[] {
 }
 
 export function useControllerDecisions() {
-  const availability = useMemo(() => getControllerApiAvailability(), []);
   const [health, setHealth] = useState<BackendHealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [experiments, setExperiments] = useState<ExperimentRecordDto[]>([]);
@@ -77,29 +72,16 @@ export function useControllerDecisions() {
   const [controlHistoryError, setControlHistoryError] = useState<string | null>(null);
   const [controlHistoryAvailable, setControlHistoryAvailable] = useState(false);
   const [serviceStates, setServiceStates] = useState<ServiceControlStateDto[]>(blankServiceState);
-  const [recovery, setRecovery] = useState<CooldownRecoveryDto | null>(null);
+  const recovery: CooldownRecoveryDto | null = null;
 
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
     void (async () => {
-      const [healthRes, experimentRes, statusRes, servicesRes, recoveryRes] =
-        await Promise.allSettled([
-          fetchBackendHealth(controller.signal),
-          listExperiments({ limit: 25, signal: controller.signal }),
-          fetchControllerStatus(controller.signal),
-          fetchServiceControlStates(controller.signal),
-          fetchCooldownRecovery(controller.signal),
-        ]);
+      const [experimentRes] = await Promise.allSettled([
+        listExperiments({ limit: 25, signal: controller.signal }),
+      ]);
       if (!active) return;
-
-      if (healthRes.status === "fulfilled") {
-        setHealth(healthRes.value);
-        setHealthError(null);
-      } else if (!(healthRes.reason instanceof Error && healthRes.reason.name === "AbortError")) {
-        setHealth(null);
-        setHealthError(healthRes.reason instanceof Error ? healthRes.reason.message : "Gateway unreachable");
-      }
 
       if (experimentRes.status === "fulfilled") {
         const rows = experimentRes.value.experiments;
@@ -117,18 +99,53 @@ export function useControllerDecisions() {
       }
       setExperimentsLoading(false);
 
-      if (statusRes.status === "fulfilled") setControllerStatus(statusRes.value);
-      if (recoveryRes.status === "fulfilled") setRecovery(recoveryRes.value);
-      if (servicesRes.status === "fulfilled" && servicesRes.value.length > 0) {
-        setServiceStates(servicesRes.value);
-      } else if (!CONTROLLER_API_ENABLED) {
-        setServiceStates(blankServiceState());
-      }
     })();
     return () => {
       active = false;
       controller.abort();
     };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let pending = false;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const current = await fetchBackendHealth(controller.signal);
+        if (controller.signal.aborted) return;
+        setHealth(current);
+        setHealthError(null);
+        const status = controllerStatusFromHealth(current);
+        setControllerStatus(status);
+        if (current.operatingMode === "READ_ONLY" || current.components.trafficManager !== "healthy") {
+          setServiceStates(blankServiceState());
+          return;
+        }
+        try {
+          const states = await fetchGatewayPolicyStates(controller.signal);
+          if (!controller.signal.aborted) setServiceStates(states);
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            setServiceStates(blankServiceState());
+            setHealthError(error instanceof Error ? error.message : "Gateway policies unavailable.");
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setHealth(null);
+          setHealthError(error instanceof Error ? error.message : "Gateway or policy state unavailable.");
+          setServiceStates(blankServiceState());
+          setControllerStatus(null);
+        }
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), POLL_MS);
+    return () => { controller.abort(); window.clearInterval(timer); };
   }, []);
 
   useEffect(() => {
@@ -213,7 +230,8 @@ export function useControllerDecisions() {
   const selectedExperiment = experiments.find((row) => row.id === selectedExperimentId) ?? null;
 
   return {
-    availability: availability as ControllerApiAvailability,
+    availability: { enabled: controllerStatus?.available ?? false,
+      reason: controllerStatus?.message ?? "Awaiting controller integration." },
     health,
     healthError,
     experiments,

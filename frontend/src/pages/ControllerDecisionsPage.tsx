@@ -23,7 +23,7 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
           <>
             <StatusBadge
               tone={model.availability.enabled ? "healthy" : "neutral"}
-              label={model.availability.enabled ? "Controller active" : "Awaiting controller integration"}
+              label={model.availability.enabled ? "Controller runtime available" : "Awaiting controller integration"}
             />
             {selected && (
               <StatusBadge
@@ -99,6 +99,7 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
         status={model.controllerStatus}
         pendingMessage={model.availability.reason}
       />
+      {model.healthError && <p role="alert" className="text-xs text-zinc-300">{model.healthError}</p>}
 
       <ServiceLevelControlSection states={model.serviceStates} />
 

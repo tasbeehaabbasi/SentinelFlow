@@ -182,6 +182,17 @@ All responses use JSON. Successful resource responses return their documented fi
 
 PATCH may update `enabled`, `priority`, and `configuredRpsLimit` only in v1. `baseUrl`/endpoint edits are not exposed in the dashboard unless a separate validation and security review is completed.
 
+The implemented service GETs return `{count, services}` and a single service
+object respectively, using the §5.1 fields. `activeRpsLimit` is null when
+there is no live gateway snapshot. `healthStatus` remains `unknown` when
+readiness has not been independently checked. Metric timestamps and staleness
+come from persisted observations.
+
+The overview GET returns `services`, `latestMetrics`, `activePolicies`,
+`currentExperiment`, and `recentEvents`. Live policy data is null when the
+gateway has no active policy manager. Service PATCH remains unimplemented.
+These routes are not in the read-only gateway's allowlist.
+
 ### 4.2 Metrics
 | Method | Path | Purpose |
 |---|---|---|
@@ -235,7 +246,24 @@ No manual policy-apply endpoint is required in v1. If later added, it requires e
 
 Prediction retrieval supports `limit` and `offset` (bounded by the backend list limits). `GET /predictions/latest` also accepts an optional `experimentId` and returns the latest row per service. Experiment history accepts optional UTC `from`/`to` timestamps and `serviceId`, filtering on the prediction observation-window end. The latest response uses `{experimentId, count, limit, offset, predictions}`; experiment history uses `{experimentId, serviceId, from, to, count, limit, offset, predictions}`. Individual `predictions` use the exact §5.3 shape. The internal `input_features` snapshot is persisted for evidence and is not included in the public response.
 
+Experiment prediction history is ordered ascending by observation-window end,
+service ID, creation time and ID. The dashboard follows offset pages and rejects
+repeated IDs. Offset pagination does not guarantee a snapshot during concurrent
+writes.
+
 ### 4.5 Comparisons
+
+The routes and table in this section are deferred and are not mounted or created
+by Phase B. The dashboard validates selected runs locally using existing
+experiment results. It requires one fixed and one adaptive run, matching
+scenario, traffic settings, configured and recorded duration, recorded service
+profiles, and complete loaded evidence. Recorded elapsed times may differ by at
+most one second. The optional `configuration.serviceProfiles` snapshot must
+contain all five service keys with `priority`, `enabled` and
+`configuredRpsLimit` for each. These are recorded configuration values, not
+independently verified runtime measurements. Standard runs do not currently
+capture this snapshot, so their comparisons remain unverified. No comparison
+records are persisted.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/v1/comparisons` | List comparisons |
@@ -410,6 +438,9 @@ Downstream simulated workload responses (`docs/SERVICES_WORKLOAD_CONTRACT.md` §
 - Gateway forwards these downstream responses unchanged (`forwarded`); downstream 4xx does not count toward `errorRate`, whereas downstream 5xx does.
 
 ## 6. WebSocket Contract
+
+This contract is deferred. The dashboard uses REST polling, and the read-only
+gateway continues to reject WebSockets.
 
 Endpoint: `/api/v1/events` (WebSocket). REST remains the source of truth; events are notifications. Event envelope:
 

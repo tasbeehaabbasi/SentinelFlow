@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import json
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from app.monitoring.models import (
     ExperimentCreateInput,
     ExperimentRecord,
     MetricSampleRecord,
+    PersistedService,
     PersistenceStatus,
     service_id_for_key,
 )
@@ -159,6 +161,30 @@ def _serialize_sample(sample: MetricSampleRecord) -> Dict[str, Any]:
 def _serialize_prediction(prediction: Any) -> Dict[str, Any]:
     """Return only the public prediction fields in BACKEND_SCHEMA.md §5.3."""
     return prediction.to_api_dict()
+
+
+def _serialize_service_view(
+    service: PersistedService, samples: List[MetricSampleRecord], request: Request
+) -> Dict[str, Any]:
+    """Combine persisted configuration and observations with any live gateway limit."""
+    matching = [sample for sample in samples if sample.service_id == service.id]
+    latest = max(matching, key=lambda sample: sample.observed_at, default=None)
+    age = (datetime.now(timezone.utc) - latest.observed_at).total_seconds() if latest else None
+    manager = getattr(request.app.state, "traffic_manager", None)
+    registry = getattr(request.app.state, "registry", None)
+    active_limit = None
+    if manager is not None and registry is not None and registry.get(service.key) is not None:
+        active_limit = manager.snapshot(service.key).refill_rate
+    return {
+        "id": str(service.id), "key": service.key, "name": service.name,
+        "baseUrl": service.base_url, "healthEndpoint": service.health_endpoint,
+        "metricsEndpoint": service.metrics_endpoint, "priority": service.priority,
+        "enabled": service.enabled, "configuredRpsLimit": service.configured_rps_limit,
+        "activeRpsLimit": active_limit,
+        # A metric sample does not establish current service readiness.
+        "healthStatus": "unknown", "lastObservedAt": _format_utc_z(latest.observed_at) if latest else None,
+        "metricsStale": latest is None or latest.is_stale or age is None or not 0 <= age <= 3,
+    }
 
 
 def _serialize_experiment(exp: ExperimentRecord) -> Dict[str, Any]:
@@ -312,6 +338,50 @@ def _persisted_policy_matches_gateway(
 def create_monitoring_router() -> APIRouter:
     """Create the `/api/v1` router for monitoring metrics and experiments."""
     router = APIRouter(prefix="/api/v1", tags=["monitoring"])
+
+    async def service_views(request: Request, samples: Optional[List[MetricSampleRecord]] = None) -> List[Dict[str, Any]]:
+        services = await _require_repo(request, "service_repository", "Service repository").list_all()
+        if samples is None:
+            samples = await _require_repo(request, "metric_repository", "Metric repository").list_latest(
+                limit=MAX_LIST_LIMIT
+            )
+        return [_serialize_service_view(service, samples, request) for service in services]
+
+    @router.get("/services")
+    async def list_services(request: Request) -> JSONResponse:
+        services = await service_views(request)
+        return JSONResponse({"count": len(services), "services": services})
+
+    @router.get("/services/{serviceId}")
+    async def get_service(request: Request, serviceId: str) -> JSONResponse:
+        service_id = _parse_uuid(serviceId, "serviceId")
+        service = await _require_repo(request, "service_repository", "Service repository").get_by_id(service_id)
+        if service is None:
+            raise MonitoringApiError(404, "SERVICE_NOT_FOUND", "Service not found.",
+                                     details={"serviceId": str(service_id)})
+        samples = await _require_repo(request, "metric_repository", "Metric repository").list_latest(
+            limit=MAX_LIST_LIMIT
+        )
+        return JSONResponse(_serialize_service_view(service, samples, request))
+
+    @router.get("/overview")
+    async def get_overview(request: Request) -> JSONResponse:
+        samples = await _require_repo(request, "metric_repository", "Metric repository").list_latest(
+            limit=MAX_LIST_LIMIT
+        )
+        services = await service_views(request, samples)
+        experiments = _require_repo(request, "experiment_repository", "Experiment repository")
+        events = _require_repo(request, "control_event_repository", "Control-event repository")
+        active = await experiments.get_active()
+        recent = await events.list_latest(limit=10)
+        policies = None
+        if getattr(request.app.state, "traffic_manager", None) is not None:
+            policies = json.loads((await get_active_policies(request)).body)["policies"]
+        return JSONResponse({
+            "services": services, "latestMetrics": [_serialize_sample(s) for s in samples],
+            "activePolicies": policies, "currentExperiment": _serialize_experiment(active) if active else None,
+            "recentEvents": recent,
+        })
 
     @router.get("/experiments")
     async def list_experiments(

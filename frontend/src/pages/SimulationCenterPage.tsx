@@ -42,6 +42,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
     actionError,
     policyMode,
     metricsCache,
+    resultsCache,
     comparedIds,
     selectScenario,
     stopActiveScenario,
@@ -256,6 +257,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
                 history={history}
                 comparedIds={comparedIds}
                 metricsCache={metricsCache}
+                resultsCache={resultsCache}
                 onToggleCompare={toggleCompareRun}
               />
             )}

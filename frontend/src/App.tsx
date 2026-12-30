@@ -189,6 +189,7 @@ export function App() {
   // Esc returns to the neural network when an inner page is open
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape" && route !== "/") {
         leaveToNetwork();
       }
@@ -261,7 +262,11 @@ export function App() {
           </button>
 
           {route === "/services" ? (
-            <ServicesPage onNavigate={navigate} selectedService={selectedService} />
+            <ServicesPage
+              onNavigate={navigate}
+              selectedService={selectedService}
+              onSelectService={(id) => navigate(`/services?service=${id}`)}
+            />
           ) : route === "/experiments" ? (
             <SimulationCenterPage onNavigate={navigate} />
           ) : route === "/predictions" ? (

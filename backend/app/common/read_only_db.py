@@ -82,6 +82,12 @@ async def verify_read_only_connection(conn: Any) -> None:
               AND n.nspname <> 'information_schema'
               AND has_schema_privilege(current_user, n.oid, 'USAGE')
               AND has_function_privilege(current_user, p.oid, 'EXECUTE')
+              AND NOT (
+                  n.nspname = 'public' AND p.proname = 'rls_auto_enable'
+                  AND p.prokind = 'f' AND p.pronargs = 0
+                  AND p.prorettype = 'pg_catalog.event_trigger'::pg_catalog.regtype
+                  AND EXISTS (SELECT 1 FROM pg_event_trigger e WHERE e.evtfoid = p.oid)
+              )
         )
     """)
     if writable:
@@ -111,8 +117,8 @@ async def verify_read_only_connection(conn: Any) -> None:
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'public' AND c.relname = $1 AND c.relkind IN ('r','p')
         """, table)
-        if row is None or not row['readable'] or (
-            row['rls'] and (not row['rls_active'] or not row['select_policy'])
+        if row is None or not row['readable'] or not (
+            row['rls'] and row['rls_active'] and row['select_policy']
         ):
             raise ReadOnlyDatabaseError("Required table access or RLS protection is unavailable.")
 

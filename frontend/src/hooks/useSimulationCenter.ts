@@ -47,6 +47,7 @@ export interface UseSimulationCenterResult {
   actionError: string | null;
   policyMode: PolicyMode;
   metricsCache: Record<string, SimulationRunMetricsSummary>;
+  resultsCache: Record<string, ExperimentResultsDto>;
   comparedIds: string[];
   selectScenario: (scenarioKey: BackendScenarioKey) => Promise<void>;
   stopActiveScenario: () => Promise<void>;
@@ -71,6 +72,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
   const [inspectedExperiment, setInspectedExperiment] = useState<ExperimentRecordDto | null>(null);
   const [inspectedResults, setInspectedResults] = useState<ExperimentResultsDto | null>(null);
   const [metricsCache, setMetricsCache] = useState<Record<string, SimulationRunMetricsSummary>>({});
+  const [resultsCache, setResultsCache] = useState<Record<string, ExperimentResultsDto>>({});
   const [comparedIds, setComparedIds] = useState<string[]>([]);
 
   const [selectedScenarioKey, setSelectedScenarioKey] = useState<BackendScenarioKey | null>(null);
@@ -103,6 +105,10 @@ export function useSimulationCenter(): UseSimulationCenterResult {
       if (!mountedRef.current) return;
 
       const results = resultsRes.status === "fulfilled" ? resultsRes.value : null;
+      if (signal?.aborted) return;
+      if (results?.experiment?.id === exp.id) {
+        setResultsCache((prev) => ({ ...prev, [exp.id]: results }));
+      }
       if (results && setInspected) {
         setInspectedResults(results);
         setInspectedExperiment(results.experiment);
@@ -418,6 +424,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
     actionError,
     policyMode,
     metricsCache,
+    resultsCache,
     comparedIds,
     selectScenario,
     stopActiveScenario,

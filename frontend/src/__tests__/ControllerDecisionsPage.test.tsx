@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { ControllerDecisionsPage } from "../pages/ControllerDecisionsPage";
+import { CONSTELLATION_SERVICES } from "../types/constellation";
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -132,5 +133,44 @@ describe("ControllerDecisionsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "04 · Controller" }));
     expect(window.location.pathname).toBe("/controller");
     expect(screen.getByRole("heading", { name: "Controller Decisions" })).toBeInTheDocument();
+  });
+
+  it("shows acknowledged gateway limits without treating proposals as applied", async () => {
+    const service = CONSTELLATION_SERVICES[0];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/v1/health") return jsonResponse({
+        status: "healthy", components: { trafficManager: "healthy" },
+        adaptiveController: { activeExperiments: [] }, adaptivePolicyEnforcement: { enabled: false },
+      });
+      if (url === "/api/v1/policies/active") return jsonResponse({ policies: [{
+        serviceId: service.backendServiceId, serviceKey: service.id, rateLimitRps: 64,
+        isActive: true, gatewayAcknowledged: true,
+      }] });
+      if (url.includes("/control-events")) return jsonResponse({ events: [] });
+      if (url.includes("/experiments")) return jsonResponse({ experiments: [] });
+      return jsonResponse({ samples: [] });
+    });
+    render(<ControllerDecisionsPage />);
+    await waitFor(() => expect(screen.getByText("64 RPS")).toBeInTheDocument());
+    expect(screen.getByText("Proposal only")).toBeInTheDocument();
+    expect(screen.getByText("Gateway acknowledged")).toBeInTheDocument();
+  });
+
+  it("does not request live policies in read-only mode", async () => {
+    const requested: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requested.push(url);
+      if (url === "/api/v1/health") return jsonResponse({
+        status: "healthy", operatingMode: "READ_ONLY", components: { trafficManager: "healthy" },
+      });
+      if (url.includes("/control-events")) return jsonResponse({ events: [] });
+      if (url.includes("/experiments")) return jsonResponse({ experiments: [] });
+      return jsonResponse({ samples: [] });
+    });
+    render(<ControllerDecisionsPage />);
+    await waitFor(() => expect(screen.getByText("Live controller status is unavailable in this mode.")).toBeInTheDocument());
+    expect(requested).not.toContain("/api/v1/policies/active");
   });
 });

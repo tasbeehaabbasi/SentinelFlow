@@ -56,7 +56,7 @@ export function fetchLatestPredictions(signal?: AbortSignal): Promise<Prediction
 }
 
 // The latest endpoint returns one row per service. Experiment history has its
-// own endpoint, ordered by observation time. Filter its bounded result locally.
+// own endpoint, ordered by observation time. Filter the complete result locally.
 export async function fetchPredictionHistory(
   filters: PredictionHistoryFilters,
   signal?: AbortSignal,
@@ -74,11 +74,32 @@ export async function fetchPredictionHistory(
   );
 }
 
-export function fetchExperimentPredictions(
+export async function fetchExperimentPredictions(
   experimentId: string,
   signal?: AbortSignal,
 ): Promise<PredictionResultDto[]> {
-  return readPredictions(`/api/v1/experiments/${encodeURIComponent(experimentId)}/predictions?limit=500`, signal);
+  const path = `/api/v1/experiments/${encodeURIComponent(experimentId)}/predictions`;
+  const rows: PredictionResultDto[] = [];
+  const seen = new Set<string>();
+  const limit = 500;
+  let offset = 0;
+  for (;;) {
+    const response = await fetch(`${path}?limit=${limit}${offset ? `&offset=${offset}` : ""}`, { signal });
+    if (!response.ok) throw new Error(`Prediction history unavailable (HTTP ${response.status})`);
+    const body: unknown = await response.json();
+    if (!body || typeof body !== "object" || !Array.isArray((body as { predictions?: unknown }).predictions)) {
+      throw new Error("Invalid prediction history response.");
+    }
+    const page = (body as { predictions: unknown[] }).predictions;
+    for (const row of page) {
+      if (!isPredictionRecord(row)) throw new Error("Invalid prediction history record.");
+      if (seen.has(row.id)) throw new Error("Prediction history changed during pagination. Please retry.");
+      seen.add(row.id);
+      rows.push(row);
+    }
+    if (page.length < limit) return rows;
+    offset += page.length;
+  }
 }
 
 export async function fetchServicePredictions(

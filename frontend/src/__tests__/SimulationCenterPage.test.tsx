@@ -434,8 +434,9 @@ describe("SimulationCenterPage (Page 3)", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Comparison/i }));
     const comparison = screen.getByLabelText("Side-by-Side Simulation Comparison");
     await waitFor(() => {
-      expect(within(comparison).getByText(/Throughput delta/i)).toBeInTheDocument();
+      expect(within(comparison).getByText("Incompatible comparison")).toBeInTheDocument();
     });
+    expect(within(comparison).queryByText(/Throughput delta/i)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /^History/i }));
     const historySection = screen.getByLabelText("Simulation History");

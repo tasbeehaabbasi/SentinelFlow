@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import { motion } from "framer-motion";
-import type { ConstellationServiceConfig } from "../../types/constellation";
+import type { ConstellationServiceConfig, ConstellationServiceId } from "../../types/constellation";
 import type { MetricSample, ServiceTelemetryState } from "../../services/observabilityApi";
 import {
   ActionButton,
@@ -17,6 +17,7 @@ interface ServiceDashboardSectionProps {
   onBackToConstellation?: () => void;
   onRefresh: () => void;
   refreshing: boolean;
+  profileVerified?: boolean;
 }
 
 const PRIORITY_LABEL = {
@@ -31,6 +32,34 @@ const HEALTH_META = {
   unavailable: { label: "Unavailable", tone: "danger" as const, Icon: XCircle },
   unknown: { label: "Awaiting data", tone: "neutral" as const, Icon: HelpCircle },
 } as const;
+
+type ChartMetric = "latency" | "rps" | "cpu" | "queue" | "errors";
+const DASHBOARD_CHARTS: Record<ConstellationServiceId, readonly ChartMetric[]> = {
+  identity: ["latency", "rps", "cpu", "errors"],
+  core_api: ["rps", "queue", "latency", "errors"],
+  query: ["rps", "latency", "queue", "errors"],
+  worker: ["queue", "cpu", "rps", "errors"],
+  heavy_compute: ["cpu", "latency", "errors", "queue"],
+};
+const CHART_TITLES: Record<ConstellationServiceId, readonly string[]> = {
+  identity: ["Verification P95 Latency Over Time", "Throughput (RPS) vs Baseline", "Simulated Service CPU", "Error ratio"],
+  core_api: ["Burst Throughput (RPS) vs Baseline", "Gateway Queue Depth", "P95 Latency", "Error ratio"],
+  query: ["Read Throughput (RPS) Trajectory", "P95 Query Latency", "Queue Depth Under Load", "Error ratio"],
+  worker: ["Background Queue Depth Over Time", "Simulated Worker CPU", "Worker Throughput", "Error ratio"],
+  heavy_compute: ["Simulated Compute CPU", "P95 Compute Latency", "Error Rate (Ratio 0–1)", "Gateway Queue Depth"],
+};
+const CHART_METRICS: Record<ChartMetric, {
+  field: keyof Pick<MetricSample, "latencyMs" | "rps" | "cpu" | "queueDepth" | "errorRate">;
+  source: "gateway" | "service";
+  title: string; subtitle: string; unit: string; kind: "area" | "line" | "bar";
+  fixedMax?: number;
+}> = {
+  latency: { field: "latencyMs", source: "gateway", title: "P95 latency", subtitle: "Trailing 10s gateway p95", unit: "ms", kind: "area" },
+  rps: { field: "rps", source: "gateway", title: "Throughput", subtitle: "Trailing 10s gateway throughput", unit: "RPS", kind: "line" },
+  cpu: { field: "cpu", source: "service", title: "Simulated service CPU", subtitle: "Service CPU utilization", unit: "%", kind: "line", fixedMax: 100 },
+  queue: { field: "queueDepth", source: "gateway", title: "Gateway queue depth", subtitle: "Current gateway queue depth", unit: "", kind: "line" },
+  errors: { field: "errorRate", source: "gateway", title: "Error ratio", subtitle: "Gateway failed request ratio (0–1)", unit: "", kind: "bar", fixedMax: 1 },
+};
 
 function fmtNum(val: number | null | undefined, digits = 1, suffix = ""): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
@@ -66,18 +95,17 @@ export function ServiceDashboardSection({
   telemetry,
   onRefresh,
   refreshing,
+  profileVerified = false,
 }: ServiceDashboardSectionProps) {
   const gw = telemetry.latestGateway;
   const svc = telemetry.latestService;
   const primary = gw ?? svc;
+  const latency = gw?.latencyMs ?? svc?.latencyMs;
+  const rps = gw?.rps ?? svc?.rps;
+  const errorRate = gw?.errorRate ?? svc?.errorRate;
   const health = HEALTH_META[telemetry.derivedHealth];
 
   const queueDepth = gw?.queueDepth ?? null;
-  const queueCap = 50;
-  const queuePct =
-    queueDepth !== null && Number.isFinite(queueDepth)
-      ? Math.max(0, Math.min(100, (queueDepth / queueCap) * 100))
-      : null;
 
   const emptyMsg = telemetry.error
     ? "Metrics service returned an error."
@@ -89,7 +117,7 @@ export function ServiceDashboardSection({
       data-service-dashboard={service.id}
       data-layout-variant={service.dashboardVariant}
       aria-label={`${service.displayName} Observability Dashboard`}
-      className="mt-6"
+      className="service-dashboard mt-6"
     >
       <motion.div
         variants={INNER_STAGGER_CONTAINER}
@@ -98,7 +126,7 @@ export function ServiceDashboardSection({
         className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-4"
       >
         {/* Wide Hero Service Card */}
-        <SurfaceCard className="md:col-span-2">
+        <SurfaceCard className="service-hero md:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
             <StatusBadge tone={health.tone} label={health.label} />
             <ActionButton type="button" onClick={onRefresh} disabled={refreshing}>
@@ -114,7 +142,7 @@ export function ServiceDashboardSection({
           <div className="mt-6 flex flex-wrap gap-10 border-t border-white/10 pt-4">
             <div>
               <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.16em] text-zinc-400 uppercase">
-                Baseline limit
+                {profileVerified ? "Configured limit" : "Reference baseline"}
               </span>
               <p className="mt-1 font-['Space_Grotesk',sans-serif] text-3xl font-medium text-white tabular-nums">
                 {service.baselineRps} RPS
@@ -132,9 +160,9 @@ export function ServiceDashboardSection({
         </SurfaceCard>
 
         {/* Queue Fill Gauge Card */}
-        <SurfaceCard className="flex flex-col items-center justify-between text-center">
+        <SurfaceCard className="service-queue flex flex-col items-center justify-between text-center">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
-            Queue fill
+            Queue depth
           </span>
           <div className="relative my-3 flex h-28 w-28 items-center justify-center">
             <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90" aria-hidden="true">
@@ -146,29 +174,16 @@ export function ServiceDashboardSection({
                 stroke="rgba(255,255,255,0.1)"
                 strokeWidth="8"
               />
-              {queuePct !== null && (
-                <circle
-                  cx="60"
-                  cy="60"
-                  r="50"
-                  fill="none"
-                  stroke="#f4f4f5"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                  strokeDasharray={`${(queuePct / 100) * 314.16} 314.16`}
-                  className="transition-[stroke-dasharray] duration-700 ease-out motion-reduce:transition-none"
-                />
-              )}
             </svg>
             <span className="absolute font-['Space_Grotesk',sans-serif] text-2xl font-medium text-white tabular-nums">
               {queueDepth !== null ? queueDepth : "—"}
             </span>
           </div>
-          <p className="text-xs text-zinc-400">Cap {queueCap} per service</p>
+          <p className="text-xs text-zinc-400">Current gateway queue</p>
         </SurfaceCard>
 
         {/* Metadata & Freshness Card */}
-        <SurfaceCard className="flex flex-col justify-between">
+        <SurfaceCard className="service-metadata flex flex-col justify-between">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Telemetry metadata
           </span>
@@ -176,11 +191,11 @@ export function ServiceDashboardSection({
             <div>
               <dt className="text-zinc-400">Data freshness</dt>
               <dd className="mt-0.5 font-['IBM_Plex_Mono',monospace] text-white">
-                {freshnessLabel(telemetry.freshness)}
+                {telemetry.loading ? "Loading…" : telemetry.error ? "Unavailable" : freshnessLabel(telemetry.freshness)}
               </dd>
             </div>
             <div>
-              <dt className="text-zinc-400">Evidence</dt>
+              <dt className="text-zinc-400">Gateway evidence</dt>
               <dd className="mt-0.5 font-['IBM_Plex_Mono',monospace] text-zinc-200">
                 {evidenceText(telemetry)}
               </dd>
@@ -195,7 +210,7 @@ export function ServiceDashboardSection({
         </SurfaceCard>
 
         {/* 4 Metric Tiles */}
-        <SurfaceCard>
+        <SurfaceCard className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             CPU
           </span>
@@ -205,104 +220,61 @@ export function ServiceDashboardSection({
           <p className="mt-1 text-xs text-zinc-400">Service utilization</p>
         </SurfaceCard>
 
-        <SurfaceCard>
+        <SurfaceCard className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             P95 latency
           </span>
           <p className="mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
-            {fmtNum(gw?.latencyMs, 0, " ms")}
+            {fmtNum(latency, 0, " ms")}
           </p>
-          <p className="mt-1 text-xs text-zinc-400">Trailing 10s gateway p95</p>
+          <p className="mt-1 text-xs text-zinc-400">Trailing 10s {gw?.latencyMs != null ? "gateway" : svc?.latencyMs != null ? "service" : "unavailable"} p95</p>
         </SurfaceCard>
 
-        <SurfaceCard>
+        <SurfaceCard className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Throughput
           </span>
           <p className="mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
-            {fmtNum(gw?.rps, 1)}
+            {fmtNum(rps, 1)}
           </p>
-          <p className="mt-1 text-xs text-zinc-400">Requests per second</p>
+          <p className="mt-1 text-xs text-zinc-400">Requests per second · {gw?.rps != null ? "gateway" : svc?.rps != null ? "service" : "unavailable"}</p>
         </SurfaceCard>
 
-        <SurfaceCard>
+        <SurfaceCard className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Error rate
           </span>
           <p className="mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
-            {fmtErr(gw?.errorRate)}
+            {fmtErr(errorRate)}
           </p>
-          <p className="mt-1 text-xs text-zinc-400">Share of requests</p>
+          <p className="mt-1 text-xs text-zinc-400">Share of requests · {gw?.errorRate != null ? "gateway" : svc?.errorRate != null ? "service" : "unavailable"}</p>
         </SurfaceCard>
 
-        {/* Wide Charts */}
-        <ObservabilityChart
-          title={service.primaryChartTitle}
-          subtitle="Trailing 10s p95 latency (ms)"
-          unit="ms"
-          samples={telemetry.gatewaySamples}
-          accessor={(s: MetricSample) => s.latencyMs}
-          kind="area"
-          linePattern="solid"
-          legendLabel="Gateway p95 latency"
-          referenceValue={1000}
-          referenceLabel="1000 ms"
-          loading={telemetry.loading}
-          error={telemetry.error}
-          emptyMessage={emptyMsg}
-          className="min-h-[240px] md:col-span-2"
-        />
-
-        <ObservabilityChart
-          title={service.secondaryChartTitle}
-          subtitle="Trailing 10s throughput (RPS)"
-          unit="RPS"
-          samples={telemetry.gatewaySamples}
-          accessor={(s: MetricSample) => s.rps}
-          kind="line"
-          linePattern="dashed"
-          legendLabel="Gateway RPS"
-          referenceValue={service.baselineRps}
-          referenceLabel={`Baseline ${service.baselineRps} RPS`}
-          loading={telemetry.loading}
-          error={telemetry.error}
-          emptyMessage={emptyMsg}
-          className="min-h-[240px] md:col-span-2"
-        />
-
-        <ObservabilityChart
-          title={service.tertiaryChartTitle}
-          subtitle="Service CPU utilization (%)"
-          unit="%"
-          samples={telemetry.serviceSamples}
-          accessor={(s: MetricSample) => s.cpu}
-          kind="line"
-          linePattern="dotted"
-          legendLabel="Service CPU (%)"
-          fixedMax={100}
-          loading={telemetry.loading}
-          error={telemetry.error}
-          emptyMessage={emptyMsg}
-          className="min-h-[220px] md:col-span-2"
-        />
-
-        <ObservabilityChart
-          title="Error ratio"
-          subtitle="Gateway failed request ratio (0–1)"
-          unit=""
-          samples={telemetry.gatewaySamples}
-          accessor={(s: MetricSample) => s.errorRate}
-          kind="bar"
-          legendLabel="Error ratio"
-          referenceValue={0.05}
-          referenceLabel="0.05"
-          fixedMax={0.35}
-          valueFormatter={(v) => v.toFixed(2)}
-          loading={telemetry.loading}
-          error={telemetry.error}
-          emptyMessage={emptyMsg}
-          className="min-h-[220px] md:col-span-2"
-        />
+        {/* Each service retains its own chart order. Sources follow the metric contract. */}
+        {DASHBOARD_CHARTS[service.id].map((key, index) => {
+          const chart = CHART_METRICS[key];
+          return (
+            <ObservabilityChart
+              key={key}
+              title={CHART_TITLES[service.id][index] ?? chart.title}
+              subtitle={chart.subtitle}
+              unit={chart.unit}
+              samples={chart.source === "gateway" ? telemetry.gatewaySamples : telemetry.serviceSamples}
+              accessor={(sample: MetricSample) => sample[chart.field]}
+              kind={chart.kind}
+              linePattern={index === 1 ? "dashed" : index === 2 ? "dotted" : "solid"}
+              legendLabel={`${chart.source === "gateway" ? "Gateway" : "Service"} · ${chart.title}`}
+              referenceValue={key === "rps" ? service.baselineRps : undefined}
+              referenceLabel={key === "rps" ? `Reference ${service.baselineRps} RPS` : undefined}
+              fixedMax={chart.fixedMax}
+              valueFormatter={key === "errors" ? (v) => v.toFixed(2) : undefined}
+              loading={telemetry.loading}
+              error={chart.source === "gateway" ? telemetry.gatewayHistoryError : telemetry.serviceHistoryError}
+              emptyMessage={emptyMsg}
+              className="service-chart md:col-span-2"
+            />
+          );
+        })}
       </motion.div>
     </section>
   );

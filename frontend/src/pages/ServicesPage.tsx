@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { ServiceConstellation } from "../components/constellation/ServiceConstellation";
 import { ServiceDashboardSection } from "../components/observability/ServiceDashboardSection";
 import {
   ActionButton,
@@ -29,6 +30,19 @@ export function ServicesPage({
   selectedService,
 }: ServicesPageProps) {
   const reduced = useReducedMotion();
+  const [constellationOpen, setConstellationOpen] = useState(false);
+  const constellationDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = constellationDialog.current;
+    if (!dialog) return;
+    if (constellationOpen && !dialog.open) {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    } else if (!constellationOpen && dialog.open) {
+      if (typeof dialog.close === "function") dialog.close();
+      else dialog.removeAttribute("open");
+    }
+  }, [constellationOpen]);
   const [selectedServiceId, setSelectedServiceId] = useState<ConstellationServiceId>(() => {
     if (isServiceId(selectedService)) return selectedService;
     if (typeof window !== "undefined") {
@@ -41,19 +55,32 @@ export function ServicesPage({
   useEffect(() => {
     if (isServiceId(selectedService)) {
       setSelectedServiceId(selectedService);
+    } else if (typeof window !== "undefined") {
+      const param = new URLSearchParams(window.location.search).get("service");
+      setSelectedServiceId(isServiceId(param) ? param : "identity");
     }
   }, [selectedService]);
 
-  const { health, healthError, telemetry, refreshing, refresh } =
-    useServicesObservability();
+  const { health, healthError, profiles, telemetry, constellationData, refreshing, refresh } =
+    useServicesObservability(selectedServiceId);
 
-  const activeService =
+  const selectedProfile =
     CONSTELLATION_SERVICES.find((s) => s.id === selectedServiceId) ??
     CONSTELLATION_SERVICES[0];
+  const persistedProfile = profiles.find((profile) =>
+    profile.id === selectedProfile.backendServiceId && profile.key === selectedProfile.id);
+  const activeService = persistedProfile ? {
+    ...selectedProfile, priority: persistedProfile.priority, baselineRps: persistedProfile.configuredRpsLimit,
+  } : selectedProfile;
 
   const handleSelectService = (id: ConstellationServiceId) => {
     setSelectedServiceId(id);
     onSelectService?.(id);
+  };
+
+  const openServiceFromConstellation = (id: ConstellationServiceId) => {
+    setConstellationOpen(false);
+    handleSelectService(id);
   };
 
   const healthTone = health
@@ -65,14 +92,14 @@ export function ServicesPage({
       : "neutral";
 
   const healthLabel = health
-    ? `Gateway ${health.status} · ${health.serviceCount} services`
+    ? `Gateway ${health.status}${typeof health.serviceCount === "number" && Number.isInteger(health.serviceCount) && health.serviceCount >= 0 ? ` · ${health.serviceCount} services` : ""}`
     : healthError
       ? `Backend unreachable (${healthError})`
       : "Connecting to /api/v1/health…";
 
   return (
-    <div className="min-h-screen bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
-      <main className="mx-auto max-w-[1180px] px-6 pt-8 pb-20">
+    <div className="service-page-shell min-h-screen bg-transparent font-['IBM_Plex_Sans',system-ui,sans-serif] text-zinc-100">
+      <main className="service-page mx-auto max-w-[1180px] px-6 pt-8 pb-20">
         <section id="services" aria-label="SentinelFlow Services">
           <PageHeader
             accent
@@ -82,6 +109,9 @@ export function ServicesPage({
             actions={
               <>
                 <StatusBadge tone={healthTone} label={healthLabel} />
+                <ActionButton type="button" aria-haspopup="dialog" onClick={() => setConstellationOpen(true)}>
+                  Service constellation
+                </ActionButton>
                 <ActionButton accent type="button" onClick={refresh} disabled={refreshing}>
                   {refreshing ? "Refreshing…" : "Refresh"}
                 </ActionButton>
@@ -118,6 +148,7 @@ export function ServicesPage({
           </div>
 
           <motion.div
+            className="service-dashboard-motion"
             key={activeService.id}
             initial={reduced ? false : { opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -129,8 +160,24 @@ export function ServicesPage({
               isSelected
               onRefresh={refresh}
               refreshing={refreshing}
+              profileVerified={!!persistedProfile}
             />
           </motion.div>
+          <dialog
+            ref={constellationDialog}
+            aria-labelledby="service-constellation-title"
+            className="service-constellation-dialog"
+            onClose={() => setConstellationOpen(false)}
+            onCancel={() => setConstellationOpen(false)}
+          >
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <h2 id="service-constellation-title" className="text-xl font-medium text-white">Service constellation</h2>
+              <ActionButton type="button" onClick={() => setConstellationOpen(false)}>Close</ActionButton>
+            </div>
+            {constellationOpen && (
+              <ServiceConstellation serviceData={constellationData} onSelectService={openServiceFromConstellation} />
+            )}
+          </dialog>
         </section>
       </main>
     </div>
