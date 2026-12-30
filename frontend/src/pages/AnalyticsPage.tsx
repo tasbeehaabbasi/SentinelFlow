@@ -2,8 +2,7 @@ import { EyebrowLabel, PageHeader, SurfaceCard } from "../components/ui/InnerPag
 import { InsightLine } from "../components/analytics/AnalyticsNotes";
 import { peakInsight, trendInsight } from "../components/analytics/analyticsInsights";
 import { HistoricalMetricRelationshipsSection } from "../components/predictions/HistoricalMetricRelationshipsSection";
-import { useAnalyticsDashboard } from "../hooks/useAnalyticsDashboard";
-import { usePredictiveIntelligence } from "../hooks/usePredictiveIntelligence";
+import { historicalQuality, useAnalyticsDashboard } from "../hooks/useAnalyticsDashboard";
 import { CONSTELLATION_SERVICES } from "../types/constellation";
 import { SCENARIO_TITLE_BY_KEY, SIMULATION_SCENARIOS } from "../types/simulation";
 
@@ -17,7 +16,6 @@ function fmt(value: number, digits: number): string {
 
 export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
   const model = useAnalyticsDashboard();
-  const relationships = usePredictiveIntelligence();
 
   const service = CONSTELLATION_SERVICES.find((item) => item.id === model.selectedServiceKey);
   const serviceSamples = service
@@ -70,6 +68,8 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
   const adaptiveRuns = model.experiments.filter((exp) => exp.policyMode === "adaptive");
   const fixedCompleted = fixedRuns.filter((exp) => exp.status === "completed").length;
   const adaptiveCompleted = adaptiveRuns.filter((exp) => exp.status === "completed").length;
+  const fixed = model.selectedExperiment?.policyMode === "fixed" ? model.selectedExperiment : model.partner;
+  const adaptive = model.selectedExperiment?.policyMode === "adaptive" ? model.selectedExperiment : model.partner;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -121,6 +121,9 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
           {model.experimentsError && (
             <p className="mt-3 text-xs text-zinc-200">{model.experimentsError}</p>
           )}
+          {!model.experimentsLoading && !model.catalogueComplete && !model.experimentsError && (
+            <p className="mt-3 text-xs text-zinc-400">Catalogue is incomplete. Counts reflect loaded runs only.</p>
+          )}
           <div className="mt-4 rounded-xl border border-white/12 bg-black/75 p-3.5">
             <p className="font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.14em] text-white uppercase">
               Scenario settings
@@ -153,7 +156,8 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
                 <li key={item.key} className="min-w-0 rounded-xl border border-white/12 bg-black/60 px-3 py-2">
                   <p className="break-words text-xs font-medium text-white">{item.title}</p>
                   <p className="text-[11px] text-zinc-400 tabular-nums">
-                    {model.experimentsLoading ? "…" : `${count} ${count === 1 ? "run" : "runs"}`}
+                    {model.experimentsLoading ? "…" : model.experimentsError ? "Unavailable" :
+                      `${count} ${count === 1 ? "run" : "runs"}`}
                   </p>
                 </li>
               );
@@ -181,7 +185,7 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
               Fixed baseline policy
             </p>
             <p className="mt-2 font-['Space_Grotesk',sans-serif] text-3xl font-semibold text-white tabular-nums">
-              {model.experimentsLoading ? "—" : fixedRuns.length}
+              {model.experimentsLoading || model.experimentsError ? "—" : fixedRuns.length}
             </p>
             <p className="mt-1 text-xs text-zinc-400 tabular-nums">
               {fixedCompleted} completed · static token-bucket limits
@@ -192,7 +196,7 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
               Adaptive controller policy
             </p>
             <p className="mt-2 font-['Space_Grotesk',sans-serif] text-3xl font-semibold text-white tabular-nums">
-              {model.experimentsLoading ? "—" : adaptiveRuns.length}
+              {model.experimentsLoading || model.experimentsError ? "—" : adaptiveRuns.length}
             </p>
             <p className="mt-1 text-xs text-zinc-400 tabular-nums">
               {adaptiveCompleted} completed · risk-driven rate adjustments
@@ -201,11 +205,47 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
         </div>
 
         <p className="mt-3 text-xs text-zinc-400">
-          {adaptiveRuns.length === 0
+          {model.experimentsError ? "Experiment catalogue unavailable." : adaptiveRuns.length === 0
             ? "No adaptive-policy experiments are recorded in the catalogue yet. Paired outcome comparison will populate once fixed and adaptive runs exist for the same scenario."
             : "Counts reflect persisted experiment metadata. Select specific runs in Experiments → Comparison to inspect side-by-side results."}
         </p>
+        <label className="mt-3 block text-xs text-zinc-300">
+          Comparison run
+          <select aria-label="Select comparison run" value={model.partnerId}
+            disabled={!model.selectedExperiment} onChange={(event) => model.setPartnerId(event.target.value)}
+            className="ml-2 rounded-xl border border-white/15 bg-black px-3 py-2">
+            <option value="">Select a paired run</option>
+            {model.experiments.filter((run) => run.id !== model.selectedExperimentId &&
+              run.policyMode !== model.selectedExperiment?.policyMode).map((run) =>
+              <option key={run.id} value={run.id}>{run.name} · {run.policyMode}</option>)}
+          </select>
+        </label>
+        {model.comparisonLoading ? <p className="mt-2 text-xs">Loading comparison evidence…</p> :
+          model.comparisonError ? <p role="status" className="mt-2 text-xs">{model.comparisonError}</p> :
+          model.partnerId && model.validation.status !== "compatible" ?
+            <p role="status" className="mt-2 text-xs">Comparison withheld. {model.validation.reasons.join(" ")}</p> :
+          model.partnerId && fixed && adaptive && model.validation.status === "compatible" && (
+            <div className="mt-3 grid gap-3 md:grid-cols-2" aria-label="Validated run outcomes">
+              {[fixed, adaptive].map((run) => {
+                const metric = model.comparison.metrics[run.id];
+                const value = (n: number | null | undefined, suffix: string) =>
+                  n != null && Number.isFinite(n) ? `${n.toFixed(1)}${suffix}` : "Unavailable";
+                return <div key={run.id} className="rounded-xl border border-white/15 bg-black/75 p-3 text-xs">
+                  <p className="text-white">{run.policyMode} · {run.name}</p>
+                  <p>Run-wide mean latency {value(metric?.averageLatencyMs, " ms")}</p>
+                  <p>Run-wide mean throughput {value(metric?.throughputRps, " rps")}</p>
+                  <p>Mean error rate {value(metric?.errorRate == null ? null : metric.errorRate * 100, "%")}</p>
+                </div>;
+              })}
+            </div>
+          )}
       </SurfaceCard>
+
+      <p className="text-xs text-zinc-400">
+        Historical scope · {model.samples.length} samples loaded for the selected service.
+        {model.sampleLimitHit ? " The API limit was reached. Earlier or additional samples may be missing." : ""}
+        {" "}Historical values do not represent live telemetry.
+      </p>
 
       {model.results && (
         <p className="text-xs text-zinc-400">
@@ -230,23 +270,24 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
       </div>
 
       <HistoricalMetricRelationshipsSection
-        experiments={relationships.experiments}
-        experimentsLoading={relationships.experimentsLoading}
-        experimentsError={relationships.experimentsError}
-        selectedExperimentId={relationships.selectedExperimentId}
-        onSelectExperimentId={relationships.setSelectedExperimentId}
-        selectedServiceKey={relationships.selectedServiceKey}
-        onSelectServiceKey={relationships.setSelectedServiceKey}
-        gatewaySamples={relationships.gatewaySamples}
-        serviceSamples={relationships.serviceSamples}
-        loading={relationships.metricsLoading}
-        error={relationships.metricsError}
-        measuredFeatures={relationships.measuredFeatures}
-        measuredFeaturesError={relationships.measuredFeaturesError}
-        experimentResults={relationships.experimentResults}
-        resultsLoading={relationships.resultsLoading}
-        resultsError={relationships.resultsError}
-        onRefresh={relationships.refreshMetrics}
+        experiments={model.experiments}
+        experimentsLoading={model.experimentsLoading}
+        experimentsError={model.experimentsError}
+        selectedExperimentId={model.selectedExperimentId}
+        onSelectExperimentId={model.setSelectedExperimentId}
+        selectedServiceKey={model.selectedServiceKey}
+        onSelectServiceKey={model.setSelectedServiceKey}
+        gatewaySamples={model.gatewaySamples}
+        serviceSamples={model.serviceSamples}
+        loading={model.loading}
+        error={model.error}
+        measuredFeatures={model.measuredFeatures}
+        measuredFeaturesError={model.error}
+        experimentResults={model.results}
+        resultsLoading={model.loading}
+        resultsError={model.resultsError}
+        onRefresh={model.reload}
+        latestScopeId="latest-window"
       />
 
       <SurfaceCard accent asMotion={false} aria-label="Historical records">
@@ -299,18 +340,18 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
                   <tr key={`${sample.observedAt}-${sample.source}-${index}`} className="border-t border-white/12">
                     <td className="py-2 pr-3 tabular-nums text-zinc-200">{sample.observedAt}</td>
                     <td className="py-2 pr-3 text-zinc-300">{sample.source}</td>
-                    <td className="py-2 pr-3 tabular-nums">{sample.cpu === null ? "—" : fmt(sample.cpu, 1)}</td>
+                    <td className="py-2 pr-3 tabular-nums">{sample.cpu === null ? "Unavailable" : fmt(sample.cpu, 1)}</td>
                     <td className="py-2 pr-3 tabular-nums">
-                      {sample.latencyMs === null ? "—" : fmt(sample.latencyMs, 0)}
+                      {sample.latencyMs === null ? "Unavailable" : fmt(sample.latencyMs, 0)}
                     </td>
-                    <td className="py-2 pr-3 tabular-nums">{sample.rps === null ? "—" : fmt(sample.rps, 1)}</td>
+                    <td className="py-2 pr-3 tabular-nums">{sample.rps === null ? "Unavailable" : fmt(sample.rps, 1)}</td>
                     <td className="py-2 pr-3 tabular-nums">
-                      {sample.errorRate === null ? "—" : sample.errorRate.toFixed(3)}
+                      {sample.errorRate === null ? "Unavailable" : sample.errorRate.toFixed(3)}
                     </td>
                     <td className="py-2 pr-3 tabular-nums">
-                      {sample.queueDepth === null ? "—" : String(sample.queueDepth)}
+                      {sample.queueDepth === null ? "Unavailable" : String(sample.queueDepth)}
                     </td>
-                    <td className="py-2 text-zinc-400">{sample.isStale ? "Stale" : "Usable"}</td>
+                    <td className="py-2 text-zinc-400">{historicalQuality(sample)}</td>
                   </tr>
                 ))
               )}

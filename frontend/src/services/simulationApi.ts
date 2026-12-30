@@ -87,6 +87,26 @@ export async function listExperiments(
   return (await res.json()) as ExperimentsListResponse;
 }
 
+/** The catalogue count is per page. Stop on a short page or a repeated ID. */
+export async function listAnalyticsExperiments(signal?: AbortSignal) {
+  const experiments: ExperimentRecordDto[] = [];
+  const seen = new Set<string>();
+  const limit = 50;
+  for (let page = 0; page < 100; page++) {
+    const response = await listExperiments({ limit, offset: page * limit, signal });
+    if (!Array.isArray(response.experiments) || response.offset !== page * limit) {
+      return { experiments, complete: false };
+    }
+    for (const row of response.experiments) {
+      if (seen.has(row.id)) return { experiments, complete: false };
+      seen.add(row.id);
+      experiments.push(row);
+    }
+    if (response.experiments.length < limit) return { experiments, complete: true };
+  }
+  return { experiments, complete: false };
+}
+
 export async function createExperiment(payload: {
   name: string;
   scenarioKey: BackendScenarioKey;
@@ -145,10 +165,11 @@ export async function getExperimentResults(
 
 export async function getExperimentMetrics(
   experimentId: string,
-  options: { source?: "gateway" | "service"; limit?: number; signal?: AbortSignal } = {},
+  options: { source?: "gateway" | "service"; serviceId?: string; limit?: number; signal?: AbortSignal } = {},
 ): Promise<ExperimentMetricsResponse> {
   const params = new URLSearchParams();
   if (options.source) params.set("source", options.source);
+  if (options.serviceId) params.set("serviceId", options.serviceId);
   params.set("limit", String(options.limit ?? 1000));
 
   const res = await fetch(

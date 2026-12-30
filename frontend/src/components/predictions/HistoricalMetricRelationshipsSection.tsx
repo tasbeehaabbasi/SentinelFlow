@@ -13,6 +13,7 @@ import { ActionButton, EyebrowLabel, SurfaceCard } from "../ui/InnerPagePrimitiv
 import { formatMeasured, formatUtc } from "./predictionFormat";
 
 interface HistoricalMetricRelationshipsSectionProps {
+  latestScopeId?: string;
   experiments: ExperimentRecordDto[];
   experimentsLoading: boolean;
   experimentsError: string | null;
@@ -33,6 +34,7 @@ interface HistoricalMetricRelationshipsSectionProps {
 }
 
 export function HistoricalMetricRelationshipsSection({
+  latestScopeId = "service-latest",
   experiments,
   experimentsLoading,
   experimentsError,
@@ -110,7 +112,7 @@ export function HistoricalMetricRelationshipsSection({
             onChange={(event) => onSelectExperimentId(event.target.value)}
             className="max-w-[260px] rounded-xl border border-white/15 bg-black px-3 py-1.5 text-xs text-white focus:border-[#DCEDFF] focus:outline-none"
           >
-            <option value="service-latest">Latest service window</option>
+            <option value={latestScopeId}>Latest service window</option>
             {experiments.map((experiment) => (
               <option key={experiment.id} value={experiment.id}>
                 {SCENARIO_TITLE_BY_KEY[experiment.scenarioKey]} · {experiment.name}
@@ -186,7 +188,7 @@ export function HistoricalMetricRelationshipsSection({
             <Feature label="Queue depth" value={formatMeasured(measuredFeatures?.queueDepth ?? null, 0)} />
           </dl>
         )}
-        {selectedExperimentId !== "service-latest" && (
+        {selectedExperimentId !== latestScopeId && (
           <p className="mt-3 text-[11px] text-white/50">
             {resultsLoading
               ? "Loading experiment results…"
