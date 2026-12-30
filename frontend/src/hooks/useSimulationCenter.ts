@@ -33,6 +33,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export interface UseSimulationCenterResult {
+  readOnly: boolean;
   healthSnapshot: SystemHealthSnapshot;
   selectedScenarioKey: BackendScenarioKey | null;
   runningExperiment: ExperimentRecordDto | null;
@@ -273,6 +274,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
 
   const selectScenario = useCallback(
     async (scenarioKey: BackendScenarioKey) => {
+      if (health?.operatingMode === "READ_ONLY") return;
       const seq = ++switchSeqRef.current;
       setSelectedScenarioKey(scenarioKey);
       setActionError(null);
@@ -333,6 +335,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
       }
     },
     [
+      health?.operatingMode,
       runningExperiment,
       confirmExperimentStopped,
       policyMode,
@@ -342,6 +345,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
   );
 
   const stopActiveScenario = useCallback(async () => {
+    if (health?.operatingMode === "READ_ONLY") return;
     if (!runningExperiment) return;
     setSwitchingScenario(true);
     setActionError(null);
@@ -359,7 +363,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
     } finally {
       if (mountedRef.current) setSwitchingScenario(false);
     }
-  }, [runningExperiment, confirmExperimentStopped, loadRunMetricsAndResults, refreshHistory]);
+  }, [health?.operatingMode, runningExperiment, confirmExperimentStopped, loadRunMetricsAndResults, refreshHistory]);
 
   const revisitRun = useCallback(
     async (experimentId: string) => {
@@ -400,6 +404,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
     : null;
 
   return {
+    readOnly: health?.operatingMode === "READ_ONLY",
     healthSnapshot,
     selectedScenarioKey,
     runningExperiment,

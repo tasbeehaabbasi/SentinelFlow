@@ -223,7 +223,7 @@ export function computeHealthSnapshot(args: {
       errorRate: null,
       loading,
       error: null,
-      lastUpdatedAt: health.timestamp,
+      lastUpdatedAt: null,
     };
   }
 
@@ -242,8 +242,8 @@ export function computeHealthSnapshot(args: {
 
   const processingRateRps =
     rpsValues.length > 0 ? rpsValues.reduce((acc, v) => acc + v, 0) : null;
-  const activeRequests =
-    queueValues.length > 0 ? queueValues.reduce((acc, v) => acc + v, 0) : null;
+  // Queue depth measures waiting requests, not all active requests.
+  const activeRequests = null;
   const systemLatencyMs =
     latencyValues.length > 0 ? Math.max(...latencyValues) : null;
   const errorRate =
@@ -251,30 +251,18 @@ export function computeHealthSnapshot(args: {
       ? errorValues.reduce((acc, v) => acc + v, 0) / errorValues.length
       : null;
 
-  let rejectedSum = 0;
-  let hasRejectedEstimate = false;
-  for (const s of perService) {
-    if (
-      s.sampleCount !== null &&
-      Number.isFinite(s.sampleCount) &&
-      s.errorRate !== null &&
-      Number.isFinite(s.errorRate)
-    ) {
-      rejectedSum += Math.round(s.sampleCount * s.errorRate);
-      hasRejectedEstimate = true;
-    }
-  }
+  const queueDepth = queueValues.length > 0 ? queueValues.reduce((acc, v) => acc + v, 0) : null;
 
   let gatewayStatus: GatewayOperationalStatus = "Online";
   if (
     health.status !== "healthy" ||
     (errorRate !== null && errorRate >= 0.05) ||
     (systemLatencyMs !== null && systemLatencyMs >= 1000) ||
-    (activeRequests !== null && activeRequests >= 120)
+    (queueDepth !== null && queueDepth >= 120)
   ) {
     gatewayStatus = "Overloaded";
   } else if (
-    (activeRequests !== null && activeRequests > 15) ||
+    (queueDepth !== null && queueDepth > 15) ||
     (processingRateRps !== null && processingRateRps > 60)
   ) {
     gatewayStatus = "Busy";
@@ -289,7 +277,7 @@ export function computeHealthSnapshot(args: {
     gatewayStatus,
     processingRateRps,
     activeRequests,
-    rejectedRequests: hasRejectedEstimate ? rejectedSum : null,
+    rejectedRequests: null,
     systemLatencyMs,
     errorRate,
     loading,
@@ -321,39 +309,10 @@ export function computeExperimentMetricsSummary(
     .map((s) => s.cpu)
     .filter((v): v is number => v !== null && Number.isFinite(v));
 
-  let totalRequestsReceived: number | null = null;
-  let rejectedRequests: number | null = null;
-  let successfullyProcessedRequests: number | null = null;
-
-  const sampleCounts = gw
-    .map((s) => s.sampleCount)
-    .filter((v): v is number => v !== null && Number.isFinite(v));
-  if (sampleCounts.length > 0) {
-    // Each 1s gateway sample carries trailing 10s sampleCount; approximate cumulative
-    // using distinct non-overlapping 10s buckets or latest if single bucket.
-    const sorted = [...gw].sort(
-      (a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt),
-    );
-    let total = 0;
-    let failed = 0;
-    const lastBucketByService = new Map<string, number>();
-    for (const s of sorted) {
-      if (s.sampleCount === null || !Number.isFinite(s.sampleCount)) continue;
-      const key = s.serviceId ?? "global";
-      const ts = Date.parse(s.observedAt);
-      const prevTs = lastBucketByService.get(key);
-      if (prevTs === undefined || ts - prevTs >= 10000) {
-        total += s.sampleCount;
-        if (s.errorRate !== null && Number.isFinite(s.errorRate)) {
-          failed += Math.round(s.sampleCount * s.errorRate);
-        }
-        lastBucketByService.set(key, ts);
-      }
-    }
-    totalRequestsReceived = total;
-    rejectedRequests = failed;
-    successfullyProcessedRequests = Math.max(0, total - failed);
-  }
+  // Rolling windows overlap and errors include outcomes besides rejections.
+  const totalRequestsReceived = null;
+  const rejectedRequests = null;
+  const successfullyProcessedRequests = null;
 
   const raw429 = summary && typeof summary.http429Count === "number" ? summary.http429Count : null;
   const raw503 = summary && typeof summary.http503Count === "number" ? summary.http503Count : null;

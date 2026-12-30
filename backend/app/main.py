@@ -66,6 +66,7 @@ from .predictor.coordinator import (
     PredictionCoordinator,
 )
 from .predictor.repositories import PredictionRepository
+from .read_only_gateway import create_read_only_app, gateway_mode
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,17 @@ def create_app(
     when `config.data_plane_enabled` is True, alongside control-plane `/api/v1/health`
     and monitoring/persistence lifecycle components.
     """
+    if gateway_mode() == "read_only":
+        if any(value is not None for value in (
+            config, registry, registry_loader, recorder, traffic_manager, http_transport,
+            metric_writer, persistence_sink, metrics_http_transport, db_config,
+            service_repository, experiment_repository, metric_repository,
+            prediction_repository, predictor_service, control_event_repository,
+            policy_state_repository, locust_runner, degradation_control_client,
+        )):
+            raise ValueError("Operational dependencies cannot be injected into read-only mode.")
+        return create_read_only_app()
+
     cfg = config or GatewayConfig.from_env()
     if registry is not None:
         reg = registry

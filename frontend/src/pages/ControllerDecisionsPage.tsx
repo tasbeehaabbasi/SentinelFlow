@@ -77,7 +77,7 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
         <div className="lg:col-span-7">
           <LatestDecisionCard
             decision={model.latestDecision}
-            apiAvailable={model.availability.enabled}
+            apiAvailable={model.controlHistoryAvailable}
           />
         </div>
         <div className="lg:col-span-5">
@@ -104,8 +104,8 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
 
       <DecisionHistoryTable
         records={model.decisions}
-        apiAvailable={model.availability.enabled}
-        error={model.healthError}
+        apiAvailable={model.controlHistoryAvailable}
+        error={model.controlHistoryError}
       />
     </div>
   );

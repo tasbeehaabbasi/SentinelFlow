@@ -7,7 +7,7 @@ const ACTION_LABELS: Record<string, string> = {
 
 export function formatAction(action: string | null | undefined): string {
   if (!action) return "—";
-  return ACTION_LABELS[action.toLowerCase()] ?? action;
+  return ACTION_LABELS[action.toLowerCase()] ?? action.replaceAll("_", " ");
 }
 
 export function formatRate(value: number | null | undefined): string {

@@ -6,6 +6,7 @@ interface ScenarioCardProps {
   selected: boolean;
   running: boolean;
   switching: boolean;
+  disabled?: boolean;
   onSelect: (key: SimulationScenarioDefinition["key"]) => void;
 }
 
@@ -14,6 +15,7 @@ export function ScenarioCard({
   selected,
   running,
   switching,
+  disabled = false,
   onSelect,
 }: ScenarioCardProps) {
   return (
@@ -21,7 +23,7 @@ export function ScenarioCard({
       type="button"
       data-scenario-card={scenario.key}
       aria-pressed={selected || running}
-      disabled={switching}
+      disabled={switching || disabled}
       onClick={() => onSelect(scenario.key)}
       className={`group flex min-h-0 w-full cursor-pointer flex-col justify-between rounded-[20px] border bg-[#0a0a0ce6] p-5 text-left transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-[2px] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF] disabled:cursor-wait disabled:opacity-80 ${
         running

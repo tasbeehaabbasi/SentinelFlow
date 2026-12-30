@@ -48,13 +48,16 @@ export interface ServiceMetricsResponse {
 export interface BackendHealthResponse {
   status: string;
   timestamp: string;
+  operatingMode?: "READ_ONLY" | "normal";
   components: {
     gateway?: string;
     registry?: string;
     trafficManager?: string;
     monitoring?: string;
     persistence?: string;
+    predictor?: string;
   };
+  predictionEvidence?: { modelVersion?: string | null } | null;
   serviceCount: number;
   dataPlaneRouteMounted: boolean;
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { PredictionsPage } from "../pages/PredictionsPage";
@@ -28,6 +28,9 @@ describe("PredictionsPage (Page 4)", () => {
       const url = typeof input === "string" ? input : input.toString();
       requestedUrls.push(url);
 
+      if (url.includes("/api/v1/predictions/latest")) {
+        return jsonResponse({ predictions: [], count: 0 });
+      }
       if (url.includes("/api/v1/health")) {
         return jsonResponse({
           status: "healthy",
@@ -195,8 +198,9 @@ describe("PredictionsPage (Page 4)", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^Records/i }));
     expect(screen.getByLabelText("Detailed Prediction Records")).toBeInTheDocument();
 
-    // Confirm nonexistent /api/v1/predictions* endpoints were NOT called while disabled
-    expect(requestedUrls.some((u) => u.includes("/api/v1/predictions"))).toBe(false);
+    // The mounted historical endpoint is used; unsupported status routes stay unused.
+    await waitFor(() => expect(requestedUrls.some((u) => u.includes("/api/v1/predictions/latest"))).toBe(true));
+    expect(requestedUrls.some((u) => u.includes("/api/v1/predictions/status"))).toBe(false);
   });
 
   it("navigates to /predictions via the neural network cluster button", () => {

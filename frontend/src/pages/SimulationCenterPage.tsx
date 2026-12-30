@@ -29,6 +29,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
 
   const {
     healthSnapshot,
+    readOnly,
     selectedScenarioKey,
     runningExperiment,
     inspectedExperiment,
@@ -75,7 +76,10 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
         />
 
         {/* Compact health strip */}
-        <SystemHealthMonitor snapshot={healthSnapshot} />
+        <SystemHealthMonitor snapshot={healthSnapshot} readOnly={readOnly} />
+        {readOnly && <p role="status" className="text-sm text-zinc-300">
+          Read-only gateway. Experiment actions are disabled.
+        </p>}
 
         {actionError && (
           <div
@@ -108,6 +112,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
                     selected={isSelected}
                     running={isRunning}
                     switching={switchingScenario}
+                    disabled={readOnly}
                     onSelect={(key) => {
                       void selectScenario(key);
                     }}
@@ -169,7 +174,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
                   onClick={() => {
                     void stopActiveScenario();
                   }}
-                  disabled={switchingScenario}
+                  disabled={switchingScenario || readOnly}
                 >
                   <Square className="h-3 w-3" aria-hidden="true" />
                   <span>{switchingScenario ? "Stopping…" : "Stop active run"}</span>
@@ -228,6 +233,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
                   void stopActiveScenario();
                 }}
                 stopping={switchingScenario}
+                actionsDisabled={readOnly}
               />
             )}
 

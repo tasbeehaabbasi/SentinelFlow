@@ -22,6 +22,45 @@ import type {
 
 export const CONTROLLER_API_ENABLED = false;
 
+interface ControlEvent {
+  id: string;
+  eventType: string;
+  status: string;
+  createdAt: string;
+  serviceId: string | null;
+  experimentId: string | null;
+  reason: string | null;
+  previousPolicy: { rateLimitRps?: number } | null;
+  proposedPolicy: { rateLimitRps?: number } | null;
+  appliedPolicy: { rateLimitRps?: number } | null;
+}
+
+export async function fetchControlEventHistory(
+  experimentId?: string | null,
+  signal?: AbortSignal,
+): Promise<ControllerDecisionDto[]> {
+  const params = new URLSearchParams({ limit: "500" });
+  if (experimentId) params.set("experimentId", experimentId);
+  const response = await fetch(`/api/v1/control-events?${params}`, { signal });
+  if (!response.ok) throw new Error(await parseError(response));
+  const body: { events?: ControlEvent[] } = await response.json();
+  if (!Array.isArray(body.events)) throw new Error("Invalid control-event history response.");
+  return body.events.filter((event) => event && typeof event.id === "string" &&
+    typeof event.eventType === "string" && typeof event.createdAt === "string").map((event) => ({
+    id: event.id,
+    serviceId: event.serviceId,
+    experimentId: event.experimentId,
+    createdAt: event.createdAt,
+    // Some recorded event types do not distinguish hold from monitor.
+    action: event.eventType,
+    status: event.status,
+    reason: event.reason,
+    previousRateLimitRps: event.previousPolicy?.rateLimitRps ?? null,
+    proposedRateLimitRps: event.proposedPolicy?.rateLimitRps ?? null,
+    appliedRateLimitRps: event.appliedPolicy?.rateLimitRps ?? null,
+  }));
+}
+
 const PENDING_STATUS: ControllerStatusDto = {
   available: false,
   operatingState: null,

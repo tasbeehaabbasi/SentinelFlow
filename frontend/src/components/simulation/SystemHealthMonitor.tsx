@@ -3,6 +3,7 @@ import type { GatewayOperationalStatus, SystemHealthSnapshot } from "../../types
 
 interface SystemHealthMonitorProps {
   snapshot: SystemHealthSnapshot;
+  readOnly?: boolean;
 }
 
 const STATUS_STYLES: Record<
@@ -36,18 +37,18 @@ function fmtVal(val: number | null, digits = 1, suffix = ""): string {
   return `${val.toFixed(digits)}${suffix}`;
 }
 
-export function SystemHealthMonitor({ snapshot }: SystemHealthMonitorProps) {
+export function SystemHealthMonitor({ snapshot, readOnly = false }: SystemHealthMonitorProps) {
   const statusMeta = STATUS_STYLES[snapshot.gatewayStatus];
   const StatusIcon = statusMeta.Icon;
 
   return (
     <section
-      aria-label="Real-Time System Health Monitor"
+      aria-label={readOnly ? "Historical System Health Monitor" : "Real-Time System Health Monitor"}
       className="w-full rounded-[20px] border border-white/12 bg-[#0a0a0ce6] px-5 py-4"
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.18em] text-zinc-300 uppercase">
-          Real-Time System Health
+            {readOnly ? "Historical System Health" : "Real-Time System Health"}
         </span>
         <span className="font-['IBM_Plex_Mono',monospace] text-[11px] text-zinc-400">
           {snapshot.loading

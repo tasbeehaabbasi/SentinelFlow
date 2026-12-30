@@ -1,147 +1,89 @@
-/**
- * Reserved frontend integration layer for SentinelFlow prediction APIs.
- *
- * Planned routes requested for this page (not mounted yet):
- *   - GET /api/v1/predictions/latest
- *   - GET /api/v1/predictions
- *   - GET /api/v1/services/{serviceId}/predictions
- *   - GET /api/v1/predictions/status
- *
- * BACKEND_SCHEMA.md §4.4 also documents history as
- *   GET /api/v1/experiments/{experimentId}/predictions
- * That helper is included so either contract can be connected without
- * restructuring the page. Shapes follow PredictionResult.to_api_dict()
- * and tolerate a single object, `{ predictions: [] }`, or a service map.
- *
- * While PREDICTION_API_ENABLED is false these helpers do not call the network.
- */
 import type {
   PredictionEngineStatusDto,
   PredictionHistoryFilters,
   PredictionResultDto,
 } from "../types/predictions";
+import { fetchBackendHealth } from "./observabilityApi";
 
-export const PREDICTION_API_ENABLED = false;
+// These historical routes are mounted by the monitoring router in both modes.
+export const PREDICTION_API_ENABLED = true;
 
-export interface PredictionApiAvailability {
-  enabled: boolean;
-  reason: string;
+export function getPredictionApiAvailability() {
+  return { enabled: true, reason: "Historical prediction API supported" };
 }
 
-export function getPredictionApiAvailability(): PredictionApiAvailability {
-  if (PREDICTION_API_ENABLED) {
-    return { enabled: true, reason: "Prediction API enabled" };
+async function readPredictions(path: string, signal?: AbortSignal): Promise<PredictionResultDto[]> {
+  const response = await fetch(path, { signal });
+  if (!response.ok) throw new Error(`Prediction history unavailable (HTTP ${response.status})`);
+  const body: unknown = await response.json();
+  if (!body || typeof body !== "object" || !Array.isArray((body as { predictions?: unknown }).predictions)) {
+    throw new Error("Invalid prediction history response.");
   }
-  return {
-    enabled: false,
-    reason: "Prediction service not connected",
-  };
-}
-
-async function parseError(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as {
-      error?: { code?: string; message?: string };
-    };
-    if (body?.error?.message) {
-      return body.error.code
-        ? `${body.error.code}: ${body.error.message}`
-        : body.error.message;
-    }
-  } catch {
-    // Non-JSON error body
-  }
-  return `HTTP ${res.status}`;
+  return normalizePredictionList(body);
 }
 
 function isPredictionRecord(value: unknown): value is PredictionResultDto {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
-  return typeof row.serviceId === "string" && typeof row.status === "string";
+  return typeof row.id === "string" && typeof row.serviceId === "string" &&
+    typeof row.createdAt === "string" && Number.isFinite(Date.parse(row.createdAt)) &&
+    ["available", "unavailable", "failed"].includes(String(row.status)) &&
+    (row.riskScore === null || (typeof row.riskScore === "number" &&
+      Number.isFinite(row.riskScore) && row.riskScore >= 0 && row.riskScore <= 1));
 }
 
-/** Accept the shapes the backend team is most likely to ship. */
 export function normalizePredictionList(body: unknown): PredictionResultDto[] {
-  if (Array.isArray(body)) {
-    return body.filter(isPredictionRecord);
-  }
-  if (!body || typeof body !== "object") return [];
-  const record = body as Record<string, unknown>;
-  if (Array.isArray(record.predictions)) {
-    return record.predictions.filter(isPredictionRecord);
-  }
-  if (isPredictionRecord(body)) return [body];
-  return Object.values(record).filter(isPredictionRecord);
+  const rows = Array.isArray(body) ? body :
+    body && typeof body === "object" ? (body as { predictions?: unknown }).predictions : [];
+  return Array.isArray(rows) ? rows.filter(isPredictionRecord) : [];
 }
 
-export async function fetchPredictionEngineStatus(
-  signal?: AbortSignal,
-): Promise<PredictionEngineStatusDto> {
-  if (!PREDICTION_API_ENABLED) {
-    return {
-      available: false,
-      loadingStatus: "pending_api",
-      modelVersion: null,
-      lastSuccessfulPredictionAt: null,
-      requestStatus: "pending_api",
-      error: "Prediction service not connected.",
-    };
-  }
-  const res = await fetch("/api/v1/predictions/status", { signal });
-  if (!res.ok) throw new Error(await parseError(res));
-  return (await res.json()) as PredictionEngineStatusDto;
+export async function fetchPredictionEngineStatus(signal?: AbortSignal): Promise<PredictionEngineStatusDto> {
+  const health = await fetchBackendHealth(signal);
+  const ready = health.components.predictor === "healthy";
+  return {
+    available: ready,
+    loadingStatus: ready ? "loaded" : "unconfigured",
+    modelVersion: health.predictionEvidence?.modelVersion ?? null,
+    lastSuccessfulPredictionAt: null,
+    requestStatus: ready ? "ready" : "pending_api",
+    error: ready ? null : "Predictor readiness is unavailable.",
+  };
 }
 
-export async function fetchLatestPredictions(
-  signal?: AbortSignal,
-): Promise<PredictionResultDto[]> {
-  if (!PREDICTION_API_ENABLED) return [];
-  const res = await fetch("/api/v1/predictions/latest", { signal });
-  if (res.status === 404) return [];
-  if (!res.ok) throw new Error(await parseError(res));
-  return normalizePredictionList(await res.json());
+export function fetchLatestPredictions(signal?: AbortSignal): Promise<PredictionResultDto[]> {
+  return readPredictions("/api/v1/predictions/latest?limit=500", signal);
 }
 
+// The latest endpoint returns one row per service. Experiment history has its
+// own endpoint, ordered by observation time. Filter its bounded result locally.
 export async function fetchPredictionHistory(
   filters: PredictionHistoryFilters,
   signal?: AbortSignal,
+  experimentId?: string | null,
 ): Promise<PredictionResultDto[]> {
-  if (!PREDICTION_API_ENABLED) return [];
-  const params = new URLSearchParams();
-  if (filters.serviceId !== "all") params.set("serviceId", filters.serviceId);
-  if (filters.scenarioKey !== "all") params.set("scenarioKey", filters.scenarioKey);
-  if (filters.riskLabel !== "all") params.set("riskLabel", filters.riskLabel);
-  if (filters.modelVersion !== "all") params.set("modelVersion", filters.modelVersion);
-  params.set("timeRange", filters.timeRange);
+  if (!experimentId) return [];
+  const rows = await fetchExperimentPredictions(experimentId, signal);
+  const duration = { "15m": 15, "1h": 60, "6h": 360, "24h": 1440, all: Infinity }[filters.timeRange];
+  const cutoff = Date.now() - duration * 60_000;
+  return rows.filter((row) =>
+    Date.parse(row.createdAt) >= cutoff &&
+    (filters.serviceId === "all" || row.serviceId === filters.serviceId) &&
+    (filters.riskLabel === "all" || row.riskLabel === filters.riskLabel) &&
+    (filters.modelVersion === "all" || row.modelVersion === filters.modelVersion),
+  );
+}
 
-  const res = await fetch(`/api/v1/predictions?${params.toString()}`, { signal });
-  if (!res.ok) throw new Error(await parseError(res));
-  return normalizePredictionList(await res.json());
+export function fetchExperimentPredictions(
+  experimentId: string,
+  signal?: AbortSignal,
+): Promise<PredictionResultDto[]> {
+  return readPredictions(`/api/v1/experiments/${encodeURIComponent(experimentId)}/predictions?limit=500`, signal);
 }
 
 export async function fetchServicePredictions(
   serviceId: string,
   signal?: AbortSignal,
 ): Promise<PredictionResultDto[]> {
-  if (!PREDICTION_API_ENABLED) return [];
-  const res = await fetch(
-    `/api/v1/services/${encodeURIComponent(serviceId)}/predictions`,
-    { signal },
-  );
-  if (!res.ok) throw new Error(await parseError(res));
-  return normalizePredictionList(await res.json());
-}
-
-/** Schema history route. Not called until PREDICTION_API_ENABLED is turned on. */
-export async function fetchExperimentPredictions(
-  experimentId: string,
-  signal?: AbortSignal,
-): Promise<PredictionResultDto[]> {
-  if (!PREDICTION_API_ENABLED) return [];
-  const res = await fetch(
-    `/api/v1/experiments/${encodeURIComponent(experimentId)}/predictions`,
-    { signal },
-  );
-  if (!res.ok) throw new Error(await parseError(res));
-  return normalizePredictionList(await res.json());
+  return (await fetchLatestPredictions(signal)).filter((row) => row.serviceId === serviceId);
 }

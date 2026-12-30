@@ -46,6 +46,7 @@ export interface UsePredictiveIntelligenceResult {
   engineStatus: PredictionEngineStatusDto;
   latestPrediction: PredictionResultDto | null;
   predictionHistory: PredictionResultDto[];
+  predictionError: string | null;
   serviceRiskBreakdown: ServiceRiskBreakdownItem[];
   filters: PredictionHistoryFilters;
   setFilters: Dispatch<SetStateAction<PredictionHistoryFilters>>;
@@ -131,6 +132,7 @@ export function usePredictiveIntelligence(): UsePredictiveIntelligenceResult {
   const [engineStatus, setEngineStatus] = useState<PredictionEngineStatusDto>(PENDING_ENGINE);
   const [latestRows, setLatestRows] = useState<PredictionResultDto[]>([]);
   const [predictionHistory, setPredictionHistory] = useState<PredictionResultDto[]>([]);
+  const [predictionError, setPredictionError] = useState<string | null>(null);
   const [filters, setFilters] = useState<PredictionHistoryFilters>(DEFAULT_FILTERS);
 
   const [experiments, setExperiments] = useState<ExperimentRecordDto[]>([]);
@@ -159,7 +161,10 @@ export function usePredictiveIntelligence(): UsePredictiveIntelligenceResult {
     ]);
     if (signal?.aborted) return;
     if (statusRes.status === "fulfilled") setEngineStatus(statusRes.value);
+    else setEngineStatus({ ...PENDING_ENGINE, loadingStatus: "failed", requestStatus: "error",
+      error: "Predictor health is unavailable." });
     if (latestRes.status === "fulfilled") setLatestRows(latestRes.value);
+    else setLatestRows([]);
   }, []);
 
   useEffect(() => {
@@ -211,16 +216,50 @@ export function usePredictiveIntelligence(): UsePredictiveIntelligenceResult {
   }, [loadPredictions]);
 
   useEffect(() => {
-    if (!PREDICTION_API_ENABLED) {
+    const controller = new AbortController();
+    const timer = window.setInterval(() => void loadPredictions(controller.signal), METRICS_POLL_MS);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [loadPredictions]);
+
+  useEffect(() => {
+    if (!PREDICTION_API_ENABLED || selectedExperimentId === "service-latest") {
       setPredictionHistory([]);
       return;
     }
     const controller = new AbortController();
-    void fetchPredictionHistory(filters, controller.signal)
-      .then((rows) => setPredictionHistory(rows))
-      .catch(() => setPredictionHistory([]));
-    return () => controller.abort();
-  }, [filters]);
+    const refresh = () => {
+      void fetchPredictionHistory(filters, controller.signal, selectedExperimentId)
+        .then((rows) => {
+          if (!controller.signal.aborted) {
+            setPredictionHistory(rows);
+            setPredictionError(null);
+          }
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) {
+            setPredictionHistory([]);
+            setPredictionError(error instanceof Error ? error.message : "Prediction history unavailable.");
+          }
+        });
+    };
+    setPredictionHistory([]);
+    refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [filters, selectedExperimentId]);
+
+  const filteredHistory = useMemo(() => {
+    const scenarios = new Map(experiments.map((experiment) => [experiment.id, experiment.scenarioKey]));
+    return predictionHistory
+      .map((row) => ({ ...row, scenarioKey: row.experimentId ? scenarios.get(row.experimentId) ?? null : null }))
+      .filter((row) => filters.scenarioKey === "all" || row.scenarioKey === filters.scenarioKey);
+  }, [predictionHistory, experiments, filters.scenarioKey]);
 
   const loadHistoricalMetrics = useCallback(
     async (signal?: AbortSignal) => {
@@ -357,11 +396,7 @@ export function usePredictiveIntelligence(): UsePredictiveIntelligenceResult {
     const pool = [...latestRows, ...predictionHistory];
     if (pool.length === 0) return null;
     const ranked = [...pool].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return (
-      ranked.find(
-        (row) => row.status === "available" && row.riskScore !== null && Number.isFinite(row.riskScore),
-      ) ?? ranked[0]
-    );
+    return ranked[0];
   }, [latestRows, predictionHistory]);
 
   const serviceRiskBreakdown: ServiceRiskBreakdownItem[] = useMemo(() => {
@@ -401,7 +436,8 @@ export function usePredictiveIntelligence(): UsePredictiveIntelligenceResult {
     predictionAvailability,
     engineStatus,
     latestPrediction,
-    predictionHistory,
+    predictionHistory: filteredHistory,
+    predictionError,
     serviceRiskBreakdown,
     filters,
     setFilters,

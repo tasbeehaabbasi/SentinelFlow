@@ -11,6 +11,7 @@ interface SimulationResultsSectionProps {
   metrics: SimulationRunMetricsSummary | null;
   onStopActive: () => void;
   stopping: boolean;
+  actionsDisabled?: boolean;
 }
 
 function fmtNum(val: number | null | undefined, digits = 1, suffix = ""): string {
@@ -34,6 +35,7 @@ export function SimulationResultsSection({
   metrics,
   onStopActive,
   stopping,
+  actionsDisabled = false,
 }: SimulationResultsSectionProps) {
   const isActive =
     experiment !== null &&
@@ -69,7 +71,7 @@ export function SimulationResultsSection({
           <button
             type="button"
             onClick={onStopActive}
-            disabled={stopping}
+            disabled={stopping || actionsDisabled}
             className="rounded-lg border border-white/35 bg-white/35 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/35 hover:bg-white/35 disabled:opacity-50"
           >
             {stopping ? "Stopping…" : "Stop Active Run"}

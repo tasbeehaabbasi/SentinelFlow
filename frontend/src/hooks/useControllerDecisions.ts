@@ -17,10 +17,9 @@ import {
 import { getLatestMetrics, listExperiments } from "../services/simulationApi";
 import {
   CONTROLLER_API_ENABLED,
-  fetchControllerDecisionHistory,
+  fetchControlEventHistory,
   fetchControllerStatus,
   fetchCooldownRecovery,
-  fetchLatestControllerDecision,
   fetchServiceControlStates,
   getControllerApiAvailability,
 } from "../services/controllerApi";
@@ -75,6 +74,8 @@ export function useControllerDecisions() {
   const [controllerStatus, setControllerStatus] = useState<ControllerStatusDto | null>(null);
   const [latestDecision, setLatestDecision] = useState<ControllerDecisionDto | null>(null);
   const [decisions, setDecisions] = useState<ControllerDecisionDto[]>([]);
+  const [controlHistoryError, setControlHistoryError] = useState<string | null>(null);
+  const [controlHistoryAvailable, setControlHistoryAvailable] = useState(false);
   const [serviceStates, setServiceStates] = useState<ServiceControlStateDto[]>(blankServiceState);
   const [recovery, setRecovery] = useState<CooldownRecoveryDto | null>(null);
 
@@ -82,13 +83,11 @@ export function useControllerDecisions() {
     const controller = new AbortController();
     let active = true;
     void (async () => {
-      const [healthRes, experimentRes, statusRes, latestRes, historyRes, servicesRes, recoveryRes] =
+      const [healthRes, experimentRes, statusRes, servicesRes, recoveryRes] =
         await Promise.allSettled([
           fetchBackendHealth(controller.signal),
           listExperiments({ limit: 25, signal: controller.signal }),
           fetchControllerStatus(controller.signal),
-          fetchLatestControllerDecision(controller.signal),
-          fetchControllerDecisionHistory(controller.signal),
           fetchServiceControlStates(controller.signal),
           fetchCooldownRecovery(controller.signal),
         ]);
@@ -119,8 +118,6 @@ export function useControllerDecisions() {
       setExperimentsLoading(false);
 
       if (statusRes.status === "fulfilled") setControllerStatus(statusRes.value);
-      if (latestRes.status === "fulfilled") setLatestDecision(latestRes.value);
-      if (historyRes.status === "fulfilled") setDecisions(historyRes.value);
       if (recoveryRes.status === "fulfilled") setRecovery(recoveryRes.value);
       if (servicesRes.status === "fulfilled" && servicesRes.value.length > 0) {
         setServiceStates(servicesRes.value);
@@ -133,6 +130,38 @@ export function useControllerDecisions() {
       controller.abort();
     };
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setControlHistoryAvailable(false);
+    setControlHistoryError(null);
+    setDecisions([]);
+    setLatestDecision(null);
+    const refresh = () => {
+      void fetchControlEventHistory(selectedExperimentId, controller.signal)
+        .then((rows) => {
+          if (controller.signal.aborted) return;
+          setDecisions(rows);
+          setLatestDecision(rows[0] ?? null);
+          setControlHistoryAvailable(true);
+          setControlHistoryError(null);
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) {
+            setDecisions([]);
+            setLatestDecision(null);
+            setControlHistoryAvailable(false);
+            setControlHistoryError(error instanceof Error ? error.message : "Control history unavailable.");
+          }
+        });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [selectedExperimentId]);
 
   const loadConditions = useCallback(async (signal?: AbortSignal) => {
     const service = CONSTELLATION_SERVICES.find((item) => item.id === selectedServiceKey);
@@ -201,6 +230,8 @@ export function useControllerDecisions() {
     controllerStatus,
     latestDecision,
     decisions,
+    controlHistoryAvailable,
+    controlHistoryError,
     serviceStates,
     recovery,
     refreshConditions: () => loadConditions(),

@@ -25,9 +25,13 @@ export function PredictionsPage(_props: PredictionsPageProps = {}) {
     engineStatus,
     latestPrediction,
     predictionHistory,
+    predictionError,
     serviceRiskBreakdown,
     filters,
     setFilters,
+    experiments,
+    selectedExperimentId,
+    setSelectedExperimentId,
   } = usePredictiveIntelligence();
 
   const predictionLive = predictionAvailability.enabled && engineStatus.available;
@@ -44,7 +48,9 @@ export function PredictionsPage(_props: PredictionsPageProps = {}) {
             <>
               <StatusBadge
                 tone={predictionLive ? "healthy" : "neutral"}
-                label={predictionLive ? "Prediction service: Connected" : "Prediction service: Not connected"}
+                label={health?.operatingMode === "READ_ONLY"
+                  ? "Prediction service: Historical reads"
+                  : predictionLive ? "Prediction service: Connected" : "Prediction service: Not connected"}
               />
               <StatusBadge
                 tone={health ? "healthy" : healthError ? "danger" : "neutral"}
@@ -82,6 +88,20 @@ export function PredictionsPage(_props: PredictionsPageProps = {}) {
 
         {/* Tabs for History and Records (metric relationship charts moved to Analytics) */}
         <section aria-label="Prediction History and Records" className="space-y-4 pt-2">
+          {predictionError && <p role="alert" className="text-sm text-zinc-300">{predictionError}</p>}
+          <label className="flex items-center gap-3 text-xs text-zinc-300">
+            Experiment history
+            <select
+              value={selectedExperimentId}
+              onChange={(event) => setSelectedExperimentId(event.target.value)}
+              className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5"
+            >
+              {selectedExperimentId === "service-latest" && <option value="service-latest">No experiment selected</option>}
+              {experiments.map((experiment) => (
+                <option key={experiment.id} value={experiment.id}>{experiment.name}</option>
+              ))}
+            </select>
+          </label>
           <div
             role="tablist"
             aria-label="Prediction views"

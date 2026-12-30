@@ -29,7 +29,14 @@ export function PredictionHistoryPanel({
   onChangeFilters,
   apiAvailable,
 }: PredictionHistoryPanelProps) {
-  const validPoints = predictions.filter((row) => hasAvailableScore(row));
+  const validPoints = predictions.filter(hasAvailableScore)
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const services = [...new Set(validPoints.map((row) => row.serviceId))];
+  const firstTime = validPoints.length ? Date.parse(validPoints[0].createdAt) : 0;
+  const lastTime = validPoints.length ? Date.parse(validPoints[validPoints.length - 1].createdAt) : 0;
+  const xAt = (time: string) => lastTime === firstTime ? 333 :
+    46 + ((Date.parse(time) - firstTime) / (lastTime - firstTime)) * 574;
+  const colors = ["#f4f4f5", "#b7c9df", "#93b4c9", "#c8b9db", "#a9c9be"];
   const modelVersions = Array.from(
     new Set(
       predictions
@@ -181,23 +188,24 @@ export function PredictionHistoryPanel({
           <text x="46" y="228" fontSize="10" fill="rgba(244, 244, 245,0.35)">
             Reference bands 0.30 / 0.45 / 0.70
           </text>
-          {validPoints.length > 0 && (
-            <path
-              d={validPoints
-                .map((point, index) => {
-                  const x =
-                    validPoints.length <= 1 ? 333 : 46 + (index / (validPoints.length - 1)) * 574;
-                  const y = 20 + (1 - point.riskScore) * 180;
-                  return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-                })
-                .join(" ")}
-              fill="none"
-              stroke="#f4f4f5"
-              strokeWidth="2.4"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-          )}
+          {services.map((serviceId, index) => {
+            const points = validPoints.filter((row) => row.serviceId === serviceId);
+            const color = colors[index % colors.length];
+            return (
+              <g key={serviceId}>
+                <path
+                  d={points.map((point, i) =>
+                    `${i === 0 ? "M" : "L"}${xAt(point.createdAt).toFixed(1)},${(20 + (1 - point.riskScore) * 180).toFixed(1)}`,
+                  ).join(" ")}
+                  fill="none" stroke={color} strokeWidth="2.4" strokeLinejoin="round" strokeLinecap="round"
+                />
+                {points.map((point) => (
+                  <circle key={point.id} cx={xAt(point.createdAt)} cy={20 + (1 - point.riskScore) * 180}
+                    r="2.5" fill={color} />
+                ))}
+              </g>
+            );
+          })}
         </svg>
 
         {validPoints.length === 0 && (
@@ -218,9 +226,17 @@ export function PredictionHistoryPanel({
         )}
       </div>
       <p className="mt-2 text-[11px] text-zinc-400">
-        {validPoints.length} predicted samples
+        {validPoints.length} predicted samples · up to 500 records from the selected experiment
         {apiAvailable ? "" : " · filters ready when predictions connect"}
       </p>
+      {services.length > 0 && <div className="flex flex-wrap gap-3 text-[11px] text-zinc-400">
+        {services.map((id, index) => (
+          <span key={id}>
+            <span style={{ color: colors[index % colors.length] }}>● </span>
+            {CONSTELLATION_SERVICES.find((service) => service.backendServiceId === id)?.displayName ?? id}
+          </span>
+        ))}
+      </div>}
     </section>
   );
 }
