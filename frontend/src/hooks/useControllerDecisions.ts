@@ -10,6 +10,7 @@ import type { ExperimentRecordDto } from "../types/simulation";
 import {
   fetchBackendHealth,
   fetchServiceMetrics,
+  deriveFreshness,
   type BackendHealthResponse,
   type MetricSample,
 } from "../services/observabilityApi";
@@ -201,7 +202,7 @@ export function useControllerDecisions() {
         rps: gateway?.rps ?? null,
         errorRate: gateway?.errorRate ?? null,
         queueDepth: gateway?.queueDepth ?? null,
-        stale: Boolean(gateway?.isStale || cpuSample?.isStale),
+        stale: [gateway, cpuSample].some((sample) => sample !== null && deriveFreshness(sample) !== "fresh"),
       });
       setGatewaySamples(series.samples);
       setConditionsError(null);

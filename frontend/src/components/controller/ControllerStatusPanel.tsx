@@ -19,11 +19,14 @@ export function ControllerStatusPanel({ status, pendingMessage }: ControllerStat
           </h2>
         </div>
         <span className="rounded-full border border-white/25 bg-white/10 px-2.5 py-1 font-['IBM_Plex_Mono',monospace] text-[10px] font-medium tracking-[0.08em] text-white uppercase">
-          {available ? "Available" : "Awaiting controller integration"}
+          {status?.operatingMode === "READ_ONLY" ? "Read-only" : available ? "Available" : "Unavailable"}
         </span>
       </div>
       <dl className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
-        <Tile label="Availability" value={available ? "Available" : "Pending"} />
+        <Tile label="Runtime availability" value={available ? "Available" : "Unavailable"} />
+        <Tile label="Gateway mode" value={status?.operatingMode ?? "Unavailable"} />
+        <Tile label="Controller dispatch" value={status?.dispatchState ?? "Unavailable"} />
+        <Tile label="Adaptive enforcement" value={status?.enforcementState ?? "Unavailable"} />
         <Tile label="Operating state" value={status?.operatingState ?? "—"} />
         <Tile label="Last evaluation" value={formatUtc(status?.lastEvaluationAt)} />
         <Tile label="Evaluation frequency" value={formatSeconds(status?.evaluationIntervalSeconds)} />

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { ControllerDecisionsPage } from "../pages/ControllerDecisionsPage";
 import { CONSTELLATION_SERVICES } from "../types/constellation";
+import { controllerStatusFromHealth, fetchControlEventHistory } from "../services/controllerApi";
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -172,5 +173,40 @@ describe("ControllerDecisionsPage", () => {
     render(<ControllerDecisionsPage />);
     await waitFor(() => expect(screen.getByText("Live controller status is unavailable in this mode.")).toBeInTheDocument());
     expect(requested).not.toContain("/api/v1/policies/active");
+  });
+
+  it("shows reported read-only health without claiming a live controller", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/v1/health") return jsonResponse({
+        status: "healthy", operatingMode: "READ_ONLY",
+        components: { controllerDispatch: "disabled", adaptiveEnforcement: "disabled" },
+        adaptivePolicyEnforcement: { enabled: false },
+      });
+      if (url.includes("/control-events")) return jsonResponse({ events: [] });
+      if (url.includes("/experiments")) return jsonResponse({ experiments: [] });
+      return jsonResponse({ samples: [] });
+    });
+    render(<ControllerDecisionsPage />);
+    await waitFor(() => expect(screen.getByText("READ_ONLY")).toBeInTheDocument());
+    expect(screen.getByText("Controller dispatch")).toBeInTheDocument();
+    expect(screen.getAllByText("disabled")).toHaveLength(2);
+    expect(controllerStatusFromHealth({
+      status: "healthy", timestamp: "", components: {}, dataPlaneRouteMounted: false,
+    })).toMatchObject({ available: false, dispatchState: null, enforcementState: null });
+  });
+
+  it("keeps historical snapshot versions separate from current policy", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ events: [{
+      id: "event-1", eventType: "policy_proposed", status: "proposed",
+      createdAt: "2026-01-01T00:00:00Z", serviceId: CONSTELLATION_SERVICES[0].backendServiceId,
+      previousPolicy: { rateLimitRps: 80, version: 1 },
+      proposedPolicy: { rateLimitRps: 64, version: 2 }, appliedPolicy: null,
+    }] }));
+    const rows = await fetchControlEventHistory();
+    expect(rows[0]).toMatchObject({
+      previousPolicyVersion: 1, proposedPolicyVersion: 2, appliedPolicyVersion: null,
+      appliedRateLimitRps: null,
+    });
   });
 });

@@ -10,9 +10,9 @@ interface ControlEvent {
   serviceId: string | null;
   experimentId: string | null;
   reason: string | null;
-  previousPolicy: { rateLimitRps?: number } | null;
-  proposedPolicy: { rateLimitRps?: number } | null;
-  appliedPolicy: { rateLimitRps?: number } | null;
+  previousPolicy: { rateLimitRps?: number; version?: number } | null;
+  proposedPolicy: { rateLimitRps?: number; version?: number } | null;
+  appliedPolicy: { rateLimitRps?: number; version?: number } | null;
 }
 
 async function parseError(res: Response): Promise<string> {
@@ -39,13 +39,27 @@ export async function fetchControlEventHistory(
     previousRateLimitRps: event.previousPolicy?.rateLimitRps ?? null,
     proposedRateLimitRps: event.proposedPolicy?.rateLimitRps ?? null,
     appliedRateLimitRps: event.appliedPolicy?.rateLimitRps ?? null,
+    previousPolicyVersion: finiteVersion(event.previousPolicy?.version),
+    proposedPolicyVersion: finiteVersion(event.proposedPolicy?.version),
+    appliedPolicyVersion: finiteVersion(event.appliedPolicy?.version),
   }));
+}
+
+function finiteVersion(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
 export function controllerStatusFromHealth(health: BackendHealthResponse): ControllerStatusDto {
   const stats = health.adaptiveController;
+  const reported = {
+    operatingMode: health.operatingMode ?? null,
+    dispatchState: health.components?.controllerDispatch ?? null,
+    enforcementState: health.components?.adaptiveEnforcement ??
+      (health.adaptivePolicyEnforcement?.enabled === false ? "disabled" :
+        health.adaptivePolicyEnforcement?.enabled === true ? "enabled" : null),
+  };
   if (!stats || health.operatingMode === "READ_ONLY") {
-    return { available: false, operatingState: null, lastEvaluationAt: null,
+    return { ...reported, available: false, operatingState: null, lastEvaluationAt: null,
       evaluationIntervalSeconds: null, activeExperimentId: null,
       message: "Live controller status is unavailable in this mode." };
   }
@@ -53,7 +67,7 @@ export function controllerStatusFromHealth(health: BackendHealthResponse): Contr
   const gate = health.adaptivePolicyEnforcement;
   const operatingState = gate?.enabled === true ? "Automatic enforcement authorized" :
     gate?.enabled === false ? "Proposal only" : null;
-  return { available: true, operatingState,
+  return { ...reported, available: true, operatingState,
     lastEvaluationAt: null, evaluationIntervalSeconds: null,
     activeExperimentId: experiments.length === 1 ? experiments[0] : null,
     message: "Controller runtime reported by gateway health. Evaluation timing is unavailable." };

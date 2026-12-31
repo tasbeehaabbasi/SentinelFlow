@@ -68,15 +68,21 @@ export interface BackendHealthResponse {
   operatingMode?: "READ_ONLY" | "normal";
   components: {
     gateway?: string;
+    database?: string;
+    databaseReadOnlyProtection?: string;
+    liveCollection?: string;
     registry?: string;
     trafficManager?: string;
     monitoring?: string;
     persistence?: string;
     predictor?: string;
+    controllerDispatch?: string;
+    adaptiveEnforcement?: string;
   };
   predictionEvidence?: { modelVersion?: string | null } | null;
   adaptiveController?: { activeExperiments?: string[] } | null;
   adaptivePolicyEnforcement?: { enabled?: boolean; mode?: string } | null;
+  telemetry?: { latestObservedAt?: string | null; freshness?: string; live?: boolean } | null;
   serviceCount?: number;
   dataPlaneRouteMounted: boolean;
 }

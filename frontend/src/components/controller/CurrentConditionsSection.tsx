@@ -43,7 +43,7 @@ export function CurrentConditionsSection({
             Current system conditions
           </h2>
           <p className="mt-0.5 max-w-xl text-xs text-zinc-400">
-            Live monitoring context for a future control decision. These values are measurements, not controller outputs.
+            Latest available monitoring samples for the selected service. These measurements are not controller outputs.
           </p>
         </div>
         <div className="flex items-center gap-2">

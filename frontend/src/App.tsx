@@ -233,7 +233,7 @@ export function App() {
             hideOverview ? "invisible pointer-events-none opacity-0" : "opacity-100"
           }`}
         >
-          <OverviewPage onNavigate={navigate} />
+          <OverviewPage onNavigate={navigate} active={!hideOverview} />
         </div>
       </div>
 

@@ -17,13 +17,17 @@ export function DecisionHistoryTable({ records, apiAvailable, error }: DecisionH
         <div>
           <EyebrowLabel accent>Decision history</EyebrowLabel>
           <h2 className="mt-1.5 font-['Space_Grotesk',sans-serif] text-xl font-medium tracking-[-0.02em] text-white">
-            Control audit log
+            Recorded control events
           </h2>
         </div>
         <span className="font-['IBM_Plex_Mono',monospace] text-xs text-zinc-400 tabular-nums">
           {records.length} records
         </span>
       </div>
+      <p className="mt-3 text-xs text-zinc-400">
+        Historical records describe the recorded outcome, not the current active policy.
+        {records.length === 500 && " The latest 500 records are shown. Earlier records may exist."}
+      </p>
       <div className="mt-3 overflow-x-auto">
         <table className="w-full min-w-[880px] border-collapse text-left text-xs">
           <thead>
@@ -53,8 +57,7 @@ export function DecisionHistoryTable({ records, apiAvailable, error }: DecisionH
                       {apiAvailable ? "No controller decisions recorded yet" : "Awaiting controller integration"}
                     </p>
                     <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                      Reduce, hold, increase, and recover rows will appear here after the controller persists them.
-                      Nothing in this log is simulated.
+                      No events were returned for this selection. This does not establish current controller activity.
                     </p>
                   </div>
                 </td>
@@ -82,9 +85,9 @@ export function DecisionHistoryTable({ records, apiAvailable, error }: DecisionH
                     <td className="py-2.5 pr-3 text-zinc-200 tabular-nums">{formatUtc(record.createdAt)}</td>
                     <td className="py-2.5 pr-3 text-white">{service?.displayName ?? record.serviceId ?? "—"}</td>
                     <td className="py-2.5 pr-3 text-white">{formatAction(record.action)}</td>
-                    <td className="py-2.5 pr-3 tabular-nums text-zinc-200">{formatRate(record.previousRateLimitRps)}</td>
-                    <td className="py-2.5 pr-3 tabular-nums text-white">{formatRate(record.proposedRateLimitRps)}</td>
-                    <td className="py-2.5 pr-3 tabular-nums text-zinc-200">{applied}</td>
+                    <td className="py-2.5 pr-3 tabular-nums text-zinc-200">{formatRate(record.previousRateLimitRps)}<Version value={record.previousPolicyVersion} /></td>
+                    <td className="py-2.5 pr-3 tabular-nums text-white">{formatRate(record.proposedRateLimitRps)}<Version value={record.proposedPolicyVersion} /></td>
+                    <td className="py-2.5 pr-3 tabular-nums text-zinc-200">{applied}{record.status === "applied" && <Version value={record.appliedPolicyVersion} />}</td>
                     <td className="py-2.5 pr-3 text-zinc-200">
                       <span className="inline-flex items-center gap-1.5">
                         <OutcomeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -100,5 +103,11 @@ export function DecisionHistoryTable({ records, apiAvailable, error }: DecisionH
         </table>
       </div>
     </SurfaceCard>
+  );
+}
+
+function Version({ value }: { value?: number | null }) {
+  return value === null || value === undefined ? null : (
+    <span className="ml-1 text-[10px] text-zinc-400">v{value}</span>
   );
 }

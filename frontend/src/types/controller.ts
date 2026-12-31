@@ -13,6 +13,9 @@ export interface ControllerDecisionDto {
   createdAt?: string | null;
   reason?: string | null;
   riskScore?: number | null;
+  previousPolicyVersion?: number | null;
+  proposedPolicyVersion?: number | null;
+  appliedPolicyVersion?: number | null;
   previousRateLimitRps?: number | null;
   proposedRateLimitRps?: number | null;
   validatedRateLimitRps?: number | null;
@@ -28,6 +31,9 @@ export interface ControllerStatusDto {
   evaluationIntervalSeconds: number | null;
   activeExperimentId: string | null;
   message: string | null;
+  dispatchState?: string | null;
+  enforcementState?: string | null;
+  operatingMode?: string | null;
 }
 
 export interface ServiceControlStateDto {

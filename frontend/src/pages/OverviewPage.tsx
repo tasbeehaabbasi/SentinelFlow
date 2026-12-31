@@ -9,6 +9,7 @@ import {
   WordReveal,
 } from "../components/ui/InnerPagePrimitives";
 import { CONSTELLATION_SERVICES } from "../types/constellation";
+import { OverviewRuntimeIndicators } from "../components/overview/OverviewRuntimeIndicators";
 
 const PRIORITY_LABEL: Record<string, string> = {
   critical: "Critical priority",
@@ -88,9 +89,10 @@ const CONTROL_CARDS = [
 
 export interface OverviewPageProps {
   onNavigate?: (href: string) => void;
+  active?: boolean;
 }
 
-export function OverviewPage({ onNavigate }: OverviewPageProps = {}) {
+export function OverviewPage({ onNavigate, active = true }: OverviewPageProps = {}) {
   const reduced = useReducedMotion();
   const canAnimate = typeof IntersectionObserver !== "undefined" && !reduced;
 
@@ -121,6 +123,8 @@ export function OverviewPage({ onNavigate }: OverviewPageProps = {}) {
           can see what changed and why.
         </p>
       </header>
+
+      <OverviewRuntimeIndicators active={active} />
 
       {/* 3. How it responds — Watch -> Anticipate -> Adjust -> Recover as one connected line */}
       <ScrollRevealSection aria-label="How It Responds" className="border-t border-white/10 pt-16 pb-16">
