@@ -7,7 +7,7 @@ import {
   PageHeader,
   StatusBadge,
 } from "../components/ui/InnerPagePrimitives";
-import { useServicesObservability } from "../hooks/useServicesObservability";
+import { HISTORY_RANGES, useServicesObservability, type HistoryRange } from "../hooks/useServicesObservability";
 import {
   CONSTELLATION_SERVICES,
   type ConstellationServiceData,
@@ -61,7 +61,7 @@ export function ServicesPage({
     }
   }, [selectedService]);
 
-  const { health, healthError, profiles, telemetry, constellationData, refreshing, refresh } =
+  const { health, healthError, profiles, telemetry, constellationData, refreshing, refresh, historyRange, changeHistoryRange } =
     useServicesObservability(selectedServiceId);
 
   const selectedProfile =
@@ -119,11 +119,12 @@ export function ServicesPage({
             }
           />
 
+          <div className="service-toolbar mt-7 flex flex-wrap items-center justify-between gap-2">
           {/* Five rounded selector pills */}
           <div
             role="tablist"
             aria-label="Service selector"
-            className="mt-7 flex flex-wrap gap-2"
+            className="flex flex-wrap gap-2"
           >
             {CONSTELLATION_SERVICES.map((svc) => {
               const isSelected = svc.id === activeService.id;
@@ -145,6 +146,21 @@ export function ServicesPage({
                 </button>
               );
             })}
+          </div>
+          <label className="flex items-center gap-2 font-['IBM_Plex_Mono',monospace] text-xs text-zinc-400">
+            <span>Chart range</span>
+            <select
+              aria-label="Telemetry time range"
+              value={historyRange}
+              onChange={(event) => {
+                const range = HISTORY_RANGES.find((option) => option.seconds === Number(event.target.value));
+                if (range) changeHistoryRange(range.seconds as HistoryRange);
+              }}
+              className="rounded-full border border-white/25 bg-[#0a0a0c] px-3 py-2 text-white focus-visible:outline focus-visible:outline-[#DCEDFF]"
+            >
+              {HISTORY_RANGES.map((range) => <option key={range.seconds} value={range.seconds}>{range.label}</option>)}
+            </select>
+          </label>
           </div>
 
           <motion.div

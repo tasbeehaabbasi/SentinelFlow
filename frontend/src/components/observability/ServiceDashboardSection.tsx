@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import { motion } from "framer-motion";
 import type { ConstellationServiceConfig, ConstellationServiceId } from "../../types/constellation";
 import type { MetricSample, ServiceTelemetryState } from "../../services/observabilityApi";
+import { isContinuousSample, newestSample } from "../../services/observabilityApi";
 import {
   ActionButton,
   INNER_STAGGER_CONTAINER,
@@ -90,6 +91,26 @@ function evidenceText(telemetry: ServiceTelemetryState): string {
   return `Incomplete (${telemetry.completeness.droppedCount} drop / ${telemetry.completeness.rejectedCount} rej)`;
 }
 
+// Compact CPU history for dashboards whose four existing charts cover other metrics.
+function CpuHistory({ samples }: { samples: MetricSample[] }) {
+  const points = samples.map((sample, index) => ({
+    x: samples.length > 1 ? 2 + index * 116 / (samples.length - 1) : 60,
+    y: sample.cpu !== null && Number.isFinite(sample.cpu) ? 16 - Math.max(0, Math.min(100, sample.cpu)) * 0.14 : null,
+  }));
+  if (!points.some((point) => point.y !== null)) return null;
+  return (
+    <svg viewBox="0 0 120 18" role="img" aria-label="Service CPU history chart" className="h-4 w-1/3" preserveAspectRatio="none">
+      {points.map((point, index) => {
+        if (point.y === null) return null;
+        const previous = points[index - 1];
+        return previous && previous.y !== null
+          ? <line key={index} x1={previous.x} y1={previous.y} x2={point.x} y2={point.y} stroke="#DCEDFF" strokeWidth="1.5" />
+          : <circle key={index} cx={point.x} cy={point.y} r="2" fill="#DCEDFF" />;
+      })}
+    </svg>
+  );
+}
+
 export function ServiceDashboardSection({
   service,
   telemetry,
@@ -99,17 +120,14 @@ export function ServiceDashboardSection({
 }: ServiceDashboardSectionProps) {
   const gw = telemetry.latestGateway;
   const svc = telemetry.latestService;
-  const primary = gw ?? svc;
-  const latency = gw?.latencyMs ?? svc?.latencyMs;
-  const rps = gw?.rps ?? svc?.rps;
-  const errorRate = gw?.errorRate ?? svc?.errorRate;
+  const primary = newestSample(gw, svc);
+  const latency = primary?.latencyMs;
+  const rps = primary?.rps;
+  const errorRate = primary?.errorRate;
+  const primarySource = primary?.source ?? "unavailable";
   const health = HEALTH_META[telemetry.derivedHealth];
 
   const queueDepth = gw?.queueDepth ?? null;
-
-  const emptyMsg = telemetry.error
-    ? "Metrics service returned an error."
-    : "No persisted samples recorded yet.";
 
   return (
     <section
@@ -191,7 +209,10 @@ export function ServiceDashboardSection({
             <div>
               <dt className="text-zinc-400">Data freshness</dt>
               <dd className="mt-0.5 font-['IBM_Plex_Mono',monospace] text-white">
-                {telemetry.loading ? "Loading…" : telemetry.error ? "Unavailable" : freshnessLabel(telemetry.freshness)}
+                {telemetry.loading ? "Loading…" : telemetry.error ? "Unavailable" :
+                  isContinuousSample(primary) ? (primary?.metadata?.unavailable_reason ? "Unavailable" :
+                    telemetry.freshness === "fresh" ? "Continuous · fresh" : "Continuous · stale") :
+                    telemetry.freshness === "unavailable" ? "Unavailable" : `Recorded · ${freshnessLabel(telemetry.freshness)}`}
               </dd>
             </div>
             <div>
@@ -214,9 +235,12 @@ export function ServiceDashboardSection({
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             CPU
           </span>
-          <p className="mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
-            {fmtNum(svc?.cpu, 1, "%")}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="service-metric-value mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
+              {fmtNum(svc?.cpu, 1, "%")}
+            </p>
+            {(service.id === "core_api" || service.id === "query") && <CpuHistory samples={telemetry.serviceSamples} />}
+          </div>
           <p className="mt-1 text-xs text-zinc-400">Service utilization</p>
         </SurfaceCard>
 
@@ -224,53 +248,56 @@ export function ServiceDashboardSection({
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             P95 latency
           </span>
-          <p className="mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
+          <p className="service-metric-value mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
             {fmtNum(latency, 0, " ms")}
           </p>
-          <p className="mt-1 text-xs text-zinc-400">Trailing 10s {gw?.latencyMs != null ? "gateway" : svc?.latencyMs != null ? "service" : "unavailable"} p95</p>
+          <p className="mt-1 text-xs text-zinc-400">Trailing 10s {latency != null ? primarySource : "unavailable"} p95</p>
         </SurfaceCard>
 
         <SurfaceCard className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Throughput
           </span>
-          <p className="mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
+          <p className="service-metric-value mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
             {fmtNum(rps, 1)}
           </p>
-          <p className="mt-1 text-xs text-zinc-400">Requests per second · {gw?.rps != null ? "gateway" : svc?.rps != null ? "service" : "unavailable"}</p>
+          <p className="mt-1 text-xs text-zinc-400">Requests per second · {rps != null ? primarySource : "unavailable"}</p>
         </SurfaceCard>
 
         <SurfaceCard className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Error rate
           </span>
-          <p className="mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
+          <p className="service-metric-value mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
             {fmtErr(errorRate)}
           </p>
-          <p className="mt-1 text-xs text-zinc-400">Share of requests · {gw?.errorRate != null ? "gateway" : svc?.errorRate != null ? "service" : "unavailable"}</p>
+          <p className="mt-1 text-xs text-zinc-400">Share of requests · {errorRate != null ? primarySource : "unavailable"}</p>
         </SurfaceCard>
 
         {/* Each service retains its own chart order. Sources follow the metric contract. */}
         {DASHBOARD_CHARTS[service.id].map((key, index) => {
           const chart = CHART_METRICS[key];
+          const source = isContinuousSample(primary) && primary?.source === "service" &&
+            chart.source === "gateway" && key !== "queue" ? "service" : chart.source;
           return (
             <ObservabilityChart
               key={key}
               title={CHART_TITLES[service.id][index] ?? chart.title}
-              subtitle={chart.subtitle}
+              subtitle={`${source === chart.source ? chart.subtitle : "Trailing 10s service measurements"}${
+                (source === "gateway" ? telemetry.gatewayHistoryTruncated : telemetry.serviceHistoryTruncated) ? " · History may be truncated" : ""
+              }`}
               unit={chart.unit}
-              samples={chart.source === "gateway" ? telemetry.gatewaySamples : telemetry.serviceSamples}
+              samples={source === "gateway" ? telemetry.gatewaySamples : telemetry.serviceSamples}
               accessor={(sample: MetricSample) => sample[chart.field]}
               kind={chart.kind}
               linePattern={index === 1 ? "dashed" : index === 2 ? "dotted" : "solid"}
-              legendLabel={`${chart.source === "gateway" ? "Gateway" : "Service"} · ${chart.title}`}
+              legendLabel={`${source === "gateway" ? "Gateway" : "Service"} · ${chart.title}`}
               referenceValue={key === "rps" ? service.baselineRps : undefined}
               referenceLabel={key === "rps" ? `Reference ${service.baselineRps} RPS` : undefined}
               fixedMax={chart.fixedMax}
               valueFormatter={key === "errors" ? (v) => v.toFixed(2) : undefined}
               loading={telemetry.loading}
-              error={chart.source === "gateway" ? telemetry.gatewayHistoryError : telemetry.serviceHistoryError}
-              emptyMessage={emptyMsg}
+              error={source === "gateway" ? telemetry.gatewayHistoryError : telemetry.serviceHistoryError}
               className="service-chart md:col-span-2"
             />
           );

@@ -75,7 +75,7 @@ body {
 
   .service-page > section { height: 100%; }
   .service-page > section > header { padding-bottom: 12px; }
-  .service-page [role="tablist"] { margin-top: 12px; }
+  .service-toolbar { margin-top: 12px; }
   .service-dashboard-motion,
   .service-dashboard { flex: 1; }
   .service-dashboard { margin-top: 12px; }
@@ -100,7 +100,7 @@ body {
   .service-queue > div { width: 64px; height: 64px; margin: 2px 0; }
   .service-metadata dl { margin-top: 4px; }
   .service-metadata dl > div + div { margin-top: 4px; }
-  .service-metric p:first-of-type { margin-top: 4px; font-size: 28px; line-height: 1.1; }
+  .service-metric .service-metric-value { margin-top: 4px; font-size: 28px; line-height: 1.1; }
   .service-chart > div:nth-last-child(1) { position: relative; }
   .service-chart > div:nth-last-child(1) > svg { position: absolute; inset: 0; }
 }

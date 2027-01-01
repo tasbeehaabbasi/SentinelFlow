@@ -7,6 +7,7 @@ import {
 import {
   deriveFreshness,
   deriveHealthState,
+  newestSample,
   fetchBackendHealth,
   fetchLatestServiceMetrics,
   fetchServiceProfiles,
@@ -18,7 +19,13 @@ import {
 } from "../services/observabilityApi";
 
 const POLL_INTERVAL_MS = 5000;
-const HISTORY_WINDOW_MS = 60_000;
+export const HISTORY_RANGES = [
+  { seconds: 60, label: "Live — 60 seconds" },
+  { seconds: 300, label: "5 minutes" },
+  { seconds: 900, label: "15 minutes" },
+  { seconds: 3600, label: "1 hour" },
+] as const;
+export type HistoryRange = (typeof HISTORY_RANGES)[number]["seconds"];
 type TelemetryMap = Record<ConstellationServiceId, ServiceTelemetryState>;
 
 function createInitialState(): TelemetryMap {
@@ -45,6 +52,7 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
   const [profiles, setProfiles] = useState<ServiceProfileResponse[]>([]);
   const [telemetry, setTelemetry] = useState<TelemetryMap>(createInitialState);
   const [refreshing, setRefreshing] = useState(false);
+  const [historyRange, setHistoryRange] = useState<HistoryRange>(60);
   const controller = useRef<AbortController | null>(null);
   const pending = useRef<AbortSignal | null>(null);
 
@@ -53,12 +61,14 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
     pending.current = signal;
     setRefreshing(true);
     const svc = CONSTELLATION_SERVICES.find((item) => item.id === selected)!;
-    const from = new Date(Date.now() - HISTORY_WINDOW_MS).toISOString();
+    const from = new Date(Date.now() - historyRange * 1000).toISOString();
+    // The service history API supports up to 5,000 samples per source.
+    const limit = Math.min(5000, Math.max(120, historyRange * 2));
     const [healthResult, latestResult, gatewayResult, serviceResult] = await Promise.allSettled([
       fetchBackendHealth(signal),
       fetchLatestServiceMetrics(signal),
-      fetchServiceMetrics(svc.backendServiceId, { source: "gateway", from, limit: 120, signal }),
-      fetchServiceMetrics(svc.backendServiceId, { source: "service", from, limit: 120, signal }),
+      fetchServiceMetrics(svc.backendServiceId, { source: "gateway", from, limit, signal }),
+      fetchServiceMetrics(svc.backendServiceId, { source: "service", from, limit, signal }),
     ]);
     if (signal.aborted) return;
     if (healthResult.status === "fulfilled") {
@@ -90,13 +100,15 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
         next[item.id] = {
           ...previous[item.id], loading: item.id === selected ? false : previous[item.id].loading,
           latestGateway: gw, latestService: service, error: latestError,
-          freshness: deriveFreshness(gw ?? service),
-          derivedHealth: deriveHealthState(gw, service, latestError), lastFetchedAt: now,
+          freshness: deriveFreshness(newestSample(gw, service)),
+          derivedHealth: newestSample(gw, service)?.source === "service"
+            ? deriveHealthState(null, service, latestError)
+            : deriveHealthState(gw, service, latestError), lastFetchedAt: now,
         };
       }
       const current = next[selected];
       const scoped = (rows: MetricSample[], source: MetricSample["source"]) => rows
-        .filter((s) => s.serviceId === svc.backendServiceId && s.source === source)
+        .filter((s) => s.serviceId === svc.backendServiceId && s.source === source && Number.isFinite(Date.parse(s.observedAt)))
         .sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
       current.gatewaySamples = gatewayResult.status === "fulfilled"
         ? scoped(gatewayResult.value.samples, "gateway") : [];
@@ -104,12 +116,26 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
         ? scoped(serviceResult.value.samples, "service") : [];
       current.gatewayHistoryError = gatewayResult.status === "rejected" ? "Gateway history unavailable." : null;
       current.serviceHistoryError = serviceResult.status === "rejected" ? "Service history unavailable." : null;
+      current.gatewayHistoryTruncated = gatewayResult.status === "fulfilled" && gatewayResult.value.completeness?.truncated === true;
+      current.serviceHistoryTruncated = serviceResult.status === "fulfilled" && serviceResult.value.completeness?.truncated === true;
       current.completeness = gatewayResult.status === "fulfilled" ? gatewayResult.value.completeness : null;
       return next;
     });
     if (pending.current === signal) pending.current = null;
     setRefreshing(false);
-  }, [selected]);
+  }, [selected, historyRange]);
+
+  const changeHistoryRange = useCallback((range: HistoryRange) => {
+    if (range === historyRange) return;
+    setTelemetry((previous) => {
+      const next = { ...previous };
+      for (const svc of CONSTELLATION_SERVICES) {
+        next[svc.id] = { ...previous[svc.id], loading: true, gatewaySamples: [], serviceSamples: [] };
+      }
+      return next;
+    });
+    setHistoryRange(range);
+  }, [historyRange]);
 
   useEffect(() => {
     const active = new AbortController();
@@ -122,6 +148,28 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
       if (pending.current === active.signal) pending.current = null;
     };
   }, [load]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setTelemetry((previous) => {
+        let changed = false;
+        const next = { ...previous };
+        for (const svc of CONSTELLATION_SERVICES) {
+          const item = previous[svc.id];
+          const latest = newestSample(item.latestGateway, item.latestService);
+          const freshness = deriveFreshness(latest);
+          if (freshness === item.freshness) continue;
+          changed = true;
+          const derivedHealth = latest?.source === "service"
+            ? deriveHealthState(null, item.latestService, item.error)
+            : deriveHealthState(item.latestGateway, item.latestService, item.error);
+          next[svc.id] = { ...item, freshness, derivedHealth };
+        }
+        return changed ? next : previous;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const constellationData = useMemo(() => {
     const map = {} as Partial<Record<ConstellationServiceId, ConstellationServiceData>>;
@@ -141,7 +189,7 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
   }, [telemetry]);
 
   return {
-    health, healthError, profiles, telemetry, constellationData, refreshing,
+    health, healthError, profiles, telemetry, constellationData, refreshing, historyRange, changeHistoryRange,
     refresh: () => { if (controller.current) void load(controller.current.signal); },
   };
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  deriveFreshness, deriveHealthState, fetchBackendHealth, fetchLatestServiceMetrics,
+  deriveFreshness, deriveHealthState, fetchBackendHealth, fetchLatestServiceMetrics, isContinuousSample,
   type BackendHealthResponse, type MetricSample,
 } from "../../services/observabilityApi";
 import { CONSTELLATION_SERVICES } from "../../types/constellation";
@@ -8,6 +8,10 @@ import { EyebrowLabel } from "../ui/InnerPagePrimitives";
 
 export function overviewSampleState(sample: MetricSample | null, live: boolean | undefined) {
   if (!sample || !Number.isFinite(Date.parse(sample.observedAt)) || Date.parse(sample.observedAt) > Date.now()) return "Unavailable";
+  if (isContinuousSample(sample)) {
+    if (sample.metadata?.unavailable_reason) return "Unavailable";
+    return deriveFreshness(sample) === "stale" ? "Continuous · stale" : "Live · continuous";
+  }
   if (live === false) return deriveFreshness(sample) === "stale" ? "Historical · stale" : "Historical";
   if (deriveFreshness(sample) === "stale") return "Stale";
   return live === true ? "Live" : "Recent · live unconfirmed";
@@ -87,7 +91,7 @@ export function OverviewRuntimeIndicators({ active = true }: { active?: boolean 
         {CONSTELLATION_SERVICES.map((service) => {
           const sample = latest(service.backendServiceId);
           const freshness = overviewSampleState(sample, health?.telemetry?.live);
-          const recent = freshness === "Live" || freshness === "Recent · live unconfirmed";
+          const recent = freshness === "Live" || freshness === "Live · continuous" || freshness === "Recent · live unconfirmed";
           const state = recent ? deriveHealthState(
             sample?.source === "gateway" ? sample : null,
             sample?.source === "service" ? sample : null, null,

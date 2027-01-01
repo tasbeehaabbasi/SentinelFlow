@@ -94,6 +94,8 @@ export interface ServiceTelemetryState {
   error: string | null;
   gatewayHistoryError?: string | null;
   serviceHistoryError?: string | null;
+  gatewayHistoryTruncated?: boolean;
+  serviceHistoryTruncated?: boolean;
   gatewaySamples: MetricSample[];
   serviceSamples: MetricSample[];
   latestGateway: MetricSample | null;
@@ -106,12 +108,23 @@ export interface ServiceTelemetryState {
 
 export const STALE_THRESHOLD_MS = 3000;
 
+export function isContinuousSample(sample: MetricSample | null): boolean {
+  return sample?.experimentId === null && sample.metadata?.collection_mode === "continuous";
+}
+
+export function newestSample(...samples: (MetricSample | null)[]): MetricSample | null {
+  return samples.filter((s): s is MetricSample => s !== null && Number.isFinite(Date.parse(s.observedAt)))
+    .reduce<MetricSample | null>((best, sample) =>
+      !best || Date.parse(sample.observedAt) > Date.parse(best.observedAt) ? sample : best, null);
+}
+
 export function deriveFreshness(sample: MetricSample | null): DataFreshnessState {
   if (!sample) return "unavailable";
   if (sample.isStale) return "stale";
   const ts = Date.parse(sample.observedAt);
   if (!Number.isFinite(ts)) return "stale";
-  return Date.now() - ts > STALE_THRESHOLD_MS ? "stale" : "fresh";
+  const age = Date.now() - ts;
+  return age < 0 || age > STALE_THRESHOLD_MS ? "stale" : "fresh";
 }
 
 export function deriveHealthState(

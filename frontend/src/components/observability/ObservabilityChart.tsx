@@ -58,7 +58,7 @@ export function ObservabilityChart({
   fixedMax,
   loading = false,
   error = null,
-  emptyMessage = "No persisted samples recorded yet.",
+  emptyMessage = "No samples recorded in this time range.",
   valueFormatter = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1)),
   className = "",
 }: ObservabilityChartProps) {
@@ -204,7 +204,9 @@ export function ObservabilityChart({
         ) : validValues.length === 0 ? (
           <div className="px-4 text-center">
             <p className="text-xs font-medium text-zinc-300">No data</p>
-            <p className="mt-0.5 text-[11px] text-zinc-400">{emptyMessage}</p>
+            <p className="mt-0.5 text-[11px] text-zinc-400">
+              {samples.length === 0 ? emptyMessage : "Samples exist, but this metric has no available observations yet."}
+            </p>
           </div>
         ) : (
           <svg

@@ -28,6 +28,16 @@ describe("Overview runtime indicators", () => {
     expect(overviewSampleState(null, true)).toBe("Unavailable");
   });
 
+  it("distinguishes continuous samples from historical and unavailable rows", () => {
+    const continuous = sample({ metadata: { collection_mode: "continuous" } });
+    expect(overviewSampleState(continuous, false)).toBe("Live · continuous");
+    expect(overviewSampleState({ ...continuous, isStale: true }, false)).toBe("Continuous · stale");
+    expect(overviewSampleState({
+      ...continuous, metadata: { collection_mode: "continuous", unavailable_reason: "timeout" },
+    }, false)).toBe("Unavailable");
+    expect(overviewSampleState({ ...continuous, experimentId: "recorded-run" }, false)).toBe("Historical");
+  });
+
   it("renders reported mode and per-service historical availability", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
       String(input).includes("/health") ? json({

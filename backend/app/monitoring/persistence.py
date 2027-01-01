@@ -77,6 +77,7 @@ class BufferedMetricPersistenceSink:
         self,
         writer: MetricSampleWriter,
         *,
+        accept_unscoped: bool = False,
         batch_size: int = DEFAULT_BATCH_SIZE,
         flush_interval_seconds: float = DEFAULT_FLUSH_INTERVAL_SECONDS,
         buffer_capacity: int = DEFAULT_BUFFER_CAPACITY,
@@ -100,6 +101,7 @@ class BufferedMetricPersistenceSink:
             raise ValueError("stop_timeout_seconds must be finite and > 0")
 
         self._writer = writer
+        self._accept_unscoped = accept_unscoped
         self._batch_size = batch_size
         self._flush_interval_seconds = flush_interval_seconds
         self._buffer_capacity = buffer_capacity
@@ -201,16 +203,17 @@ class BufferedMetricPersistenceSink:
                 logger.warning("Rejected invalid metric sample: %s", self._last_error)
                 continue
 
-            if validated.experiment_id is None:
+            if validated.experiment_id is None and not self._accept_unscoped:
                 logger.debug("Skipping metric sample with experiment_id=None")
                 continue
 
             if len(self._buffer) >= self._buffer_capacity:
                 self._dropped_count += 1
                 self._evidence_incomplete = True
-                self._dropped_by_experiment[validated.experiment_id] = (
-                    self._dropped_by_experiment.get(validated.experiment_id, 0) + 1
-                )
+                if validated.experiment_id is not None:
+                    self._dropped_by_experiment[validated.experiment_id] = (
+                        self._dropped_by_experiment.get(validated.experiment_id, 0) + 1
+                    )
                 self._mark_experiment_incomplete(validated.experiment_id)
                 continue
 
@@ -319,9 +322,10 @@ class BufferedMetricPersistenceSink:
                 self._rejected_count += 1
                 self._evidence_incomplete = True
                 self._last_error = sanitize_db_error(exc)
-                self._rejected_by_experiment[row.experiment_id] = (
-                    self._rejected_by_experiment.get(row.experiment_id, 0) + 1
-                )
+                if row.experiment_id is not None:
+                    self._rejected_by_experiment[row.experiment_id] = (
+                        self._rejected_by_experiment.get(row.experiment_id, 0) + 1
+                    )
                 self._mark_experiment_incomplete(row.experiment_id, reason=self._last_error)
                 logger.warning("Rejected bad metric sample row: %s", self._last_error)
             else:
