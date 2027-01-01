@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from typing import Any, Callable, Dict, Optional
 from uuid import UUID
 
@@ -17,7 +18,8 @@ from app.controller.controller import AdaptiveController
 from app.controller.coordinator import execute_policy_application
 from app.controller.engine_models import ControlDecision
 from app.controller.models import ControllerDecision, ControllerDecisionState
-from app.gateway.policy import PolicyProposal, PolicyVersionTracker
+from app.gateway.policy import PolicyProposal, PolicyVersionTracker, apply_policy_proposal
+from app.monitoring.models import service_id_for_key
 from app.predictor.contracts import PredictionResult
 
 logger = logging.getLogger(__name__)
@@ -159,6 +161,15 @@ class ControllerIntegration:
         self._finalizing_experiment_ids: set[UUID] = set()
         self._seen_prediction_ids: set[UUID] = set()
         self._pending_tasks: dict[UUID, set[asyncio.Task[Any]]] = {}
+        self._applied_services_by_experiment: dict[UUID, set[str]] = {}
+        self._pending_restorations: dict[UUID, list[tuple[str, float, float, int, int]]] = {}
+        self._restoration_persisted_ids: set[UUID] = set()
+
+    def _get_version_tracker(self) -> Optional[PolicyVersionTracker]:
+        tracker = getattr(self._enforcer, "_version_tracker", None)
+        if tracker is None:
+            tracker = getattr(self._controller, "_version_tracker", None)
+        return tracker
 
     # ------------------------------------------------------------------ #
     # Experiment lifecycle & baseline rate resets                          #
@@ -167,8 +178,11 @@ class ControllerIntegration:
     def _reset_gateway_limits_to_baseline(
         self,
         service_baselines: Optional[Dict[str, float]] = None,
+        *,
+        experiment_id: Optional[UUID] = None,
+        track_restoration: bool = False,
     ) -> None:
-        """Reset every service's Token Bucket limit to baseline without resetting version_tracker."""
+        """Reset every service's Token Bucket limit to baseline."""
         tm = self._traffic_manager
         reg = self._registry
         if tm is None or reg is None:
@@ -178,7 +192,16 @@ class ControllerIntegration:
         if not callable(update_fn) or not callable(list_fn):
             return
 
+        tracker = self._get_version_tracker()
+        snapshot_fn = getattr(tm, "snapshot", None)
+        applied_keys = (
+            self._applied_services_by_experiment.get(experiment_id, set())
+            if experiment_id is not None
+            else set()
+        )
         baselines = service_baselines or {}
+        restorations: list[tuple[str, float, float, int, int]] = []
+
         for svc in list_fn():
             key = getattr(svc, "key", None)
             if not isinstance(key, str) or not key:
@@ -186,14 +209,62 @@ class ControllerIntegration:
             target_rate = baselines.get(key, getattr(svc, "configured_rps_limit", None))
             if target_rate is None:
                 continue
+            target_float = float(target_rate)
+
+            prev_rate = target_float
+            if callable(snapshot_fn):
+                try:
+                    snap = snapshot_fn(key)
+                    raw_rate = getattr(snap, "refill_rate", None)
+                    if isinstance(raw_rate, (int, float)) and not isinstance(raw_rate, bool) and math.isfinite(float(raw_rate)):
+                        prev_rate = float(raw_rate)
+                except Exception:
+                    pass
+
+            needs_tracked_restore = track_restoration and (
+                key in applied_keys
+                or not math.isclose(prev_rate, target_float, rel_tol=1e-9, abs_tol=1e-9)
+            )
+            if needs_tracked_restore and tracker is not None:
+                prev_ver = tracker.last_version(key)
+                next_ver = prev_ver + 1
+                try:
+                    res = apply_policy_proposal(
+                        PolicyProposal(
+                            service_key=key,
+                            proposed_rate_limit_rps=target_float,
+                            version=next_ver,
+                            policy_mode="adaptive",
+                            reason="Experiment finalized: baseline policy restored.",
+                        ),
+                        registry=reg,
+                        traffic_manager=tm,
+                        version_tracker=tracker,
+                    )
+                    if res.status == "applied":
+                        restorations.append((key, prev_rate, target_float, prev_ver, res.version))
+                        continue
+                except Exception as exc:
+                    logger.warning(
+                        "Failed tracked baseline restoration for service=%s: %s",
+                        key,
+                        type(exc).__name__,
+                    )
+
             try:
-                update_fn(key, float(target_rate))
+                update_fn(key, target_float)
+                if needs_tracked_restore:
+                    prev_ver = tracker.last_version(key) if tracker is not None else 0
+                    restorations.append((key, prev_rate, target_float, prev_ver, max(1, prev_ver)))
             except Exception as exc:
                 logger.warning(
                     "Failed resetting Gateway rate limit for service=%s: %s",
                     key,
                     type(exc).__name__,
                 )
+
+        if track_restoration and experiment_id is not None and restorations:
+            self._pending_restorations[experiment_id] = restorations
 
     def register_experiment_explicit(
         self,
@@ -227,7 +298,10 @@ class ControllerIntegration:
         self._finalizing_experiment_ids.add(experiment_id)
         if self._latest_reset_experiment_id == experiment_id:
             self._latest_reset_experiment_id = None
-            self._reset_gateway_limits_to_baseline()
+            self._reset_gateway_limits_to_baseline(
+                experiment_id=experiment_id,
+                track_restoration=True,
+            )
 
     def close_experiment(self, experiment_id: UUID) -> None:
         """Close controller state and cancel outstanding work on abort/cleanup."""
@@ -235,13 +309,14 @@ class ControllerIntegration:
         if experiment_id not in self._finalizing_experiment_ids:
             return
         self._finalizing_experiment_ids.discard(experiment_id)
+        self._applied_services_by_experiment.pop(experiment_id, None)
         self._controller.close_experiment(experiment_id)
         for task in tuple(self._pending_tasks.pop(experiment_id, ())):
             if not task.done():
                 task.cancel()
 
     async def finish_experiment(self, experiment_id: UUID) -> None:
-        """Let already-started evidence writes finish without allowing new enforcement."""
+        """Let already-started evidence writes finish and persist baseline restoration."""
         self.begin_finalization(experiment_id)
         try:
             tasks = tuple(self._pending_tasks.get(experiment_id, ()))
@@ -253,6 +328,7 @@ class ControllerIntegration:
                     self._mark_evidence_incomplete(
                         experiment_id, "Controller evidence finalization did not finish."
                     )
+            await self._persist_restorations(experiment_id)
         except asyncio.CancelledError:
             self._mark_evidence_incomplete(
                 experiment_id, "Controller evidence finalization was interrupted."
@@ -260,6 +336,92 @@ class ControllerIntegration:
             raise
         finally:
             self.close_experiment(experiment_id)
+
+    async def _persist_restorations(self, experiment_id: UUID) -> None:
+        """Persist restored baseline policy_states and control_events after in-flight writes settle."""
+        if experiment_id in self._restoration_persisted_ids:
+            return
+        restorations = self._pending_restorations.pop(experiment_id, [])
+        if not restorations:
+            return
+        self._restoration_persisted_ids.add(experiment_id)
+        queue_capacity = 200
+        if self._traffic_manager is not None and callable(getattr(self._traffic_manager, "queue_stats", None)):
+            try:
+                qmax = self._traffic_manager.queue_stats().max_size
+                if isinstance(qmax, int) and qmax > 0:
+                    queue_capacity = qmax
+            except Exception:
+                pass
+
+        for service_key, prev_rate, baseline_rate, prev_ver, restored_ver in restorations:
+            try:
+                service_id = service_id_for_key(service_key)
+            except Exception:
+                continue
+            priority = "normal"
+            if self._registry is not None:
+                svc = self._registry.get(service_key)
+                if svc is not None:
+                    priority = str(svc.priority)
+
+            if self._policy_state_repo is not None and callable(
+                getattr(self._policy_state_repo, "restore_baseline_policy", None)
+            ):
+                try:
+                    ok = await self._policy_state_repo.restore_baseline_policy(
+                        service_id=service_id,
+                        experiment_id=experiment_id,
+                        version=restored_ver,
+                        rate_limit_rps=baseline_rate,
+                        priority=priority,
+                        queue_capacity=queue_capacity,
+                    )
+                    if ok is not True:
+                        self._persistence_update_failures += 1
+                        self._mark_evidence_incomplete(
+                            experiment_id, "policy_state_restoration_lost"
+                        )
+                except Exception as exc:
+                    self._persistence_update_failures += 1
+                    self._mark_evidence_incomplete(
+                        experiment_id,
+                        f"policy_state_restoration_failed: {type(exc).__name__}",
+                    )
+                    logger.warning(
+                        "Failed to persist baseline restoration for service=%s: %s",
+                        service_key,
+                        type(exc).__name__,
+                    )
+
+            if self._control_event_repo is not None and callable(
+                getattr(self._control_event_repo, "insert_baseline_restoration_event", None)
+            ):
+                try:
+                    ok_evt = await self._control_event_repo.insert_baseline_restoration_event(
+                        experiment_id=experiment_id,
+                        service_id=service_id,
+                        previous_rate_rps=prev_rate,
+                        previous_version=prev_ver,
+                        restored_rate_rps=baseline_rate,
+                        restored_version=restored_ver,
+                    )
+                    if ok_evt is not True:
+                        self._persistence_update_failures += 1
+                        self._mark_evidence_incomplete(
+                            experiment_id, "control_event_restoration_lost"
+                        )
+                except Exception as exc:
+                    self._persistence_update_failures += 1
+                    self._mark_evidence_incomplete(
+                        experiment_id,
+                        f"control_event_restoration_failed: {type(exc).__name__}",
+                    )
+                    logger.warning(
+                        "Failed to persist restoration control_event for service=%s: %s",
+                        service_key,
+                        type(exc).__name__,
+                    )
 
     # ------------------------------------------------------------------ #
     # Non-blocking callback (called from prediction coordinator)           #
@@ -469,6 +631,10 @@ class ControllerIntegration:
 
         if result.status == "applied":
             self._enforcement_applied += 1
+            if exp_id is not None:
+                self._applied_services_by_experiment.setdefault(exp_id, set()).add(
+                    decision.service_key
+                )
             logger.info(
                 "Policy applied: service=%s rate=%.2f RPS version=%s (decision=%s)",
                 decision.service_key,

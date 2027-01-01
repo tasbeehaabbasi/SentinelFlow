@@ -195,6 +195,7 @@ def _make_repo() -> AsyncMock:
     repo = AsyncMock()
     repo.insert_control_event.return_value = True
     repo.update_applied_policy.return_value = True
+    repo.insert_baseline_restoration_event.return_value = True
     return repo
 
 
@@ -1022,10 +1023,11 @@ class TestIntegratedControllerGuarantees:
         assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
         assert tracker.last_version("identity") == 1
 
-        # Closing exp_a resets every service back to baseline, preserves version_tracker
+        # Closing exp_a resets every service back to baseline via apply_policy_proposal,
+        # advancing version_tracker monotonically (0 -> 1 -> 2)
         integration.close_experiment(exp_a)
         assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
-        assert tracker.last_version("identity") == 1
+        assert tracker.last_version("identity") == 2
 
         clk.advance(1.0)
         exp_b = uuid4()
@@ -1037,9 +1039,9 @@ class TestIntegratedControllerGuarantees:
             service_key="identity",
         )
         assert d_b.decision_state == ControllerDecisionState.REDUCE
-        assert d_b.proposed_policy_version == 2
+        assert d_b.proposed_policy_version == 3
         assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
-        assert tracker.last_version("identity") == 2
+        assert tracker.last_version("identity") == 3
 
     @pytest.mark.asyncio
     async def test_rejected_start_and_stop_of_old_experiment_keep_live_limits_intact(self) -> None:
@@ -1280,3 +1282,313 @@ async def test_proposal_only_mode_retains_repeated_proposals_without_cooldown_or
     st = ctrl.get_service_state(exp_id, "identity")
     assert st is not None
     assert st.last_policy_change_monotonic is None
+
+
+@pytest.mark.asyncio
+async def test_adaptive_reduction_followed_by_finish_experiment_restores_gateway_and_persists_baseline_policy() -> None:
+    clk = _Clock()
+    reg = _make_registry()
+    tm = _make_traffic(reg)
+    tracker = PolicyVersionTracker()
+    repo = _make_repo()
+    policy_repo = AsyncMock()
+    policy_repo.insert_runtime_proposal.return_value = True
+    policy_repo.activate_runtime_policy.return_value = True
+    policy_repo.restore_baseline_policy.return_value = True
+
+    ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm, version_tracker=tracker)
+    enforcer = GatewayPolicyEnforcer(
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+        authorization_gate=AutomaticEnforcementGate(enabled=True),
+    )
+    integration = ControllerIntegration(
+        ctrl,
+        lambda _sid: "identity",
+        enforcer=enforcer,
+        authorization_gate=AutomaticEnforcementGate(enabled=True),
+        control_event_repository=repo,
+        policy_state_repository=policy_repo,
+        registry=reg,
+        traffic_manager=tm,
+    )
+
+    exp_id = uuid4()
+    integration.register_experiment_explicit(exp_id, "adaptive")
+    await integration._dispatch(
+        _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc())
+    )
+    assert tm.snapshot("identity").refill_rate == pytest.approx(64.0)
+    assert tracker.last_version("identity") == 1
+
+    await integration.finish_experiment(exp_id)
+
+    assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+    assert tracker.last_version("identity") == 2
+    policy_repo.restore_baseline_policy.assert_awaited_once()
+    restore_kwargs = policy_repo.restore_baseline_policy.await_args.kwargs
+    assert restore_kwargs["experiment_id"] == exp_id
+    assert restore_kwargs["version"] == 2
+    assert restore_kwargs["rate_limit_rps"] == pytest.approx(80.0)
+    repo.insert_baseline_restoration_event.assert_awaited_once()
+    event_kwargs = repo.insert_baseline_restoration_event.await_args.kwargs
+    assert event_kwargs["experiment_id"] == exp_id
+    assert event_kwargs["previous_rate_rps"] == pytest.approx(64.0)
+    assert event_kwargs["previous_version"] == 1
+    assert event_kwargs["restored_rate_rps"] == pytest.approx(80.0)
+    assert event_kwargs["restored_version"] == 2
+    assert integration.stats()["persistenceUpdateFailures"] == 0
+
+
+@pytest.mark.asyncio
+async def test_restoration_persistence_failure_marks_evidence_incomplete_and_increments_failures() -> None:
+    clk = _Clock()
+    reg = _make_registry()
+    tm = _make_traffic(reg)
+    tracker = PolicyVersionTracker()
+    repo = _make_repo()
+    policy_repo = AsyncMock()
+    policy_repo.insert_runtime_proposal.return_value = True
+    policy_repo.activate_runtime_policy.return_value = True
+    policy_repo.restore_baseline_policy.return_value = False
+
+    incomplete_calls: list[tuple[UUID, str]] = []
+    ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm, version_tracker=tracker)
+    enforcer = GatewayPolicyEnforcer(
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+        authorization_gate=AutomaticEnforcementGate(enabled=True),
+    )
+    integration = ControllerIntegration(
+        ctrl,
+        lambda _sid: "identity",
+        enforcer=enforcer,
+        authorization_gate=AutomaticEnforcementGate(enabled=True),
+        control_event_repository=repo,
+        policy_state_repository=policy_repo,
+        registry=reg,
+        traffic_manager=tm,
+        evidence_incomplete_callback=lambda eid, reason: incomplete_calls.append((eid, reason)),
+    )
+
+    exp_id = uuid4()
+    integration.register_experiment_explicit(exp_id, "adaptive")
+    await integration._dispatch(
+        _make_prediction(risk_score=0.80, experiment_id=exp_id, observed_at=clk.now_utc())
+    )
+
+    await integration.finish_experiment(exp_id)
+
+    assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+    assert integration.stats()["persistenceUpdateFailures"] == 1
+    assert len(incomplete_calls) == 1
+    assert incomplete_calls[0][0] == exp_id
+    assert incomplete_calls[0][1] == "policy_state_restoration_lost"
+
+
+@pytest.mark.asyncio
+async def test_fixed_mode_experiment_completion_does_not_emit_restoration_persistence() -> None:
+    clk = _Clock()
+    reg = _make_registry()
+    tm = _make_traffic(reg)
+    tracker = PolicyVersionTracker()
+    repo = _make_repo()
+    policy_repo = AsyncMock()
+    policy_repo.restore_baseline_policy.return_value = True
+
+    ctrl = _make_controller(clock=clk, registry=reg, traffic_manager=tm, version_tracker=tracker)
+    enforcer = GatewayPolicyEnforcer(
+        registry=reg,
+        traffic_manager=tm,
+        version_tracker=tracker,
+        authorization_gate=AutomaticEnforcementGate(enabled=True),
+    )
+    integration = ControllerIntegration(
+        ctrl,
+        lambda _sid: "identity",
+        enforcer=enforcer,
+        authorization_gate=AutomaticEnforcementGate(enabled=True),
+        control_event_repository=repo,
+        policy_state_repository=policy_repo,
+        registry=reg,
+        traffic_manager=tm,
+    )
+
+    exp_id = uuid4()
+    integration.register_experiment_explicit(exp_id, "fixed")
+    await integration.finish_experiment(exp_id)
+
+    assert tm.snapshot("identity").refill_rate == pytest.approx(80.0)
+    assert tracker.last_version("identity") == 0
+    policy_repo.restore_baseline_policy.assert_not_awaited()
+    repo.insert_baseline_restoration_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_startup_policy_reconciliation_restores_orphaned_runtime_policy() -> None:
+    from fastapi.testclient import TestClient
+
+    from app.gateway.config import GatewayConfig
+    from app.main import create_app
+
+    reg = _make_registry()
+    cfg = GatewayConfig()
+    policy_repo = AsyncMock()
+    policy_repo.list_active.return_value = [
+        {
+            "serviceKey": "identity",
+            "policyType": "runtime",
+            "version": 4,
+            "rateLimitRps": 32.0,
+            "isActive": True,
+        }
+    ]
+    policy_repo.restore_baseline_policy.return_value = True
+
+    app = create_app(
+        config=cfg,
+        registry=reg,
+        policy_state_repository=policy_repo,
+        persistence_sink=AsyncMock(),
+    )
+
+    with TestClient(app):
+        pass
+
+    policy_repo.list_active.assert_awaited_once()
+    policy_repo.restore_baseline_policy.assert_awaited_once()
+    kwargs = policy_repo.restore_baseline_policy.await_args.kwargs
+    assert kwargs["experiment_id"] is None
+    assert kwargs["version"] == 5
+    assert kwargs["rate_limit_rps"] == pytest.approx(80.0)
+    assert kwargs["priority"] == "critical"
+
+
+@pytest.mark.asyncio
+async def test_restart_with_existing_baseline_v5_continues_versions_and_rejects_stale_proposals() -> None:
+    from fastapi.testclient import TestClient
+
+    from app.gateway.config import GatewayConfig
+    from app.gateway.policy import PolicyProposal, apply_policy_proposal
+    from app.main import create_app
+
+    reg = _make_registry()
+    cfg = GatewayConfig()
+    policy_repo = AsyncMock()
+    policy_repo.list_max_versions.return_value = {"heavy_compute": 5}
+    policy_repo.list_active.return_value = [
+        {
+            "serviceKey": "heavy_compute",
+            "policyType": "baseline",
+            "version": 5,
+            "rateLimitRps": 20.0,
+            "isActive": True,
+        }
+    ]
+    policy_repo.restore_baseline_policy.return_value = True
+
+    app = create_app(
+        config=cfg,
+        registry=reg,
+        policy_state_repository=policy_repo,
+        persistence_sink=AsyncMock(),
+    )
+
+    with TestClient(app):
+        tracker = app.state.policy_version_tracker
+        assert tracker.last_version("heavy_compute") == 5
+        # Startup reconciliation must not lower or re-insert an already-baseline v5 row
+        policy_repo.restore_baseline_policy.assert_not_awaited()
+
+        # Stale proposals from before restart (v1, v5) must be rejected
+        for stale_ver in (1, 5):
+            stale_res = apply_policy_proposal(
+                PolicyProposal(
+                    service_key="heavy_compute",
+                    proposed_rate_limit_rps=16.0,
+                    version=stale_ver,
+                    policy_mode="adaptive",
+                ),
+                registry=reg,
+                traffic_manager=app.state.traffic_manager,
+                version_tracker=tracker,
+            )
+            assert stale_res.status == "rejected"
+            assert "monotonically" in stale_res.reason.lower()
+
+        # First adaptive update after restart gets version > 5 (v6), restoration gets v7
+        integration = app.state.controller_integration
+        integration._enforcement_enabled = True
+        if integration._enforcer is not None:
+            integration._enforcer._authorization_gate = AutomaticEnforcementGate(enabled=True)
+        integration._authorization_gate = AutomaticEnforcementGate(enabled=True)
+
+        from app.monitoring.models import service_id_for_key
+
+        exp_id = uuid4()
+        integration.register_experiment_explicit(exp_id, "adaptive")
+        decision = await integration.apply_phase4_policy_proposal(
+            _make_prediction(
+                risk_score=0.80,
+                experiment_id=exp_id,
+                service_id=service_id_for_key("heavy_compute"),
+                observed_at=datetime.now(timezone.utc),
+            ),
+            service_key="heavy_compute",
+        )
+        assert decision.decision_state == ControllerDecisionState.REDUCE
+        assert decision.proposed_policy_version == 6
+        assert tracker.last_version("heavy_compute") == 6
+
+        await integration.finish_experiment(exp_id)
+        assert tracker.last_version("heavy_compute") == 7
+        policy_repo.restore_baseline_policy.assert_awaited_once()
+        assert policy_repo.restore_baseline_policy.await_args.kwargs["version"] == 7
+
+
+@pytest.mark.asyncio
+async def test_startup_with_missing_persisted_state_initializes_from_zero() -> None:
+    from fastapi.testclient import TestClient
+
+    from app.gateway.config import GatewayConfig
+    from app.main import create_app
+
+    reg = _make_registry()
+    cfg = GatewayConfig()
+    policy_repo = AsyncMock()
+    policy_repo.list_max_versions.return_value = {}
+    policy_repo.list_active.return_value = []
+
+    app = create_app(
+        config=cfg,
+        registry=reg,
+        policy_state_repository=policy_repo,
+        persistence_sink=AsyncMock(),
+    )
+
+    with TestClient(app):
+        tracker = app.state.policy_version_tracker
+        assert tracker.last_version("heavy_compute") == 0
+        integration = app.state.controller_integration
+        integration._enforcement_enabled = True
+        if integration._enforcer is not None:
+            integration._enforcer._authorization_gate = AutomaticEnforcementGate(enabled=True)
+        integration._authorization_gate = AutomaticEnforcementGate(enabled=True)
+
+        from app.monitoring.models import service_id_for_key
+
+        exp_id = uuid4()
+        integration.register_experiment_explicit(exp_id, "adaptive")
+        decision = await integration.apply_phase4_policy_proposal(
+            _make_prediction(
+                risk_score=0.80,
+                experiment_id=exp_id,
+                service_id=service_id_for_key("heavy_compute"),
+                observed_at=datetime.now(timezone.utc),
+            ),
+            service_key="heavy_compute",
+        )
+        assert decision.proposed_policy_version == 1
+        assert tracker.last_version("heavy_compute") == 1

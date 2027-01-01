@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.controller.repositories import PolicyStateRepository
+from app.controller.repositories import ControlEventRepository, PolicyStateRepository
 
 
 class _Connection:
@@ -163,3 +163,86 @@ async def test_list_active_maps_database_rows_to_api_shape() -> None:
     assert active[0]["serviceKey"] == "identity"
     assert active[0]["rateLimitRps"] == 40.0
     assert active[0]["gatewayAcknowledged"] is True
+
+
+@pytest.mark.asyncio
+async def test_restore_baseline_policy_deactivates_previous_and_inserts_baseline_active() -> None:
+    connection = _Connection()
+    repo = PolicyStateRepository(_Pool(connection))
+    service_id = uuid4()
+    experiment_id = uuid4()
+
+    restored = await repo.restore_baseline_policy(
+        service_id=service_id,
+        experiment_id=experiment_id,
+        version=5,
+        rate_limit_rps=20.0,
+        priority="low",
+        queue_capacity=200,
+    )
+
+    assert restored is True
+    assert any("SET is_active = false" in call[1][0] for call in connection.calls)
+    insert_calls = [
+        call for call in connection.calls
+        if "INSERT INTO public.policy_states" in call[1][0]
+    ]
+    assert len(insert_calls) == 1
+    sql = insert_calls[0][1][0]
+    assert "'baseline'" in sql
+    assert "'controller'" in sql
+    assert "is_active = true" in sql
+    assert "ON CONFLICT (" in sql
+
+
+@pytest.mark.asyncio
+async def test_insert_baseline_restoration_event_persists_policy_applied_record() -> None:
+    connection = _Connection()
+    repo = ControlEventRepository(_Pool(connection))
+    experiment_id = uuid4()
+    service_id = uuid4()
+
+    persisted = await repo.insert_baseline_restoration_event(
+        experiment_id=experiment_id,
+        service_id=service_id,
+        previous_rate_rps=8.192,
+        previous_version=4,
+        restored_rate_rps=20.0,
+        restored_version=5,
+    )
+
+    assert persisted is True
+    insert_calls = [
+        call for call in connection.calls
+        if "INSERT INTO public.control_events" in call[1][0]
+    ]
+    assert len(insert_calls) == 1
+    sql = insert_calls[0][1][0]
+    assert "'policy_applied'" in sql
+    assert "'info'" in sql
+    assert "'applied'" in sql
+    args = insert_calls[0][1][1:]
+    assert isinstance(args[0], UUID)
+    assert args[1] == experiment_id
+    assert args[2] == service_id
+    assert "baseline policy restored" in args[4].lower()
+    assert json.loads(args[5]) == {"rateLimitRps": 8.192, "version": 4}
+    assert json.loads(args[6]) == {"rateLimitRps": 20.0, "version": 5}
+    details = json.loads(args[7])
+    assert details["restoration"] is True
+    assert details["decisionState"] == "baseline_restored"
+
+
+@pytest.mark.asyncio
+async def test_list_max_versions_maps_highest_persisted_version_per_service() -> None:
+    connection = _Connection()
+    connection.rows = [
+        {"key": "heavy_compute", "max_version": 5},
+        {"key": "identity", "max_version": 2},
+        {"key": "worker", "max_version": None},
+    ]
+    repo = PolicyStateRepository(_Pool(connection))
+
+    versions = await repo.list_max_versions()
+
+    assert versions == {"heavy_compute": 5, "identity": 2}
