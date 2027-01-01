@@ -48,7 +48,9 @@ export function OverviewRuntimeIndicators({ active = true }: { active?: boolean 
     };
     setLoading(true);
     void refresh();
-    const poll = window.setInterval(() => void refresh(), 5000);
+    const poll = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 2000);
     const clock = window.setInterval(() => tick((n) => n + 1), 1000);
     return () => {
       controller.abort();
@@ -80,6 +82,9 @@ export function OverviewRuntimeIndicators({ active = true }: { active?: boolean 
           <p className="text-xs text-zinc-400">Runtime mode</p>
           <p className="font-medium text-white">{health?.operatingMode === "READ_ONLY" ? "Read-only" : health?.operatingMode ?? "Unavailable"}</p>
           <p className="text-xs text-zinc-400">Adaptive enforcement · {enforcement ?? "Unavailable"}</p>
+          <p className="text-xs text-zinc-500">
+            Database · {health?.components?.database ?? "Unavailable"} · Updates · REST polling (WS not mounted)
+          </p>
         </div>
         <div>
           <p className="text-xs text-zinc-400">Latest telemetry</p>
