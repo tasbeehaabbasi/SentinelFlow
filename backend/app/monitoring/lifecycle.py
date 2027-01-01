@@ -304,6 +304,12 @@ class ExperimentLifecycle:
                 await self._cancel_supervisor_safely(sup_task)
                 degradation_summary = await self._cleanup_degradation_safely(experiment_id)
                 await self._collector.stop()
+                finish_controller = getattr(
+                    self._controller_integration, "finish_experiment", None
+                )
+                if callable(finish_controller):
+                    with contextlib.suppress(Exception):
+                        await finish_controller(experiment_id)
                 self._clear_active_state(experiment_id)
                 evidence = self._evidence_for(experiment_id)
                 target_status = "incomplete" if evidence.incomplete else "cancelled"
@@ -542,6 +548,12 @@ class ExperimentLifecycle:
             await self._cancel_supervisor_safely(sup_task)
             degradation_summary = await self._cleanup_degradation_safely(experiment_id)
             await self._stop_collector_safely()
+            finish_controller = getattr(
+                self._controller_integration, "finish_experiment", None
+            )
+            if callable(finish_controller):
+                with contextlib.suppress(Exception):
+                    await finish_controller(experiment_id)
             self._clear_active_state(experiment_id)
             return await self._fail_after_interruption(
                 experiment_id,

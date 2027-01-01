@@ -402,6 +402,49 @@ def create_app(
             except Exception:
                 reconciliation_report = {"status": "reconciliation_error"}
 
+        # Seed PolicyVersionTracker from persisted policy_states and reconcile any
+        # orphaned active runtime policy_states left by a prior crash.
+        if policy_state_repo is not None:
+            try:
+                if callable(getattr(policy_state_repo, "list_max_versions", None)):
+                    max_versions = await policy_state_repo.list_max_versions()
+                    if isinstance(max_versions, dict):
+                        for svc_key, max_ver in max_versions.items():
+                            if isinstance(svc_key, str) and reg.get(svc_key) is not None:
+                                policy_tracker.seed_version(svc_key, max_ver)
+
+                if callable(getattr(policy_state_repo, "list_active", None)):
+                    active_rows = await policy_state_repo.list_active()
+                    for row in active_rows:
+                        svc_key = row.get("serviceKey")
+                        svc_rec = reg.get(svc_key) if isinstance(svc_key, str) else None
+                        if svc_rec is None:
+                            continue
+                        raw_ver = row.get("version")
+                        if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+                            policy_tracker.seed_version(svc_rec.key, raw_ver)
+                        if row.get("policyType") != "runtime":
+                            continue
+                        if not callable(getattr(policy_state_repo, "restore_baseline_policy", None)):
+                            continue
+                        from app.monitoring.models import service_id_for_key
+                        next_ver = max(
+                            policy_tracker.last_version(svc_rec.key),
+                            raw_ver if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 0,
+                        ) + 1
+                        restored = await policy_state_repo.restore_baseline_policy(
+                            service_id=service_id_for_key(svc_rec.key),
+                            experiment_id=None,
+                            version=next_ver,
+                            rate_limit_rps=float(svc_rec.configured_rps_limit),
+                            priority=str(svc_rec.priority),
+                            queue_capacity=cfg.queue_global_capacity,
+                        )
+                        if restored is not False:
+                            policy_tracker.seed_version(svc_rec.key, next_ver)
+            except Exception as exc:
+                logger.warning("Startup policy_states reconciliation failed: %s", type(exc).__name__)
+
         app.state.config = cfg
         app.state.registry = reg
         app.state.recorder = rec
