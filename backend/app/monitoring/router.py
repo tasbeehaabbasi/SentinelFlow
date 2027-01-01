@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import math
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Query, Request
@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.monitoring.models import (
+    CANONICAL_SERVICE_KEYS,
     TERMINAL_EXPERIMENT_STATUSES,
     VALID_EXPERIMENT_STATUSES,
     VALID_POLICY_MODES,
@@ -204,6 +205,52 @@ def _serialize_experiment(exp: ExperimentRecord) -> Dict[str, Any]:
         "summary": exp.summary,
         "failureReason": exp.failure_reason,
     }
+
+
+def _build_service_profiles_snapshot(services: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
+    """Build and validate the canonical five-service profile snapshot for an experiment."""
+    snapshot: Dict[str, Dict[str, Any]] = {}
+    valid_priorities = ("critical", "normal", "background")
+    for svc in services:
+        key = getattr(svc, "key", None)
+        if not isinstance(key, str) or key not in CANONICAL_SERVICE_KEYS:
+            continue
+        if key in snapshot:
+            raise MonitoringApiError(
+                503,
+                "SERVICE_PROFILES_INVALID",
+                f"Duplicate service profile for '{key}'.",
+            )
+        priority = getattr(svc, "priority", None)
+        enabled = getattr(svc, "enabled", None)
+        rps_limit = getattr(svc, "configured_rps_limit", None)
+        if (
+            priority not in valid_priorities
+            or not isinstance(enabled, bool)
+            or isinstance(rps_limit, bool)
+            or not isinstance(rps_limit, (int, float))
+            or not math.isfinite(float(rps_limit))
+            or float(rps_limit) <= 0
+        ):
+            raise MonitoringApiError(
+                503,
+                "SERVICE_PROFILES_INVALID",
+                f"Invalid service profile configuration for '{key}'.",
+            )
+        snapshot[key] = {
+            "priority": str(priority),
+            "enabled": enabled,
+            "configuredRpsLimit": float(rps_limit),
+        }
+
+    missing = [key for key in CANONICAL_SERVICE_KEYS if key not in snapshot]
+    if missing:
+        raise MonitoringApiError(
+            503,
+            "SERVICE_PROFILES_UNAVAILABLE",
+            f"Incomplete service profiles; missing: {', '.join(missing)}.",
+        )
+    return {key: snapshot[key] for key in CANONICAL_SERVICE_KEYS}
 
 
 def _require_repo(request: Request, attr_name: str, label: str) -> Any:
@@ -451,7 +498,28 @@ def create_monitoring_router() -> APIRouter:
                 details={"errors": len(exc.errors())},
             ) from exc
 
-        created = await repo.create(validated)
+        service_repo = getattr(request.app.state, "service_repository", None)
+        registry = getattr(request.app.state, "registry", None)
+        if service_repo is not None:
+            services = await service_repo.list_all()
+        elif registry is not None:
+            services = registry.list()
+        else:
+            raise MonitoringApiError(
+                503,
+                "SERVICE_PROFILES_UNAVAILABLE",
+                "Service profiles are unavailable to snapshot experiment configuration.",
+            )
+
+        service_profiles = _build_service_profiles_snapshot(services)
+        merged_configuration = {
+            **validated.configuration,
+            "serviceProfiles": service_profiles,
+        }
+        snapshot_payload = validated.model_copy(
+            update={"configuration": merged_configuration}
+        )
+        created = await repo.create(snapshot_payload)
         return JSONResponse(status_code=201, content=_serialize_experiment(created))
 
     @router.get("/experiments/{experimentId}")
@@ -627,12 +695,52 @@ def create_monitoring_router() -> APIRouter:
         if restoration_status == "failed":
             warnings.append("Service degradation restoration failed and requires retry.")
 
+        request_outcomes: Dict[str, Any] = {
+            "totalRequests": None,
+            "processedRequests": None,
+            "rejectedRequests": None,
+            "throttledRequests": None,
+            "unavailableServiceRequests": None,
+            "downstreamFailures": None,
+            "complete": False,
+        }
+        outcome_tracker = getattr(request.app.state, "outcome_tracker", None)
+        live_outcomes = (
+            outcome_tracker.snapshot(exp_id)
+            if outcome_tracker is not None and callable(getattr(outcome_tracker, "snapshot", None))
+            else None
+        )
+        if live_outcomes is not None:
+            request_outcomes = live_outcomes.to_dict(
+                complete=(exp.status == "completed" and evidence_complete)
+            )
+        elif isinstance(summary_dict.get("requestOutcomes"), dict):
+            raw_outcomes = summary_dict["requestOutcomes"]
+            required_keys = (
+                "totalRequests",
+                "processedRequests",
+                "rejectedRequests",
+                "throttledRequests",
+                "unavailableServiceRequests",
+                "downstreamFailures",
+            )
+            if all(
+                isinstance(raw_outcomes.get(k), int) and not isinstance(raw_outcomes.get(k), bool)
+                for k in required_keys
+            ):
+                request_outcomes = {
+                    **{k: int(raw_outcomes[k]) for k in required_keys},
+                    "complete": bool(raw_outcomes.get("complete", False))
+                    and not bool(summary_dict.get("evidenceIncomplete")),
+                }
+
         return JSONResponse(
             status_code=200,
             content={
                 "experiment": _serialize_experiment(exp),
                 "summary": exp.summary,
                 "restorationStatus": restoration_status,
+                "requestOutcomes": request_outcomes,
                 "metricSummary": {
                     "totalSamples": total_samples,
                     "staleSampleCount": stale_samples,

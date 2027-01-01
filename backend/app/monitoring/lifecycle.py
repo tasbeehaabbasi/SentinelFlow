@@ -88,6 +88,7 @@ class ExperimentLifecycle:
         locustfile_path: Optional[Path] = None,
         clock: Callable[[], float] = time.monotonic,
         controller_integration: Optional[Any] = None,
+        outcome_tracker: Optional[Any] = None,
     ) -> None:
         if runner is None or not callable(getattr(runner, "start", None)):
             raise ValueError("runner must provide a callable start method")
@@ -100,6 +101,7 @@ class ExperimentLifecycle:
         self._locustfile_path = locustfile_path or DEFAULT_LOCUSTFILE_PATH
         self._clock = clock
         self._controller_integration = controller_integration
+        self._outcome_tracker = outcome_tracker
         self._lock = asyncio.Lock()
         self._active_experiment_id: Optional[UUID] = None
         self._active_process: Optional[ManagedRunnerProcess] = None
@@ -115,6 +117,18 @@ class ExperimentLifecycle:
         if self._active_process is None:
             return None
         return self._active_process.runner_id
+
+    def _pop_request_outcomes(
+        self, experiment_id: UUID, *, complete: bool
+    ) -> Optional[Dict[str, Any]]:
+        if self._outcome_tracker is None:
+            return None
+        pop_fn = getattr(self._outcome_tracker, "pop_experiment", None)
+        snap_fn = getattr(self._outcome_tracker, "snapshot", None)
+        outcomes = pop_fn(experiment_id) if callable(pop_fn) else (snap_fn(experiment_id) if callable(snap_fn) else None)
+        if outcomes is None:
+            return None
+        return outcomes.to_dict(complete=complete)
 
     def _has_live_process(self) -> bool:
         return (
@@ -171,6 +185,11 @@ class ExperimentLifecycle:
                     except Exception:
                         pass
 
+                if self._outcome_tracker is not None:
+                    begin_outcomes = getattr(self._outcome_tracker, "begin_experiment", None)
+                    if callable(begin_outcomes):
+                        begin_outcomes(experiment_id)
+
                 await self._collector.start(experiment_id)
                 collector_started = True
                 if self._collector is not None and (
@@ -213,14 +232,16 @@ class ExperimentLifecycle:
                     await self._stop_collector_safely()
                 if controller_registered or self._active_experiment_id == experiment_id:
                     self._clear_active_state(experiment_id)
+                fail_outcomes = self._pop_request_outcomes(experiment_id, complete=False)
+                fail_summary: Dict[str, Any] = {}
+                if degradation_summary is not None:
+                    fail_summary["degradation"] = degradation_summary
+                if fail_outcomes is not None:
+                    fail_summary["requestOutcomes"] = fail_outcomes
                 await self._mark_failed_safely(
                     experiment_id,
                     failure_reason=_failure_reason("experiment_start_failed", exc),
-                    summary=(
-                        {"degradation": degradation_summary}
-                        if degradation_summary is not None
-                        else None
-                    ),
+                    summary=fail_summary or None,
                 )
                 if isinstance(exc, SharedExperimentEpochError):
                     raise ExperimentLifecycleStartupError(str(exc)) from exc
@@ -265,6 +286,11 @@ class ExperimentLifecycle:
                 }
                 if degradation_summary is not None:
                     summary_payload["degradation"] = degradation_summary
+                outcomes = self._pop_request_outcomes(
+                    experiment_id, complete=not evidence.incomplete
+                )
+                if outcomes is not None:
+                    summary_payload["requestOutcomes"] = outcomes
                 return await self._repository.transition_status(
                     experiment_id,
                     target_status,
@@ -321,6 +347,11 @@ class ExperimentLifecycle:
                 }
                 if degradation_summary is not None:
                     stop_summary["degradation"] = degradation_summary
+                outcomes = self._pop_request_outcomes(
+                    experiment_id, complete=not evidence.incomplete
+                )
+                if outcomes is not None:
+                    stop_summary["requestOutcomes"] = outcomes
                 return await self._repository.transition_status(
                     experiment_id,
                     target_status,
@@ -452,6 +483,11 @@ class ExperimentLifecycle:
                 summary_payload["rowsSubmitted"] = getattr(stats, "rows_submitted", 0)
             if degradation_summary is not None:
                 summary_payload["degradation"] = degradation_summary
+            outcomes = self._pop_request_outcomes(
+                experiment_id, complete=(exit_code == 0 and not evidence.incomplete)
+            )
+            if outcomes is not None:
+                summary_payload["requestOutcomes"] = outcomes
 
             if exit_code == 0:
                 target_status = "incomplete" if evidence.incomplete else "completed"
@@ -555,14 +591,16 @@ class ExperimentLifecycle:
                 with contextlib.suppress(Exception):
                     await finish_controller(experiment_id)
             self._clear_active_state(experiment_id)
+            shutdown_outcomes = self._pop_request_outcomes(experiment_id, complete=False)
+            shutdown_summary: Dict[str, Any] = {}
+            if degradation_summary is not None:
+                shutdown_summary["degradation"] = degradation_summary
+            if shutdown_outcomes is not None:
+                shutdown_summary["requestOutcomes"] = shutdown_outcomes
             return await self._fail_after_interruption(
                 experiment_id,
                 "application_shutdown_before_experiment_finalized",
-                summary=(
-                    {"degradation": degradation_summary}
-                    if degradation_summary is not None
-                    else None
-                ),
+                summary=shutdown_summary or None,
             )
 
     async def _recover_interrupted_locked(self, get_active: Any) -> Optional[Any]:

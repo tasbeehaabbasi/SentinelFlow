@@ -43,6 +43,7 @@ from .monitoring.degradation import (
 )
 from .monitoring.lifecycle import ExperimentLifecycle
 from .monitoring.models import MetricPersistenceSink
+from .monitoring.outcomes import ExperimentRequestOutcomeTracker
 from .monitoring.persistence import (
     BufferedMetricPersistenceSink,
     MetricSampleWriter,
@@ -163,9 +164,11 @@ def create_app(
     rec = recorder or InMemoryLifecycleRecorder()
     policy_tracker = PolicyVersionTracker()
     rolling_window = GatewayRollingWindow()
+    outcome_tracker = ExperimentRequestOutcomeTracker()
     add_consumer = getattr(rec, "add_consumer", None)
     if callable(add_consumer):
         add_consumer(rolling_window.on_record)
+        add_consumer(outcome_tracker.on_record)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -379,6 +382,7 @@ def create_app(
                 degradation_orchestrator=degradation_orchestrator,
                 gateway_base_url=gateway_base_url,
                 controller_integration=controller_integration,
+                outcome_tracker=outcome_tracker,
             )
             if exp_repo is not None
             else None
@@ -459,6 +463,7 @@ def create_app(
         app.state.prediction_coordinator = prediction_coordinator
         app.state.persistence_sink = sink
         app.state.rolling_window = rolling_window
+        app.state.outcome_tracker = outcome_tracker
         app.state.metrics_http_client = metrics_client
         app.state.service_metrics_source = service_source
         app.state.gateway_metrics_source = gateway_source
