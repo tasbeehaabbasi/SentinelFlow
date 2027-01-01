@@ -14,6 +14,7 @@ import type {
   ExperimentStatus,
   GatewayOperationalStatus,
   PolicyMode,
+  RequestOutcomesDto,
   ScenarioTrafficPreset,
   SimulationRunMetricsSummary,
   SystemHealthSnapshot,
@@ -170,7 +171,7 @@ export async function getExperimentMetrics(
   const params = new URLSearchParams();
   if (options.source) params.set("source", options.source);
   if (options.serviceId) params.set("serviceId", options.serviceId);
-  params.set("limit", String(options.limit ?? 1000));
+  params.set("limit", String(options.limit ?? 5000));
 
   const res = await fetch(
     `/api/v1/experiments/${encodeURIComponent(experimentId)}/metrics?${params.toString()}`,
@@ -311,10 +312,16 @@ export function computeHealthSnapshot(args: {
  * Aggregate real persisted metric_samples for a single experiment run.
  * Does not invent HTTP 429 or 503 counts unless present in backend summary.
  */
+function validOutcomeCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
 export function computeExperimentMetricsSummary(
   experimentId: string,
   samples: MetricSample[],
   summary?: Record<string, unknown> | null,
+  completeness?: SamplesCompleteness | null,
+  requestOutcomes?: RequestOutcomesDto | null,
 ): SimulationRunMetricsSummary {
   const gw = samples.filter((s) => s.source === "gateway");
   const svc = samples.filter((s) => s.source === "service");
@@ -330,13 +337,37 @@ export function computeExperimentMetricsSummary(
     .map((s) => s.cpu)
     .filter((v): v is number => v !== null && Number.isFinite(v));
 
-  // Rolling windows overlap and errors include outcomes besides rejections.
-  const totalRequestsReceived = null;
-  const rejectedRequests = null;
-  const successfullyProcessedRequests = null;
+  const rawOutcomes: Partial<RequestOutcomesDto> | null =
+    requestOutcomes ??
+    (summary && typeof summary.requestOutcomes === "object" && summary.requestOutcomes !== null
+      ? (summary.requestOutcomes as Partial<RequestOutcomesDto>)
+      : null);
 
-  const raw429 = summary && typeof summary.http429Count === "number" ? summary.http429Count : null;
-  const raw503 = summary && typeof summary.http503Count === "number" ? summary.http503Count : null;
+  const totalRequestsReceived = rawOutcomes ? validOutcomeCount(rawOutcomes.totalRequests) : null;
+  const successfullyProcessedRequests = rawOutcomes
+    ? validOutcomeCount(rawOutcomes.processedRequests)
+    : null;
+  const rejectedRequests = rawOutcomes ? validOutcomeCount(rawOutcomes.rejectedRequests) : null;
+  const throttledCount = rawOutcomes ? validOutcomeCount(rawOutcomes.throttledRequests) : null;
+  const unavailableCount = rawOutcomes
+    ? validOutcomeCount(rawOutcomes.unavailableServiceRequests)
+    : null;
+  const downstreamFailures = rawOutcomes ? validOutcomeCount(rawOutcomes.downstreamFailures) : null;
+  const requestOutcomesComplete =
+    rawOutcomes && typeof rawOutcomes.complete === "boolean" ? rawOutcomes.complete : undefined;
+
+  const raw429 =
+    throttledCount !== null
+      ? throttledCount
+      : summary && typeof summary.http429Count === "number"
+        ? summary.http429Count
+        : null;
+  const raw503 =
+    unavailableCount !== null
+      ? unavailableCount
+      : summary && typeof summary.http503Count === "number"
+        ? summary.http503Count
+        : null;
 
   return {
     experimentId,
@@ -353,6 +384,9 @@ export function computeExperimentMetricsSummary(
     peakCpuPct: cpuVals.length > 0 ? Math.max(...cpuVals) : null,
     http429Count: raw429,
     http503Count: raw503,
+    downstreamFailures,
+    requestOutcomesComplete,
     sampleCount: samples.length,
+    truncated: completeness?.truncated === true,
   };
 }

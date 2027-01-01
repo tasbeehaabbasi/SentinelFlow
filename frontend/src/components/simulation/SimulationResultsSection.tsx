@@ -157,7 +157,7 @@ export function SimulationResultsSection({
                 <strong className="font-medium text-zinc-100">
                   {metrics?.http429Count !== null && metrics?.http429Count !== undefined
                     ? metrics.http429Count
-                    : "Not exposed by backend"}
+                    : "Unavailable"}
                 </strong>
               </span>
               <span>
@@ -165,7 +165,15 @@ export function SimulationResultsSection({
                 <strong className="font-medium text-zinc-100">
                   {metrics?.http503Count !== null && metrics?.http503Count !== undefined
                     ? metrics.http503Count
-                    : "Not exposed by backend"}
+                    : "Unavailable"}
+                </strong>
+              </span>
+              <span>
+                Downstream Failures:{" "}
+                <strong className="font-medium text-zinc-100">
+                  {metrics?.downstreamFailures !== null && metrics?.downstreamFailures !== undefined
+                    ? metrics.downstreamFailures
+                    : "Unavailable"}
                 </strong>
               </span>
               <span>
@@ -185,7 +193,11 @@ export function SimulationResultsSection({
                 >
                   {results.completeness.evidenceComplete ? "Complete" : "Partial"}
                 </strong>{" "}
-                ({results.metricSummary.totalSamples} samples)
+                ({results.metricSummary.totalSamples} samples
+                {metrics?.truncated ? " · truncated at 5,000 sample limit" : ""}
+                {metrics?.requestOutcomesComplete === false && metrics?.totalRequestsReceived !== null
+                  ? " · outcome counts incomplete"
+                  : ""})
               </span>
             )}
           </div>

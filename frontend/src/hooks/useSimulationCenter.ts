@@ -46,6 +46,7 @@ export interface UseSimulationCenterResult {
   switchingScenario: boolean;
   actionError: string | null;
   policyMode: PolicyMode;
+  setPolicyMode: (mode: PolicyMode) => void;
   metricsCache: Record<string, SimulationRunMetricsSummary>;
   resultsCache: Record<string, ExperimentResultsDto>;
   comparedIds: string[];
@@ -79,8 +80,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
   const [switchingScenario, setSwitchingScenario] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Clean integration boundary for Adaptive Controller when wired on backend.
-  const policyMode: PolicyMode = "fixed";
+  const [policyMode, setPolicyMode] = useState<PolicyMode>("fixed");
 
   const switchSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -98,7 +98,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
     ) => {
       const { signal, setInspected = true } = options;
       const [metricsRes, resultsRes] = await Promise.allSettled([
-        getExperimentMetrics(exp.id, { limit: 1000, signal }),
+        getExperimentMetrics(exp.id, { limit: 5000, signal }),
         getExperimentResults(exp.id, signal),
       ]);
 
@@ -119,6 +119,8 @@ export function useSimulationCenter(): UseSimulationCenterResult {
           exp.id,
           metricsRes.value.samples,
           results?.summary ?? exp.summary,
+          metricsRes.value.completeness,
+          results?.requestOutcomes,
         );
         setMetricsCache((prev) => ({ ...prev, [exp.id]: computed }));
       }
@@ -237,12 +239,17 @@ export function useSimulationCenter(): UseSimulationCenterResult {
         try {
           const [exp, mRes] = await Promise.all([
             getExperiment(activeId),
-            getExperimentMetrics(activeId, { limit: 1000 }).catch(() => null),
+            getExperimentMetrics(activeId, { limit: 5000 }).catch(() => null),
           ]);
           if (!mountedRef.current) return;
 
           if (mRes) {
-            const computed = computeExperimentMetricsSummary(activeId, mRes.samples, exp.summary);
+            const computed = computeExperimentMetricsSummary(
+              activeId,
+              mRes.samples,
+              exp.summary,
+              mRes.completeness,
+            );
             setMetricsCache((prev) => ({ ...prev, [activeId]: computed }));
           }
 
@@ -423,6 +430,7 @@ export function useSimulationCenter(): UseSimulationCenterResult {
     switchingScenario,
     actionError,
     policyMode,
+    setPolicyMode,
     metricsCache,
     resultsCache,
     comparedIds,

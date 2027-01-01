@@ -18,12 +18,13 @@ import {
   type ServiceProfileResponse,
 } from "../services/observabilityApi";
 
-const POLL_INTERVAL_MS = 5000;
+const POLL_INTERVAL_MS = 2000;
 export const HISTORY_RANGES = [
   { seconds: 60, label: "Live — 60 seconds" },
   { seconds: 300, label: "5 minutes" },
   { seconds: 900, label: "15 minutes" },
   { seconds: 3600, label: "1 hour" },
+  { seconds: 86400, label: "24 hours" },
 ] as const;
 export type HistoryRange = (typeof HISTORY_RANGES)[number]["seconds"];
 type TelemetryMap = Record<ConstellationServiceId, ServiceTelemetryState>;
@@ -68,7 +69,7 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
       fetchBackendHealth(signal),
       fetchLatestServiceMetrics(signal),
       fetchServiceMetrics(svc.backendServiceId, { source: "gateway", from, limit, signal }),
-      fetchServiceMetrics(svc.backendServiceId, { source: "service", from, limit, signal }),
+      fetchServiceMetrics(svc.backendServiceId, { source: "service", scope: "continuous", from, limit, signal }),
     ]);
     if (signal.aborted) return;
     if (healthResult.status === "fulfilled") {
@@ -141,7 +142,9 @@ export function useServicesObservability(selected: ConstellationServiceId = "ide
     const active = new AbortController();
     controller.current = active;
     void load(active.signal);
-    const timer = window.setInterval(() => void load(active.signal), POLL_INTERVAL_MS);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void load(active.signal);
+    }, POLL_INTERVAL_MS);
     return () => {
       active.abort();
       window.clearInterval(timer);

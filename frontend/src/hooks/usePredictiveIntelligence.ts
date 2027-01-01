@@ -70,7 +70,7 @@ export interface UsePredictiveIntelligenceResult {
 }
 
 const DEFAULT_FILTERS: PredictionHistoryFilters = {
-  timeRange: "1h",
+  timeRange: "all",
   serviceId: "all",
   scenarioKey: "all",
   riskLabel: "all",
@@ -399,6 +399,17 @@ export function usePredictiveIntelligence(): UsePredictiveIntelligenceResult {
     return ranked[0];
   }, [latestRows, predictionHistory]);
 
+  const resolvedEngineStatus = useMemo<PredictionEngineStatusDto>(() => {
+    const availableTimes = [...latestRows, ...predictionHistory]
+      .filter((row) => row.status === "available" && Number.isFinite(Date.parse(row.createdAt)))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const newestAvailableAt = availableTimes[0]?.createdAt ?? null;
+    return {
+      ...engineStatus,
+      lastSuccessfulPredictionAt: engineStatus.lastSuccessfulPredictionAt ?? newestAvailableAt,
+    };
+  }, [engineStatus, latestRows, predictionHistory]);
+
   const serviceRiskBreakdown: ServiceRiskBreakdownItem[] = useMemo(() => {
     return CONSTELLATION_SERVICES.map((svc) => {
       const merged = [...predictionHistory, ...latestRows].filter((row) =>
@@ -434,7 +445,7 @@ export function usePredictiveIntelligence(): UsePredictiveIntelligenceResult {
     health,
     healthError,
     predictionAvailability,
-    engineStatus,
+    engineStatus: resolvedEngineStatus,
     latestPrediction,
     predictionHistory: filteredHistory,
     predictionError,

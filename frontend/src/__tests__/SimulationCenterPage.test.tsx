@@ -448,4 +448,184 @@ describe("SimulationCenterPage (Page 3)", () => {
       expect(within(resultsSection).getByText(/Burst · Burst · 08:05:00/)).toBeInTheDocument();
     });
   });
+
+  it("requests up to 5000 experiment metrics and indicates when results are truncated", async () => {
+    const requestedMetricUrls: string[] = [];
+    const exp = {
+      id: "exp-trunc",
+      name: "Long Run",
+      scenarioKey: "sustained_load",
+      policyMode: "fixed",
+      status: "completed",
+      configuration: {},
+      trafficConfig: { users: 50, spawnRate: 15, durationSeconds: 600 },
+      runnerId: "locust-9",
+      startedAt: "2026-12-24T08:00:00Z",
+      endedAt: "2026-12-24T08:10:00Z",
+      createdAt: "2026-12-24T08:00:00Z",
+      summary: null,
+      failureReason: null,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/health")) {
+        return jsonResponse({
+          status: "healthy",
+          timestamp: "2026-12-24T09:00:00Z",
+          components: { gateway: "healthy", persistence: "healthy" },
+          serviceCount: 5,
+          dataPlaneRouteMounted: true,
+        });
+      }
+      if (url.includes("/api/v1/metrics/latest")) {
+        return jsonResponse({ experimentId: null, limit: 20, count: 0, samples: [], completeness: { evidenceComplete: true, sampleCount: 0, staleSampleCount: 0, droppedCount: 0, rejectedCount: 0 } });
+      }
+      if (url.includes("/api/v1/experiments/exp-trunc/metrics")) {
+        requestedMetricUrls.push(url);
+        return jsonResponse({
+          experimentId: "exp-trunc",
+          from: null,
+          to: null,
+          limit: 5000,
+          count: 1,
+          samples: [
+            {
+              experimentId: "exp-trunc",
+              serviceId: "svc-1",
+              source: "gateway",
+              observedAt: "2026-12-24T08:05:00Z",
+              windowStart: null,
+              windowEnd: null,
+              cpu: null,
+              latencyMs: 55,
+              rps: 40,
+              errorRate: 0.0,
+              queueDepth: 2,
+              sampleCount: 200,
+              isStale: false,
+              metadata: {},
+            },
+          ],
+          completeness: {
+            evidenceComplete: true,
+            sampleCount: 5000,
+            staleSampleCount: 0,
+            droppedCount: 0,
+            rejectedCount: 0,
+            truncated: true,
+          },
+        });
+      }
+      if (url.includes("/api/v1/experiments/exp-trunc/results")) {
+        return jsonResponse({
+          experiment: exp,
+          summary: null,
+          restorationStatus: "not_required",
+          metricSummary: {
+            totalSamples: 6000,
+            staleSampleCount: 0,
+            firstObservedAt: "2026-12-24T08:00:00Z",
+            lastObservedAt: "2026-12-24T08:10:00Z",
+          },
+          completeness: {
+            evidenceComplete: true,
+            droppedCount: 0,
+            rejectedCount: 0,
+            staleSampleCount: 0,
+            lastPersistenceError: null,
+            warnings: [],
+          },
+        });
+      }
+      if (url.includes("/api/v1/experiments")) {
+        return jsonResponse({ experiments: [exp], count: 1, limit: 30, offset: 0 });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<SimulationCenterPage />);
+
+    const resultsSection = screen.getByLabelText("Simulation Results");
+    await waitFor(() => {
+      expect(within(resultsSection).getByText(/truncated at 5,000 sample limit/i)).toBeInTheDocument();
+    });
+    expect(requestedMetricUrls.some((u) => u.includes("limit=5000"))).toBe(true);
+  });
+
+  it("renders backend requestOutcomes including zero values and keeps missing counts unavailable", async () => {
+    const { SimulationResultsSection } = await import("../components/simulation/SimulationResultsSection");
+    const { computeExperimentMetricsSummary } = await import("../services/simulationApi");
+
+    const baseExp = {
+      id: "exp-out-1",
+      name: "Normal Run",
+      scenarioKey: "normal" as const,
+      policyMode: "fixed" as const,
+      status: "completed" as const,
+      configuration: {},
+      trafficConfig: { users: 12, spawnRate: 4, durationSeconds: 20 },
+      runnerId: "locust-1",
+      startedAt: "2026-12-24T08:00:00Z",
+      endedAt: "2026-12-24T08:00:20Z",
+      createdAt: "2026-12-24T08:00:00Z",
+      summary: null,
+      failureReason: null,
+    };
+
+    const withOutcomes = computeExperimentMetricsSummary("exp-out-1", [], null, null, {
+      totalRequests: 120,
+      processedRequests: 118,
+      rejectedRequests: 2,
+      throttledRequests: 2,
+      unavailableServiceRequests: 0,
+      downstreamFailures: 0,
+      complete: true,
+    });
+
+    const { rerender } = render(
+      <SimulationResultsSection
+        experiment={baseExp}
+        results={{
+          experiment: baseExp,
+          summary: null,
+          restorationStatus: "not_required",
+          metricSummary: { totalSamples: 100, staleSampleCount: 0, firstObservedAt: null, lastObservedAt: null },
+          completeness: { evidenceComplete: true, droppedCount: 0, rejectedCount: 0, staleSampleCount: 0, lastPersistenceError: null, warnings: [] },
+        }}
+        metrics={withOutcomes}
+        onStopActive={vi.fn()}
+        stopping={false}
+      />,
+    );
+
+    const section = screen.getByLabelText("Simulation Results");
+    expect(within(section).getByText("120")).toBeInTheDocument();
+    expect(within(section).getByText("118")).toBeInTheDocument();
+    expect(within(section).getByText("HTTP 429:")).toBeInTheDocument();
+    expect(within(section).getByText("HTTP 503:")).toBeInTheDocument();
+    expect(within(section).getByText("Downstream Failures:")).toBeInTheDocument();
+    expect(within(section).queryByText("Unavailable")).not.toBeInTheDocument();
+
+    const missingOutcomes = computeExperimentMetricsSummary("exp-out-1", [], null, null, {
+      totalRequests: null,
+      processedRequests: null,
+      rejectedRequests: null,
+      throttledRequests: null,
+      unavailableServiceRequests: null,
+      downstreamFailures: null,
+      complete: false,
+    });
+
+    rerender(
+      <SimulationResultsSection
+        experiment={baseExp}
+        results={null}
+        metrics={missingOutcomes}
+        onStopActive={vi.fn()}
+        stopping={false}
+      />,
+    );
+    expect(within(section).getAllByText("Unavailable").length).toBeGreaterThanOrEqual(3);
+  });
 });

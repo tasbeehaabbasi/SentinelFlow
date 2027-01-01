@@ -41,6 +41,7 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
     switchingScenario,
     actionError,
     policyMode,
+    setPolicyMode,
     metricsCache,
     resultsCache,
     comparedIds,
@@ -162,8 +163,21 @@ export function SimulationCenterPage(_props: SimulationCenterPageProps = {}) {
               </div>
               <div>
                 <dt className="text-zinc-400">Policy mode</dt>
-                <dd className="mt-0.5 font-['IBM_Plex_Mono',monospace] text-zinc-200 uppercase">
-                  {policyMode}
+                <dd className="mt-1 font-['IBM_Plex_Mono',monospace] text-zinc-200 uppercase">
+                  {readOnly ? (
+                    policyMode
+                  ) : (
+                    <select
+                      aria-label="Experiment policy mode"
+                      value={policyMode}
+                      disabled={switchingScenario || Boolean(runningExperiment)}
+                      onChange={(e) => setPolicyMode(e.target.value as "fixed" | "adaptive")}
+                      className="rounded-lg border border-white/20 bg-black px-2 py-1 text-xs text-white uppercase focus:border-[#DCEDFF] focus:outline-none disabled:opacity-50"
+                    >
+                      <option value="fixed">fixed</option>
+                      <option value="adaptive">adaptive</option>
+                    </select>
+                  )}
                 </dd>
               </div>
             </dl>

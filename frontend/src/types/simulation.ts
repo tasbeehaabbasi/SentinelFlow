@@ -153,10 +153,21 @@ export interface ExperimentRecordDto {
   failureReason: string | null;
 }
 
+export interface RequestOutcomesDto {
+  totalRequests: number | null;
+  processedRequests: number | null;
+  rejectedRequests: number | null;
+  throttledRequests: number | null;
+  unavailableServiceRequests: number | null;
+  downstreamFailures: number | null;
+  complete: boolean;
+}
+
 export interface ExperimentResultsDto {
   experiment: ExperimentRecordDto;
   summary: Record<string, unknown> | null;
   restorationStatus: string;
+  requestOutcomes?: RequestOutcomesDto | null;
   metricSummary: {
     totalSamples: number;
     staleSampleCount: number;
@@ -199,5 +210,8 @@ export interface SimulationRunMetricsSummary {
   peakCpuPct: number | null;
   http429Count: number | null;
   http503Count: number | null;
+  downstreamFailures?: number | null;
+  requestOutcomesComplete?: boolean;
   sampleCount: number;
+  truncated?: boolean;
 }

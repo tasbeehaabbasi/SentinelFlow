@@ -2,7 +2,7 @@ import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import { motion } from "framer-motion";
 import type { ConstellationServiceConfig, ConstellationServiceId } from "../../types/constellation";
 import type { MetricSample, ServiceTelemetryState } from "../../services/observabilityApi";
-import { isContinuousSample, newestSample } from "../../services/observabilityApi";
+import { deriveFreshness, isContinuousSample, newestSample } from "../../services/observabilityApi";
 import {
   ActionButton,
   INNER_STAGGER_CONTAINER,
@@ -127,7 +127,10 @@ export function ServiceDashboardSection({
   const primarySource = primary?.source ?? "unavailable";
   const health = HEALTH_META[telemetry.derivedHealth];
 
-  const queueDepth = gw?.queueDepth ?? null;
+  const gwFresh = deriveFreshness(gw) === "fresh";
+  const gwContaminatedByPastExperiment =
+    Boolean(gw && gw.experimentId !== null && isContinuousSample(svc) && !gwFresh);
+  const queueDepth = gw && gwFresh && !gwContaminatedByPastExperiment ? (gw.queueDepth ?? null) : null;
 
   return (
     <section
@@ -197,7 +200,9 @@ export function ServiceDashboardSection({
               {queueDepth !== null ? queueDepth : "—"}
             </span>
           </div>
-          <p className="text-xs text-zinc-400">Current gateway queue</p>
+          <p className="text-xs text-zinc-400">
+            {queueDepth !== null ? "Current gateway queue" : "Live gateway inactive"}
+          </p>
         </SurfaceCard>
 
         {/* Metadata & Freshness Card */}
@@ -213,6 +218,12 @@ export function ServiceDashboardSection({
                   isContinuousSample(primary) ? (primary?.metadata?.unavailable_reason ? "Unavailable" :
                     telemetry.freshness === "fresh" ? "Continuous · fresh" : "Continuous · stale") :
                     telemetry.freshness === "unavailable" ? "Unavailable" : `Recorded · ${freshnessLabel(telemetry.freshness)}`}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-zinc-400">Observed samples</dt>
+              <dd className="mt-0.5 font-['IBM_Plex_Mono',monospace] text-zinc-200 tabular-nums">
+                {`${telemetry.serviceSamples.length} service · ${telemetry.gatewaySamples.length} gateway`}
               </dd>
             </div>
             <div>
@@ -233,7 +244,7 @@ export function ServiceDashboardSection({
         {/* 4 Metric Tiles */}
         <SurfaceCard className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
-            CPU
+            Simulated CPU
           </span>
           <div className="flex items-center justify-between gap-2">
             <p className="service-metric-value mt-3 font-['Space_Grotesk',sans-serif] text-4xl font-medium text-white tabular-nums">
@@ -241,7 +252,7 @@ export function ServiceDashboardSection({
             </p>
             {(service.id === "core_api" || service.id === "query") && <CpuHistory samples={telemetry.serviceSamples} />}
           </div>
-          <p className="mt-1 text-xs text-zinc-400">Service utilization</p>
+          <p className="mt-1 text-xs text-zinc-400">Simulated utilization (0–100%)</p>
         </SurfaceCard>
 
         <SurfaceCard className="service-metric">
@@ -277,17 +288,34 @@ export function ServiceDashboardSection({
         {/* Each service retains its own chart order. Sources follow the metric contract. */}
         {DASHBOARD_CHARTS[service.id].map((key, index) => {
           const chart = CHART_METRICS[key];
-          const source = isContinuousSample(primary) && primary?.source === "service" &&
-            chart.source === "gateway" && key !== "queue" ? "service" : chart.source;
+          const hasValidGateway = telemetry.gatewaySamples.some((sample) => {
+            const val = sample[chart.field];
+            return val !== null && Number.isFinite(val);
+          });
+          const hasValidService = telemetry.serviceSamples.some((sample) => {
+            const val = sample[chart.field];
+            return val !== null && Number.isFinite(val);
+          });
+          const shouldFallbackToService =
+            chart.source === "gateway" &&
+            key !== "queue" &&
+            !hasValidGateway &&
+            (hasValidService || (isContinuousSample(primary) && primary?.source === "service"));
+          const source = shouldFallbackToService ? "service" : chart.source;
+          const chartSamples = source === "gateway" ? telemetry.gatewaySamples : telemetry.serviceSamples;
+          const truncated = source === "gateway" ? telemetry.gatewayHistoryTruncated : telemetry.serviceHistoryTruncated;
+          const coverage = truncated && chartSamples.length > 0
+            ? ` · History truncated (${fmtUtc(chartSamples[0].observedAt)} → ${fmtUtc(chartSamples[chartSamples.length - 1].observedAt)})`
+            : truncated
+              ? " · History may be truncated"
+              : "";
           return (
             <ObservabilityChart
               key={key}
               title={CHART_TITLES[service.id][index] ?? chart.title}
-              subtitle={`${source === chart.source ? chart.subtitle : "Trailing 10s service measurements"}${
-                (source === "gateway" ? telemetry.gatewayHistoryTruncated : telemetry.serviceHistoryTruncated) ? " · History may be truncated" : ""
-              }`}
+              subtitle={`${source === chart.source ? chart.subtitle : "Trailing 10s service measurements"}${coverage}`}
               unit={chart.unit}
-              samples={source === "gateway" ? telemetry.gatewaySamples : telemetry.serviceSamples}
+              samples={chartSamples}
               accessor={(sample: MetricSample) => sample[chart.field]}
               kind={chart.kind}
               linePattern={index === 1 ? "dashed" : index === 2 ? "dotted" : "solid"}

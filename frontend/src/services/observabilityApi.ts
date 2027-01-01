@@ -173,10 +173,11 @@ export async function fetchBackendHealth(
 
 export async function fetchServiceMetrics(
   serviceId: string,
-  options: { source?: "gateway" | "service"; limit?: number; from?: string; signal?: AbortSignal } = {},
+  options: { source?: "gateway" | "service"; scope?: "continuous" | "experiment"; limit?: number; from?: string; signal?: AbortSignal } = {},
 ): Promise<ServiceMetricsResponse> {
   const params = new URLSearchParams();
   if (options.source) params.set("source", options.source);
+  if (options.scope) params.set("scope", options.scope);
   if (options.from) params.set("from", options.from);
   params.set("limit", String(options.limit ?? 120));
 
@@ -189,8 +190,13 @@ export async function fetchServiceMetrics(
   return (await response.json()) as ServiceMetricsResponse;
 }
 
-export async function fetchLatestServiceMetrics(signal?: AbortSignal): Promise<MetricSample[]> {
-  const response = await fetch("/api/v1/metrics/latest?limit=100", { signal });
+export async function fetchLatestServiceMetrics(
+  signal?: AbortSignal,
+  options: { scope?: "continuous" | "experiment" } = {},
+): Promise<MetricSample[]> {
+  const params = new URLSearchParams({ limit: "100" });
+  if (options.scope) params.set("scope", options.scope);
+  const response = await fetch(`/api/v1/metrics/latest?${params.toString()}`, { signal });
   if (!response.ok) throw new Error(await parseErrorMessage(response));
   const body = await response.json() as { samples?: MetricSample[] };
   if (!Array.isArray(body.samples)) throw new Error("Invalid latest metrics response.");

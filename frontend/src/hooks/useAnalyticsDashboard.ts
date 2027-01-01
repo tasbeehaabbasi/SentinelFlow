@@ -64,7 +64,7 @@ export function useAnalyticsDashboard() {
       const requests = selectedExperimentId === "latest-window"
         ? [
           fetchServiceMetrics(service.backendServiceId, { source: "gateway", limit: 120, signal }),
-          fetchServiceMetrics(service.backendServiceId, { source: "service", limit: 120, signal }),
+          fetchServiceMetrics(service.backendServiceId, { source: "service", scope: "continuous", limit: 120, signal }),
         ]
         : [getExperimentMetrics(selectedExperimentId, { serviceId: service.backendServiceId, limit: 5000, signal })];
       const [rows, result] = await Promise.allSettled([
