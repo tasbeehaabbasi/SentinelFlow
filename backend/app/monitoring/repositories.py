@@ -28,6 +28,7 @@ MAX_LIST_LIMIT = 5000
 DEFAULT_EXPERIMENTS_LIMIT = 50
 MAX_EXPERIMENTS_LIMIT = 500
 VALID_METRIC_SOURCES = frozenset({"gateway", "service"})
+VALID_TELEMETRY_SCOPES = frozenset({"continuous", "experiment"})
 
 
 class ExperimentNotFoundError(Exception):
@@ -253,17 +254,24 @@ class MetricSampleRepository:
         limit: int = DEFAULT_LIST_LIMIT,
         service_id: Optional[UUID] = None,
         source: Optional[str] = None,
+        scope: Optional[str] = None,
     ) -> List[MetricSampleRecord]:
         checked_limit = _validate_limit(limit)
         checked_from, checked_to = _validate_range(from_, to)
         if source is not None and source not in VALID_METRIC_SOURCES:
             raise ValueError(f"source must be one of {sorted(VALID_METRIC_SOURCES)}")
+        if scope is not None and scope not in VALID_TELEMETRY_SCOPES:
+            raise ValueError(f"scope must be one of {sorted(VALID_TELEMETRY_SCOPES)}")
         if service_id is not None:
             _validate_uuid(service_id, "service_id")
 
         clauses = [f"{column} = $1"]
         args: List[Any] = [subject_id]
         idx = 2
+        if scope == "continuous":
+            clauses.append("experiment_id IS NULL")
+        elif scope == "experiment":
+            clauses.append("experiment_id IS NOT NULL")
         if service_id is not None:
             clauses.append(f"service_id = ${idx}")
             args.append(service_id)
@@ -285,12 +293,14 @@ class MetricSampleRepository:
         sql = (
             f"SELECT {_SELECT_COLUMNS} FROM public.metric_samples "
             f"WHERE {' AND '.join(clauses)} "
-            f"ORDER BY observed_at ASC, id ASC "
+            f"ORDER BY observed_at DESC, id DESC "
             f"LIMIT ${idx}"
         )
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(sql, *args)
-        return [_row_to_record(row) for row in rows]
+        records = [_row_to_record(row) for row in rows]
+        records.reverse()
+        return records
 
     async def list_by_experiment(
         self,
@@ -320,6 +330,7 @@ class MetricSampleRepository:
         limit: int = DEFAULT_LIST_LIMIT,
         *,
         source: Optional[str] = None,
+        scope: Optional[str] = None,
     ) -> List[MetricSampleRecord]:
         return await self._list_by_column(
             "service_id",
@@ -328,6 +339,7 @@ class MetricSampleRepository:
             to=to,
             limit=limit,
             source=source,
+            scope=scope,
         )
 
     async def list_latest(
@@ -335,6 +347,7 @@ class MetricSampleRepository:
         *,
         experiment_id: Optional[UUID] = None,
         source: Optional[str] = None,
+        scope: Optional[str] = None,
         limit: int = DEFAULT_LIST_LIMIT,
     ) -> List[MetricSampleRecord]:
         checked_limit = _validate_limit(limit)
@@ -342,6 +355,8 @@ class MetricSampleRepository:
             _validate_uuid(experiment_id, "experiment_id")
         if source is not None and source not in VALID_METRIC_SOURCES:
             raise ValueError(f"source must be one of {sorted(VALID_METRIC_SOURCES)}")
+        if scope is not None and scope not in VALID_TELEMETRY_SCOPES:
+            raise ValueError(f"scope must be one of {sorted(VALID_TELEMETRY_SCOPES)}")
 
         clauses: List[str] = []
         args: List[Any] = []
@@ -350,6 +365,10 @@ class MetricSampleRepository:
             clauses.append(f"experiment_id = ${idx}")
             args.append(experiment_id)
             idx += 1
+        elif scope == "continuous":
+            clauses.append("experiment_id IS NULL")
+        elif scope == "experiment":
+            clauses.append("experiment_id IS NOT NULL")
         if source is not None:
             clauses.append(f"source = ${idx}")
             args.append(source)

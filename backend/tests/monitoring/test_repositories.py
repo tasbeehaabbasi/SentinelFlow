@@ -298,7 +298,8 @@ async def test_repository_list_converts_decimal_and_decodes_jsonb():
             "metadata": {"decoded": True},
         },
     ]
-    conn = _FakeConnection(rows=rows)
+    # DB returns newest first (ORDER BY observed_at DESC, id DESC); repository reverses to ASC.
+    conn = _FakeConnection(rows=list(reversed(rows)))
     repo = MetricSampleRepository(_FakePool(conn))
 
     by_exp = await repo.list_by_experiment(exp_id, from_=_utc(-5), to=_utc(10), limit=500)
@@ -315,7 +316,7 @@ async def test_repository_list_converts_decimal_and_decodes_jsonb():
     assert "experiment_id = $1" in sql_exp
     assert "observed_at >= $2" in sql_exp
     assert "observed_at <= $3" in sql_exp
-    assert "ORDER BY observed_at ASC" in sql_exp
+    assert "ORDER BY observed_at DESC, id DESC" in sql_exp
     assert args_exp == (exp_id, _utc(-5), _utc(10), 500)
 
     by_svc = await repo.list_by_service(svc_id)

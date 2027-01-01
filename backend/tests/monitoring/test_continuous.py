@@ -159,3 +159,113 @@ async def test_collection_stops_on_persistence_failure():
     ))
     with pytest.raises(RuntimeError, match="persistence reported a failure"):
         await collect_continuously(None, asyncio.Event(), SimpleNamespace(is_closed=lambda: False), sink=sink)
+
+
+@pytest.mark.asyncio
+async def test_repository_scope_isolates_continuous_and_experiment_samples():
+    from app.monitoring.repositories import MetricSampleRepository
+
+    captured = []
+
+    class FakeConn:
+        async def fetch(self, sql, *args):
+            captured.append((sql, args))
+            return []
+
+    class FakePool:
+        def acquire(self):
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def _ctx():
+                yield FakeConn()
+
+            return _ctx()
+
+    repo = MetricSampleRepository(FakePool())
+    svc_id = service_id_for_key("identity")
+    await repo.list_by_service(svc_id, scope="continuous")
+    await repo.list_by_service(svc_id, scope="experiment")
+    await repo.list_latest(scope="continuous")
+    await repo.list_latest(scope="experiment")
+
+    assert "experiment_id IS NULL" in captured[0][0]
+    assert "experiment_id IS NOT NULL" in captured[1][0]
+    assert "experiment_id IS NULL" in captured[2][0]
+    assert "experiment_id IS NOT NULL" in captured[3][0]
+
+    with pytest.raises(ValueError, match="scope must be one of"):
+        await repo.list_by_service(svc_id, scope="invalid")
+    with pytest.raises(ValueError, match="scope must be one of"):
+        await repo.list_latest(scope="invalid")
+
+
+@pytest.mark.asyncio
+async def test_list_by_column_queries_newest_desc_and_returns_ascending():
+    from datetime import timedelta
+    from app.monitoring.repositories import MetricSampleRepository
+
+    t0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+    svc_id = service_id_for_key("identity")
+    # Simulate DB rows returned in DESC order (newest first, capped at limit=2)
+    db_rows_desc = [
+        {
+            "id": 3,
+            "experiment_id": None,
+            "service_id": svc_id,
+            "source": "service",
+            "observed_at": t0 + timedelta(seconds=20),
+            "window_start": None,
+            "window_end": None,
+            "cpu": 15.0,
+            "latency_ms": None,
+            "rps": 0.0,
+            "error_rate": None,
+            "queue_depth": None,
+            "sample_count": 0,
+            "is_stale": False,
+            "metadata": {"collection_mode": "continuous"},
+        },
+        {
+            "id": 2,
+            "experiment_id": None,
+            "service_id": svc_id,
+            "source": "service",
+            "observed_at": t0 + timedelta(seconds=10),
+            "window_start": None,
+            "window_end": None,
+            "cpu": 12.0,
+            "latency_ms": None,
+            "rps": 0.0,
+            "error_rate": None,
+            "queue_depth": None,
+            "sample_count": 0,
+            "is_stale": False,
+            "metadata": {"collection_mode": "continuous"},
+        },
+    ]
+    captured_sql = []
+
+    class FakeConn:
+        async def fetch(self, sql, *args):
+            captured_sql.append((sql, args))
+            return db_rows_desc
+
+    class FakePool:
+        def acquire(self):
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def _ctx():
+                yield FakeConn()
+
+            return _ctx()
+
+    repo = MetricSampleRepository(FakePool())
+    result = await repo.list_by_service(svc_id, limit=2, scope="continuous")
+
+    assert "ORDER BY observed_at DESC, id DESC" in captured_sql[0][0]
+    assert [r.observed_at for r in result] == [
+        t0 + timedelta(seconds=10),
+        t0 + timedelta(seconds=20),
+    ]

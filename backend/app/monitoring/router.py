@@ -41,6 +41,7 @@ from app.monitoring.repositories import (
     MAX_EXPERIMENTS_LIMIT,
     MAX_LIST_LIMIT,
     VALID_METRIC_SOURCES,
+    VALID_TELEMETRY_SCOPES,
 )
 from app.gateway.policy import PolicyProposal, validate_policy_proposal
 
@@ -1049,6 +1050,7 @@ def create_monitoring_router() -> APIRouter:
         request: Request,
         experimentId: Optional[str] = Query(default=None),
         source: Optional[str] = Query(default=None),
+        scope: Optional[str] = Query(default=None),
         limit: Optional[int] = Query(default=None),
     ) -> JSONResponse:
         metric_repo = _require_repo(request, "metric_repository", "Metric repository")
@@ -1058,10 +1060,19 @@ def create_monitoring_router() -> APIRouter:
             raise MonitoringApiError(
                 400, "VALIDATION_ERROR", "Invalid metric source.", details={"field": "source"}
             )
+        if scope is not None and scope not in VALID_TELEMETRY_SCOPES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid telemetry scope.", details={"field": "scope"}
+            )
 
-        samples = await metric_repo.list_latest(
-            experiment_id=exp_id, source=source, limit=checked_limit
-        )
+        latest_kwargs: Dict[str, Any] = {
+            "experiment_id": exp_id,
+            "source": source,
+            "limit": checked_limit,
+        }
+        if scope is not None:
+            latest_kwargs["scope"] = scope
+        samples = await metric_repo.list_latest(**latest_kwargs)
         sink = getattr(request.app.state, "persistence_sink", None)
         completeness = _build_samples_completeness(
             samples,
@@ -1087,6 +1098,7 @@ def create_monitoring_router() -> APIRouter:
         from_: Optional[str] = Query(default=None, alias="from"),
         to: Optional[str] = Query(default=None),
         source: Optional[str] = Query(default=None),
+        scope: Optional[str] = Query(default=None),
         limit: Optional[int] = Query(default=None),
     ) -> JSONResponse:
         service_repo = _require_repo(request, "service_repository", "Service repository")
@@ -1098,6 +1110,10 @@ def create_monitoring_router() -> APIRouter:
             raise MonitoringApiError(
                 400, "VALIDATION_ERROR", "Invalid metric source.", details={"field": "source"}
             )
+        if scope is not None and scope not in VALID_TELEMETRY_SCOPES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid telemetry scope.", details={"field": "scope"}
+            )
 
         service = await service_repo.get_by_id(svc_id)
         if service is None:
@@ -1105,13 +1121,15 @@ def create_monitoring_router() -> APIRouter:
                 404, "SERVICE_NOT_FOUND", "Service not found.", details={"serviceId": str(svc_id)}
             )
 
-        samples = await metric_repo.list_by_service(
-            svc_id,
-            from_=from_dt,
-            to=to_dt,
-            limit=checked_limit,
-            source=source,
-        )
+        service_kwargs: Dict[str, Any] = {
+            "from_": from_dt,
+            "to": to_dt,
+            "limit": checked_limit,
+            "source": source,
+        }
+        if scope is not None:
+            service_kwargs["scope"] = scope
+        samples = await metric_repo.list_by_service(svc_id, **service_kwargs)
         sink = getattr(request.app.state, "persistence_sink", None)
         completeness = _build_samples_completeness(
             samples,
