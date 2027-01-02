@@ -109,9 +109,6 @@ export function ServicesPage({
             actions={
               <>
                 <StatusBadge tone={healthTone} label={healthLabel} />
-                <ActionButton type="button" aria-haspopup="dialog" onClick={() => setConstellationOpen(true)}>
-                  Service constellation
-                </ActionButton>
                 <ActionButton accent type="button" onClick={refresh} disabled={refreshing}>
                   {refreshing ? "Refreshing…" : "Refresh"}
                 </ActionButton>
@@ -136,10 +133,10 @@ export function ServicesPage({
                   aria-selected={isSelected}
                   data-service-pill={svc.id}
                   onClick={() => handleSelectService(svc.id)}
-                  className={`cursor-pointer rounded-full border px-4 py-2 font-['IBM_Plex_Mono',monospace] text-xs transition-all focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF] ${
+                  className={`cursor-pointer border-b-2 px-3 py-1.5 font-['IBM_Plex_Mono',monospace] text-xs transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF] ${
                     isSelected
-                      ? "border-[#DCEDFF] bg-[#DCEDFF] font-medium text-black shadow-[0_0_16px_rgba(140,192,255,0.22)]"
-                      : "border-white/25 bg-[#0a0a0ce6] text-white hover:border-[#DCEDFF]/55"
+                      ? "border-[#DCEDFF] bg-white/[0.05] font-medium text-white"
+                      : "border-transparent text-zinc-400 hover:border-white/25 hover:text-white"
                   }`}
                 >
                   {svc.displayName}

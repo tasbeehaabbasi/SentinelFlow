@@ -1,339 +1,85 @@
-import { ArrowUp, ArrowUpRight } from "lucide-react";
-import { motion, useReducedMotion } from "framer-motion";
-import {
-  ActionButton,
-  EyebrowLabel,
-  INNER_STAGGER_CONTAINER,
-  ScrollRevealSection,
-  SurfaceCard,
-  WordReveal,
-} from "../components/ui/InnerPagePrimitives";
-import { CONSTELLATION_SERVICES } from "../types/constellation";
-import { OverviewRuntimeIndicators } from "../components/overview/OverviewRuntimeIndicators";
-
-const PRIORITY_LABEL: Record<string, string> = {
-  critical: "Critical priority",
-  normal: "Normal priority",
-  background: "Background priority",
-};
-
-const RESPONSE_STAGES = [
-  {
-    name: "Watch",
-    sentence: "Tracks live request rate, response time, processor load, errors and queue depth across every service.",
-  },
-  {
-    name: "Anticipate",
-    sentence: "Estimates near-term degradation risk from recent conditions without altering traffic on its own.",
-  },
-  {
-    name: "Adjust",
-    sentence: "Lowers rate limits within configured bounds when risk rises, keeping critical paths responsive.",
-  },
-  {
-    name: "Recover",
-    sentence: "Raises limits step by step once conditions settle, rather than snapping back all at once.",
-  },
-] as const;
-
-const SURGE_STAGES = [
-  {
-    step: "01",
-    title: "Requests climb",
-    detail: "Incoming traffic accelerates beyond steady-state demand.",
-    level: 40,
-  },
-  {
-    step: "02",
-    title: "Queues grow",
-    detail: "Requests wait in the priority queue as downstream capacity fills.",
-    level: 68,
-  },
-  {
-    step: "03",
-    title: "Risk rises",
-    detail: "Rising latency and queue depth signal growing degradation risk.",
-    level: 88,
-  },
-  {
-    step: "04",
-    title: "Limits tighten",
-    detail: "The gateway steps down rate limits within bounds to protect active services.",
-    level: 52,
-  },
-  {
-    step: "05",
-    title: "Limits ease back",
-    detail: "As pressure clears, limits gradually return toward baseline.",
-    level: 26,
-  },
-] as const;
-
-const CONTROL_CARDS = [
-  {
-    title: "Bounded changes",
-    detail:
-      "Every rate adjustment stays inside explicit minimum and maximum limits with cooldown intervals between changes.",
-  },
-  {
-    title: "Recorded history",
-    detail:
-      "Proposals, validations, applied limits, and experiment metrics are logged so every decision can be inspected.",
-  },
-  {
-    title: "No guessing when data is missing",
-    detail:
-      "When telemetry is unavailable or stale, SentinelFlow holds the current policy rather than inventing values.",
-  },
-] as const;
+import { ArrowUpRight } from "lucide-react";
+import { ActionButton } from "../components/ui/InnerPagePrimitives";
 
 export interface OverviewPageProps {
   onNavigate?: (href: string) => void;
   active?: boolean;
+  ready?: boolean;
 }
 
-export function OverviewPage({ onNavigate, active = true }: OverviewPageProps = {}) {
-  const reduced = useReducedMotion();
-  const canAnimate = typeof IntersectionObserver !== "undefined" && !reduced;
-
-  const scrollToTop = () => {
-    if (typeof window === "undefined") return;
-    const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    window.scrollTo({ top: 0, behavior: prefersReduced ? "auto" : "smooth" });
-  };
+export function OverviewPage({ onNavigate, ready = true }: OverviewPageProps = {}) {
+  const revealClass = ready
+    ? "opacity-100 translate-y-0"
+    : "opacity-0 translate-y-3 pointer-events-none";
 
   return (
     <div
       id="ov"
       aria-label="SentinelFlow Overview"
-      className="relative z-10 mx-auto max-w-[1180px] px-4 pb-20 font-['IBM_Plex_Sans',system-ui,sans-serif] text-[15px] leading-[1.65] text-zinc-200 sm:px-6"
+      className="pointer-events-none relative z-20 flex h-[100dvh] w-full flex-col overflow-hidden px-6 font-['Manrope',system-ui,sans-serif] text-[#F1F2F3] sm:px-12 lg:px-16"
     >
-      {/* 1. Opening + Problem */}
-      <header className="max-w-[780px] pt-[12vh] pb-16">
-        <EyebrowLabel>SentinelFlow</EyebrowLabel>
-        <h1 className="mt-2.5 font-['Space_Grotesk',sans-serif] text-[26px] leading-[1.15] font-medium tracking-[-0.02em] text-white sm:text-[36px]">
-          <WordReveal text="Traffic spikes shouldn’t take your services down." />
-        </h1>
-        <p className="mt-5 max-w-[62ch] text-base leading-[1.7] text-zinc-300 sm:text-lg">
-          A sudden rush of requests can fill queues, slow responses and leave
-          users waiting, while a fixed limit carries on as if nothing changed.
-          SentinelFlow is an API gateway that watches how your services are
-          coping, estimates the risk of trouble ahead and adjusts traffic
-          limits within bounds you can trust. Every decision is recorded, so you
-          can see what changed and why.
-        </p>
-      </header>
-
-      <OverviewRuntimeIndicators active={active} />
-
-      {/* 3. How it responds — Watch -> Anticipate -> Adjust -> Recover as one connected line */}
-      <ScrollRevealSection aria-label="How It Responds" className="border-t border-white/10 pt-16 pb-16">
-        <EyebrowLabel>How it responds</EyebrowLabel>
-        <h2 className="mt-2.5 font-['Space_Grotesk',sans-serif] text-[26px] leading-[1.15] font-medium tracking-[-0.02em] text-white sm:text-[36px]">
-          <WordReveal text="Watch, anticipate, adjust, recover." />
-        </h2>
-
-        <div className="relative mt-10">
-          {/* Self-drawing horizontal connector line on desktop */}
-          {canAnimate ? (
-            <motion.div
-              aria-hidden="true"
-              initial={{ scaleX: 0 }}
-              whileInView={{ scaleX: 1 }}
-              viewport={{ once: true, amount: 0.3 }}
-              transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-              style={{ transformOrigin: "left" }}
-              className="pointer-events-none absolute top-3.5 right-6 left-6 hidden h-[1px] bg-gradient-to-r from-white/30 via-white/60 to-white/25 lg:block"
-            />
-          ) : (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute top-3.5 right-6 left-6 hidden h-[1px] bg-gradient-to-r from-white/30 via-white/60 to-white/25 lg:block"
-            />
-          )}
-          <ol className="grid grid-cols-1 gap-8 lg:grid-cols-4 lg:gap-6">
-            {RESPONSE_STAGES.map((stage, index) => (
-              <li key={stage.name} className="relative min-w-0 pl-7 lg:pl-0 lg:pt-8">
-                {/* Vertical connector on mobile/tablet */}
-                {index < RESPONSE_STAGES.length - 1 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-5 bottom-[-2rem] left-[11px] w-[1px] bg-white/20 lg:hidden"
-                  />
-                )}
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 left-1.5 h-3 w-3 rounded-full border border-white bg-black lg:top-2 lg:left-0"
-                />
-                <div className="flex items-baseline gap-2">
-                  <span className="font-['IBM_Plex_Mono',monospace] text-[11px] text-zinc-400">
-                    0{index + 1}
-                  </span>
-                  <h3 className="font-['Space_Grotesk',sans-serif] text-xl font-medium text-white">
-                    {stage.name}
-                  </h3>
-                </div>
-                <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-                  {stage.sentence}
-                </p>
-              </li>
-            ))}
-          </ol>
-        </div>
-      </ScrollRevealSection>
-
-      {/* 4. During a surge — readable 5-stage illustration with travelling light pulse, no scroll-jacking */}
-      <ScrollRevealSection aria-label="During a Surge" className="border-t border-white/10 pt-16 pb-16">
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <EyebrowLabel>During a surge</EyebrowLabel>
-              <h2 className="mt-2.5 font-['Space_Grotesk',sans-serif] text-[26px] leading-[1.15] font-medium tracking-[-0.02em] text-white sm:text-[36px]">
-                <WordReveal text="How traffic pressure is absorbed" />
-              </h2>
-            </div>
-            <span className="rounded-full border border-white/20 bg-black/70 px-3 py-1 font-['IBM_Plex_Mono',monospace] text-[10px] tracking-[0.14em] text-zinc-300 uppercase">
-              Illustration
-            </span>
-          </div>
-
-          <p className="mt-3 max-w-[62ch] text-sm text-zinc-400">
-            Each stage below shows how SentinelFlow responds across a demand spike
-            without locking or hijacking page scroll.
-          </p>
-
-          <div className="mt-8 grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-4">
-          {SURGE_STAGES.map((stage) => (
-            <div
-              key={stage.step}
-              className="flex min-w-0 flex-col justify-between rounded-2xl border border-white/12 bg-[#0a0a0ce6] p-4"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-['IBM_Plex_Mono',monospace] text-[11px] text-zinc-400">
-                    {stage.step}
-                  </span>
-                  <span className="h-1.5 w-12 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
-                    <span
-                      className="block h-full rounded-full bg-white/80"
-                      style={{ width: `${stage.level}%` }}
-                    />
-                  </span>
-                </div>
-                <h3 className="mt-3 font-['Space_Grotesk',sans-serif] text-lg font-medium text-white">
-                  {stage.title}
-                </h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                  {stage.detail}
-                </p>
-              </div>
-            </div>
-          ))}
-          </div>
-        </div>
-      </ScrollRevealSection>
-
-      {/* 5. What gets protected first — simple priority rows */}
-      <ScrollRevealSection aria-label="What Gets Protected First" className="border-t border-white/10 pt-16 pb-16">
-        <EyebrowLabel>What gets protected first</EyebrowLabel>
-        <h2 className="mt-2.5 font-['Space_Grotesk',sans-serif] text-[26px] leading-[1.15] font-medium tracking-[-0.02em] text-white sm:text-[36px]">
-          <WordReveal text="Priority order across five services" />
-        </h2>
-        <p className="mt-3 max-w-[62ch] text-sm text-zinc-400">
-          When capacity tightens, critical services keep priority in the shared
-          queue ahead of normal and background workloads. Select any service to
-          inspect its live dashboard.
-        </p>
-
-        <ul className="mt-8 divide-y divide-white/12 border-y border-white/12">
-          {CONSTELLATION_SERVICES.map((svc) => (
-            <li key={svc.id}>
-              <button
-                type="button"
-                onClick={() => onNavigate?.(`/services?service=${svc.id}`)}
-                aria-label={`Open Services for ${svc.displayName}`}
-                className="group flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 px-2 py-4 text-left transition-colors hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-1 focus-visible:outline-white sm:px-4"
-              >
-                <div className="min-w-0">
-                  <span className="font-['Space_Grotesk',sans-serif] text-lg font-medium text-white">
-                    {svc.displayName}
-                  </span>
-                  <span className="mt-0.5 block text-xs text-zinc-400">
-                    {svc.responsibility}
-                  </span>
-                </div>
-                <div className="flex items-center gap-4">
-                  <span className="font-['IBM_Plex_Mono',monospace] text-xs text-zinc-300">
-                    {PRIORITY_LABEL[svc.priority] ?? svc.priority}
-                  </span>
-                  <span className="font-['IBM_Plex_Mono',monospace] text-xs text-zinc-400 tabular-nums">
-                    {svc.baselineRps} RPS baseline
-                  </span>
-                  <ArrowUpRight
-                    className="h-4 w-4 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-white"
-                    aria-hidden="true"
-                  />
-                </div>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </ScrollRevealSection>
-
-      {/* 6. You stay in control — three cards */}
-      <ScrollRevealSection aria-label="You Stay in Control" className="border-t border-white/10 pt-16 pb-16">
-        <EyebrowLabel>You stay in control</EyebrowLabel>
-        <h2 className="mt-2.5 font-['Space_Grotesk',sans-serif] text-[26px] leading-[1.15] font-medium tracking-[-0.02em] text-white sm:text-[36px]">
-          <WordReveal text="Predictable boundaries at every step" />
-        </h2>
-
-        {typeof IntersectionObserver !== "undefined" ? (
-          <motion.div
-            variants={INNER_STAGGER_CONTAINER}
-            initial="hidden"
-            whileInView="visible"
-            viewport={{ once: true, amount: 0.12 }}
-            className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3"
+      {/* Top header with intentional breathing room */}
+      <nav
+        aria-label="Homepage navigation"
+        className={`pointer-events-auto flex items-center justify-between pt-10 pb-2 transition-all duration-700 ease-out ${revealClass}`}
+      >
+        {/* Seamless SentinelFlow wordmark (no dot) with custom orbital flow O */}
+        <div
+          aria-label="SentinelFlow"
+          className="inline-flex items-baseline font-['Bricolage_Grotesque',sans-serif] text-[19px] tracking-[-0.03em] select-none"
+        >
+          <span className="font-medium text-[#F1F2F3]">SentinelFl</span>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 18 18"
+            className="mx-[0.5px] h-[0.76em] w-[0.76em] translate-y-[0.04em] text-[#DCEDFF]"
+            fill="none"
           >
-            {CONTROL_CARDS.map((card) => (
-              <SurfaceCard key={card.title}>
-                <h3 className="font-['Space_Grotesk',sans-serif] text-xl font-medium text-white">
-                  {card.title}
-                </h3>
-                <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
-                  {card.detail}
-                </p>
-              </SurfaceCard>
-            ))}
-          </motion.div>
-        ) : (
-          <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3">
-            {CONTROL_CARDS.map((card) => (
-              <SurfaceCard key={card.title} asMotion={false}>
-                <h3 className="font-['Space_Grotesk',sans-serif] text-xl font-medium text-white">
-                  {card.title}
-                </h3>
-                <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
-                  {card.detail}
-                </p>
-              </SurfaceCard>
-            ))}
-          </div>
-        )}
-      </ScrollRevealSection>
-
-      {/* 7. Closing + 8. Footer line */}
-      <ScrollRevealSection aria-label="Explore the Network" className="border-t border-white/10 pt-14">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <ActionButton type="button" onClick={scrollToTop}>
-            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Explore the network</span>
-          </ActionButton>
-          <p className="font-['IBM_Plex_Mono',monospace] text-xs text-zinc-500">
-            Demonstration environment with simulated services.
-          </p>
+            <circle cx="9" cy="9" r="6.8" stroke="currentColor" strokeWidth="1.5" strokeDasharray="34 9" strokeLinecap="round" />
+            <circle cx="14.2" cy="5.2" r="1.4" fill="currentColor" />
+          </svg>
+          <span className="font-light text-[#DCEDFF]">w</span>
         </div>
-      </ScrollRevealSection>
+
+        <button
+          type="button"
+          onClick={() => onNavigate?.("/about")}
+          className="cursor-pointer border-0 bg-transparent p-0 font-['IBM_Plex_Mono',monospace] text-xs tracking-[0.12em] text-[#B2B5BA] transition-colors hover:text-[#F1F2F3] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
+        >
+          About
+        </button>
+      </nav>
+
+      {/* Single-screen hero — left editorial typography, right free-standing 3D network */}
+      <header className="grid flex-1 grid-cols-1 items-center gap-6 lg:grid-cols-12">
+        <div
+          className={`pointer-events-auto lg:col-span-5 transition-all duration-700 delay-150 ease-out ${revealClass}`}
+        >
+          <h1 className="font-['Bricolage_Grotesque',sans-serif] text-[38px] leading-[1.06] font-medium tracking-[-0.03em] text-[#F1F2F3] sm:text-[54px]">
+            Intelligent
+            <br />
+            infrastructure,
+            <br />
+            built to adapt.
+          </h1>
+          <p className="mt-5 max-w-[38ch] text-[15px] leading-[1.6] text-[#B2B5BA]">
+            Monitor services, anticipate degradation and manage API traffic
+            through an adaptive gateway.
+          </p>
+          <div className="mt-8">
+            <ActionButton
+              accent
+              type="button"
+              onClick={() => onNavigate?.("/services")}
+            >
+              <span>Enter platform</span>
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </ActionButton>
+          </div>
+        </div>
+        {/* Right region intentionally free-standing for the existing 3D network */}
+        <div className="hidden lg:col-span-7 lg:block" aria-hidden="true" />
+      </header>
     </div>
   );
 }
