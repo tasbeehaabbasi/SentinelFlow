@@ -1,35 +1,65 @@
 @import "tailwindcss";
 
 @theme {
-  --color-void: #03060C;
-  --color-surface: #0A1220;
-  --color-starlight: #EAF2FF;
-  --color-accent: #9FD0FF;
-  --color-identity: #FF5F7A;
-  --color-core-api: #FFB347;
-  --color-query: #43E8B0;
-  --color-worker: #4AA8FF;
-  --color-heavy-compute: #C58BFF;
-  --color-warning: #FFE66D;
-  --color-danger: #FF2938;
-  --color-node-accent: #DCEDFF;
-  --color-node-glow: #8CC0FF;
+  --color-void: #050607;
+  --color-surface: rgba(37, 40, 43, 0.76);
+  --color-surface-secondary: rgba(48, 51, 55, 0.62);
+  --color-surface-elevated: rgba(65, 68, 72, 0.70);
+  --color-surface-deep: rgba(8, 9, 11, 0.88);
+  --color-border-subtle: rgba(210, 215, 220, 0.20);
+  --color-starlight: #eaf2ff;
+  --color-ink: #f1f2f3;
+  --color-ink-secondary: #b2b5ba;
+  --color-ink-muted: #858a91;
+  --color-accent: #9fd0ff;
+  --color-identity: #ff5f7a;
+  --color-core-api: #ffb347;
+  --color-query: #43e8b0;
+  --color-worker: #4aa8ff;
+  --color-heavy-compute: #c58bff;
+  --color-warning: #ffe66d;
+  --color-danger: #ff2938;
+  --color-node-accent: #dcedff;
+  --color-node-glow: #8cc0ff;
 }
 
 html {
-  background-color: #000000;
-  color: #f2f2f2;
-  font-family: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  background-color: #050607;
+  color: #f1f2f3;
+  font-family: "Manrope", system-ui, -apple-system, sans-serif;
   scroll-behavior: smooth;
 }
 
 body {
   margin: 0;
-  background-color: #000000;
-  color: #f2f2f2;
+  background-color: #050607;
+  color: #f1f2f3;
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Expressive editorial typography system */
+.font-\[\'Space_Grotesk\'\,sans-serif\],
+.font-\[\'Sora\'\,sans-serif\],
+.font-\[\'Geist\'\,sans-serif\] {
+  font-family: "Bricolage Grotesque", system-ui, sans-serif;
+}
+
+.font-\[\'IBM_Plex_Sans\'\,system-ui\,sans-serif\],
+.font-\[\'Geist\'\,system-ui\,sans-serif\] {
+  font-family: "Manrope", system-ui, -apple-system, sans-serif;
+}
+
+.font-\[\'IBM_Plex_Mono\'\,monospace\],
+.font-\[\'Geist_Mono\'\,monospace\] {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Subtle dark scrollbars for operational tables & overlays */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(220, 237, 255, 0.18) transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {

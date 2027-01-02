@@ -4,6 +4,7 @@ import { useReducedMotion } from "framer-motion";
 
 export type NeuralRoute =
   | "/"
+  | "/about"
   | "/services"
   | "/experiments"
   | "/predictions"
@@ -38,6 +39,7 @@ interface NeuralNetworkCanvasProps {
   onSelectRoute: (route: NeuralRoute) => void;
   onFlyInComplete: () => void;
   onZoomOutComplete?: () => void;
+  onIntroComplete?: () => void;
   /** True once the inner page overlay is visibly covering the network. */
   overlayVisible: boolean;
 }
@@ -253,6 +255,7 @@ export function NeuralNetworkCanvas({
   onSelectRoute,
   onFlyInComplete,
   onZoomOutComplete,
+  onIntroComplete,
   overlayVisible,
 }: NeuralNetworkCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -277,6 +280,9 @@ export function NeuralNetworkCanvas({
   const onZoomOutCompleteRef = useRef(onZoomOutComplete);
   onZoomOutCompleteRef.current = onZoomOutComplete;
 
+  const onIntroCompleteRef = useRef(onIntroComplete);
+  onIntroCompleteRef.current = onIntroComplete;
+
   const hovRef = useRef<number>(0);
   const skipRef = useRef<boolean>(prefersReducedMotion || skipInitialFlyIn);
   const loopControlRef = useRef<{ ensureRunning: () => void }>({
@@ -294,11 +300,17 @@ export function NeuralNetworkCanvas({
     } catch {
       ctx = null;
     }
-    if (!ctx) return;
+    if (!ctx) {
+      onIntroCompleteRef.current?.();
+      return;
+    }
 
     const rand = createSeededRng(1337);
     const dot = createDotSprite();
-    if (!dot) return;
+    if (!dot) {
+      onIntroCompleteRef.current?.();
+      return;
+    }
 
     const K: RuntimeCluster[] = NEURAL_CLUSTERS.map((def) => {
       const P: Array<[number, number, number, number]> = [];
@@ -393,6 +405,10 @@ export function NeuralNetworkCanvas({
       ? K.find((k) => k.route === activeRouteRef.current) ?? null
       : null;
     let flyInNotified = initialOpen && skipInitialFlyIn;
+    let introNotified = initialOpen || skipRef.current || prefersReducedMotion;
+    if (introNotified) {
+      onIntroCompleteRef.current?.();
+    }
     let lastInnerDrawMs = 0;
     const t0 = performance.now();
 
@@ -556,6 +572,10 @@ export function NeuralNetworkCanvas({
       const el = (ms - introDoneAt) / 1000;
       const boot = skipRef.current ? 1 : Math.min(1, el / 3.2);
       const grow = 1 - Math.pow(1 - boot, 3);
+      if (!introNotified && boot >= 1) {
+        introNotified = true;
+        onIntroCompleteRef.current?.();
+      }
 
       ctx!.setTransform(d, 0, 0, d, 0, 0);
       ctx!.globalCompositeOperation = "source-over";
@@ -638,9 +658,11 @@ export function NeuralNetworkCanvas({
       const b = pit * (1 - e * 0.72) + Math.cos(t * 0.07) * 0.03 * e;
       const cb = Math.cos(b);
       const sb = Math.sin(b);
-      const S = Math.min(W / 19, H / 11.5);
+      const homeScale = W >= 1024 ? 1 - 0.30 * (1 - e) : 1;
+      const S = Math.min(W / 19, H / 11.5) * homeScale;
       const F = S * 20;
 
+      const homeRightShift = W >= 1024 ? W * 0.20 * (1 - e) : 0;
       const pr = (x: number, y: number, z: number): ProjPt => {
         const dx = x - tx;
         const dy = y - ty;
@@ -649,7 +671,7 @@ export function NeuralNetworkCanvas({
         const q = dist - (dy * sb + z1 * cb);
         if (q < 0.6) return null;
         const s = F / q;
-        return [W / 2 + (dx * ca + dz * sa) * s, H * 0.5 - (dy * cb - z1 * sb) * s, s];
+        return [W / 2 + homeRightShift + (dx * ca + dz * sa) * s, H * 0.5 - (dy * cb - z1 * sb) * s, s];
       };
 
       const scrollY = window.scrollY || 0;
@@ -737,8 +759,26 @@ export function NeuralNetworkCanvas({
         if (!btn) return;
         const k = K[idx];
         if (k.s) {
-          btn.style.left = `${k.s[0]}px`;
-          btn.style.top = `${k.s[1] + k.s[2] * k.r * 0.95 - scrollY}px`;
+          const rad = k.s[2] * k.r;
+          let lx = k.s[0];
+          let ly = k.s[1] - scrollY;
+          if (k.id === "services") {
+            ly -= rad * 1.2;
+          } else if (k.id === "experiments") {
+            lx += rad * 0.55;
+            ly -= rad * 1.08;
+          } else if (k.id === "predictions") {
+            lx += rad * 1.18;
+            ly += rad * 0.14;
+          } else if (k.id === "controller") {
+            lx += rad * 0.72;
+            ly += rad * 1.18;
+          } else if (k.id === "analytics") {
+            lx -= rad * 1.28;
+            ly += rad * 0.12;
+          }
+          btn.style.left = `${lx}px`;
+          btn.style.top = `${ly}px`;
         }
         const labelAlpha = boot < 1 ? 0 : Math.max(0, 1 - scrollY / (H * 0.4));
         btn.style.opacity = String(labelAlpha);
@@ -799,7 +839,7 @@ export function NeuralNetworkCanvas({
       <div
         ref={heroRef}
         aria-label="SentinelFlow interactive neural network"
-        className={`relative h-screen w-full ${isInnerOpen ? "invisible pointer-events-none" : ""}`}
+        className={`fixed inset-0 z-10 h-screen w-full ${isInnerOpen ? "invisible pointer-events-none" : ""}`}
         style={{ touchAction: "pan-y", cursor: cursorStyle }}
       />
       <div

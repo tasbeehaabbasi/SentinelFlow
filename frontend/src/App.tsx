@@ -6,6 +6,7 @@ import {
   type NeuralRoute,
 } from "./components/neural/NeuralNetworkCanvas";
 import { TransitionParticles } from "./components/neural/TransitionParticles";
+import { AboutPage } from "./pages/AboutPage";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { ControllerDecisionsPage } from "./pages/ControllerDecisionsPage";
 import { OverviewPage } from "./pages/OverviewPage";
@@ -16,6 +17,7 @@ import { CONSTELLATION_SERVICES, type ConstellationServiceId } from "./types/con
 
 function normalizeRoute(pathname: string): NeuralRoute {
   const path = pathname.split("?")[0] ?? "/";
+  if (path.startsWith("/about")) return "/about";
   if (path.startsWith("/services")) return "/services";
   if (path.startsWith("/experiments")) return "/experiments";
   if (path.startsWith("/predictions")) return "/predictions";
@@ -43,6 +45,7 @@ export function App() {
   );
   // Direct link or refresh to an inner page opens straight away without fly-in
   const [overlayVisible, setOverlayVisible] = useState<boolean>(initialRoute !== "/");
+  const [homeReady, setHomeReady] = useState<boolean>(initialRoute !== "/");
   const [returningToOverview, setReturningToOverview] = useState<boolean>(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const backBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -224,6 +227,7 @@ export function App() {
           onSelectRoute={navigate}
           onFlyInComplete={handleFlyInComplete}
           onZoomOutComplete={handleZoomOutComplete}
+          onIntroComplete={() => setHomeReady(true)}
           overlayVisible={overlayVisible}
         />
         <div
@@ -233,7 +237,7 @@ export function App() {
             hideOverview ? "invisible pointer-events-none opacity-0" : "opacity-100"
           }`}
         >
-          <OverviewPage onNavigate={navigate} active={!hideOverview} />
+          <OverviewPage onNavigate={navigate} active={!hideOverview} ready={homeReady} />
         </div>
       </div>
 
@@ -261,7 +265,9 @@ export function App() {
             />
           </button>
 
-          {route === "/services" ? (
+          {route === "/about" ? (
+            <AboutPage onNavigate={navigate} />
+          ) : route === "/services" ? (
             <ServicesPage
               onNavigate={navigate}
               selectedService={selectedService}

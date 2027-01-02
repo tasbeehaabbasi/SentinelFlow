@@ -122,7 +122,7 @@ export function createSpaceFlight(): SpaceFlight | null {
     }
     const p = Math.min(1, elapsed / FLIGHT_MS);
     const fadeOut = Math.max(0, (elapsed - FLIGHT_MS) / FLIGHT_FADE_MS);
-    canvas.style.opacity = String(Math.min(1, elapsed / 500) * Math.max(0, 1 - fadeOut));
+    canvas.style.opacity = String(Math.min(1, elapsed / 650) * Math.max(0, 1 - fadeOut * fadeOut));
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
