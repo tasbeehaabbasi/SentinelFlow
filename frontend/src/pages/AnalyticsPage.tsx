@@ -72,7 +72,7 @@ export function AnalyticsPage(_props: AnalyticsPageProps = {}) {
   const adaptive = model.selectedExperiment?.policyMode === "adaptive" ? model.selectedExperiment : model.partner;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto max-w-[1180px] space-y-4 px-6 pt-5 pb-14">
       <PageHeader
         accent
         eyebrow="Analytics"

@@ -101,8 +101,8 @@ export function TransitionParticles({ mode, onComplete }: TransitionParticlesPro
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx!.clearRect(0, 0, W, H);
       ctx!.fillStyle = `rgba(220, 237, 255, ${alpha.toFixed(3)})`;
-      ctx!.shadowColor = "rgba(140, 192, 255, 0.45)";
-      ctx!.shadowBlur = 6;
+      ctx!.shadowColor = "rgba(140, 192, 255, 0.28)";
+      ctx!.shadowBlur = 4;
 
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];

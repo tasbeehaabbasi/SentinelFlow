@@ -13,7 +13,7 @@ export function ControllerDecisionsPage(_props: { onNavigate?: (href: string) =>
   const selected = model.selectedExperiment;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
+    <div className="mx-auto max-w-[1180px] space-y-4 px-6 pt-5 pb-14">
       <PageHeader
         accent
         eyebrow="Adaptive control"

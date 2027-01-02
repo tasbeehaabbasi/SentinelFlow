@@ -111,6 +111,45 @@ function CpuHistory({ samples }: { samples: MetricSample[] }) {
   );
 }
 
+type CardSurface = "default" | "deep";
+// Distinct balanced surface arrangements per service so no two pages look like identical copies.
+const SERVICE_SURFACES: Record<
+  ConstellationServiceId,
+  {
+    hero: CardSurface;
+    queue: CardSurface;
+    metadata: CardSurface;
+    metrics: [CardSurface, CardSurface, CardSurface, CardSurface];
+    charts: [CardSurface, CardSurface, CardSurface, CardSurface];
+  }
+> = {
+  identity: {
+    hero: "default", queue: "deep", metadata: "default",
+    metrics: ["default", "deep", "default", "default"],
+    charts: ["deep", "default", "default", "deep"],
+  },
+  core_api: {
+    hero: "deep", queue: "default", metadata: "default",
+    metrics: ["deep", "default", "default", "deep"],
+    charts: ["default", "deep", "default", "default"],
+  },
+  query: {
+    hero: "default", queue: "default", metadata: "deep",
+    metrics: ["default", "default", "deep", "default"],
+    charts: ["default", "default", "deep", "default"],
+  },
+  worker: {
+    hero: "default", queue: "deep", metadata: "default",
+    metrics: ["default", "default", "default", "deep"],
+    charts: ["deep", "default", "deep", "default"],
+  },
+  heavy_compute: {
+    hero: "default", queue: "default", metadata: "deep",
+    metrics: ["deep", "default", "deep", "default"],
+    charts: ["default", "deep", "default", "deep"],
+  },
+};
+
 export function ServiceDashboardSection({
   service,
   telemetry,
@@ -118,6 +157,7 @@ export function ServiceDashboardSection({
   refreshing,
   profileVerified = false,
 }: ServiceDashboardSectionProps) {
+  const surfaces = SERVICE_SURFACES[service.id];
   const gw = telemetry.latestGateway;
   const svc = telemetry.latestService;
   const primary = newestSample(gw, svc);
@@ -147,7 +187,7 @@ export function ServiceDashboardSection({
         className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-4"
       >
         {/* Wide Hero Service Card */}
-        <SurfaceCard className="service-hero md:col-span-2">
+        <SurfaceCard surface={surfaces.hero} className="service-hero md:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
             <StatusBadge tone={health.tone} label={health.label} />
             <ActionButton type="button" onClick={onRefresh} disabled={refreshing}>
@@ -181,7 +221,7 @@ export function ServiceDashboardSection({
         </SurfaceCard>
 
         {/* Queue Fill Gauge Card */}
-        <SurfaceCard className="service-queue flex flex-col items-center justify-between text-center">
+        <SurfaceCard surface={surfaces.queue} className="service-queue flex flex-col items-center justify-between text-center">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Queue depth
           </span>
@@ -206,7 +246,7 @@ export function ServiceDashboardSection({
         </SurfaceCard>
 
         {/* Metadata & Freshness Card */}
-        <SurfaceCard className="service-metadata flex flex-col justify-between">
+        <SurfaceCard surface={surfaces.metadata} className="service-metadata flex flex-col justify-between">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Telemetry metadata
           </span>
@@ -242,7 +282,7 @@ export function ServiceDashboardSection({
         </SurfaceCard>
 
         {/* 4 Metric Tiles */}
-        <SurfaceCard className="service-metric">
+        <SurfaceCard surface={surfaces.metrics[0]} className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Simulated CPU
           </span>
@@ -255,7 +295,7 @@ export function ServiceDashboardSection({
           <p className="mt-1 text-xs text-zinc-400">Simulated utilization (0–100%)</p>
         </SurfaceCard>
 
-        <SurfaceCard className="service-metric">
+        <SurfaceCard surface={surfaces.metrics[1]} className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             P95 latency
           </span>
@@ -265,7 +305,7 @@ export function ServiceDashboardSection({
           <p className="mt-1 text-xs text-zinc-400">Trailing 10s {latency != null ? primarySource : "unavailable"} p95</p>
         </SurfaceCard>
 
-        <SurfaceCard className="service-metric">
+        <SurfaceCard surface={surfaces.metrics[2]} className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Throughput
           </span>
@@ -275,7 +315,7 @@ export function ServiceDashboardSection({
           <p className="mt-1 text-xs text-zinc-400">Requests per second · {rps != null ? primarySource : "unavailable"}</p>
         </SurfaceCard>
 
-        <SurfaceCard className="service-metric">
+        <SurfaceCard surface={surfaces.metrics[3]} className="service-metric">
           <span className="font-['IBM_Plex_Mono',monospace] text-[11px] tracking-[0.18em] text-zinc-400 uppercase">
             Error rate
           </span>
@@ -326,7 +366,11 @@ export function ServiceDashboardSection({
               valueFormatter={key === "errors" ? (v) => v.toFixed(2) : undefined}
               loading={telemetry.loading}
               error={source === "gateway" ? telemetry.gatewayHistoryError : telemetry.serviceHistoryError}
-              className="service-chart md:col-span-2"
+              className={`service-chart md:col-span-2 ${
+                surfaces.charts[index] === "deep"
+                  ? "bg-[rgba(8,9,11,0.88)]"
+                  : "bg-[rgba(37,40,43,0.76)]"
+              }`}
             />
           );
         })}

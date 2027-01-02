@@ -92,9 +92,9 @@ export function StatusBadge({
   const { Icon, border, text } = BADGE_META[tone];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border bg-[#0a0a0ce6] px-2.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[11px] font-medium ${border} ${text} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded border bg-[rgba(48,51,55,0.62)] px-2 py-0.5 font-['IBM_Plex_Mono',monospace] text-[10.5px] font-medium ${border} ${text} ${className}`}
     >
-      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
       <span>{label}</span>
     </span>
   );
@@ -206,11 +206,11 @@ export function PageHeader({
       variants={INNER_STAGGER_ITEM}
       initial={reduced ? false : "hidden"}
       animate="visible"
-      className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-6"
+      className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-3.5"
     >
       <div>
         {eyebrow && <EyebrowLabel accent={accent}>{eyebrow}</EyebrowLabel>}
-        <h1 className="relative mt-2 font-['Space_Grotesk',sans-serif] text-2xl leading-[1.12] font-medium tracking-[-0.02em] text-white sm:text-4xl">
+        <h1 className="relative mt-1 font-['Space_Grotesk',sans-serif] text-2xl leading-[1.08] font-medium tracking-[-0.025em] text-white sm:text-[30px]">
           <span className={decoding ? "opacity-0" : undefined}>{title}</span>
           {decoding && (
             <span aria-hidden="true" className="pointer-events-none absolute inset-0 select-none">
@@ -219,7 +219,7 @@ export function PageHeader({
           )}
         </h1>
         {description && (
-          <p className="mt-2 max-w-[65ch] text-sm leading-relaxed text-zinc-400">
+          <p className="mt-1 max-w-[68ch] text-[13px] leading-[1.5] text-zinc-400">
             {description}
           </p>
         )}
@@ -235,26 +235,8 @@ function updatePointerSpotlight(e: PointerEvent<HTMLElement>) {
   e.currentTarget.style.setProperty("--y", `${e.clientY - rect.top}px`);
 }
 
-function CardOrnament({ accent = false }: { accent?: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="pointer-events-none absolute top-[18px] right-[18px] flex items-center"
-    >
-      <span
-        className={`h-[6px] w-[6px] rounded-full bg-white transition-all duration-300 group-hover:scale-125 ${
-          accent
-            ? "group-hover:bg-[#DCEDFF] group-hover:shadow-[0_0_12px_#8CC0FF]"
-            : "group-hover:shadow-[0_0_12px_#ffffff]"
-        }`}
-      />
-      <span
-        className={`h-[1px] w-[20px] bg-white/35 transition-colors duration-300 ${
-          accent ? "group-hover:bg-[#DCEDFF]/75" : "group-hover:bg-white/75"
-        }`}
-      />
-    </span>
-  );
+function CardOrnament(_props: { accent?: boolean }) {
+  return null;
 }
 
 export function SurfaceCard({
@@ -263,6 +245,7 @@ export function SurfaceCard({
   asMotion = true,
   interactive = false,
   accent = false,
+  surface = "default",
   onClick,
   ...rest
 }: {
@@ -271,26 +254,28 @@ export function SurfaceCard({
   asMotion?: boolean;
   interactive?: boolean;
   accent?: boolean;
+  surface?: "default" | "deep";
   onClick?: () => void;
   "aria-label"?: string;
 }) {
   const isClickable = interactive || typeof onClick === "function";
-  const baseClass = `group relative block rounded-[20px] border border-white/12 bg-[#0a0a0ce6] p-6 transition-[border-color,box-shadow,transform] duration-300 ${
+  const surfaceBg =
+    surface === "deep"
+      ? "bg-[rgba(8,9,11,0.88)] hover:bg-[rgba(14,16,19,0.90)]"
+      : "bg-[rgba(37,40,43,0.76)] hover:bg-[rgba(48,51,55,0.78)]";
+  const baseClass = `group relative block rounded-lg border border-[rgba(210,215,220,0.20)] ${surfaceBg} backdrop-blur-sm p-4 transition-[border-color,background-color] duration-200 ${
     accent
-      ? "hover:border-[#DCEDFF]/45 hover:shadow-[0_0_24px_rgba(140,192,255,0.1)]"
-      : "hover:border-white/25"
+      ? "hover:border-[#DCEDFF]/40"
+      : "hover:border-[rgba(210,215,220,0.34)]"
   } ${
     isClickable
       ? accent
-        ? "cursor-pointer text-left hover:-translate-y-[3px] hover:border-[#DCEDFF]/65 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
-        : "cursor-pointer text-left hover:-translate-y-[3px] hover:border-white/40 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
+        ? "cursor-pointer text-left hover:border-[#DCEDFF]/60 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
+        : "cursor-pointer text-left hover:border-[rgba(210,215,220,0.5)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
       : ""
   } ${className}`;
 
-  const style = {
-    backgroundImage:
-      "radial-gradient(260px at var(--x, 100%) var(--y, 0%), rgba(255,255,255,0.09), transparent)",
-  };
+  const style = undefined;
 
   if (onClick) {
     return (
@@ -455,10 +440,10 @@ export function ActionButton({
   return (
     <button
       {...props}
-      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-[#0a0a0ce6] px-4 py-2 font-['IBM_Plex_Mono',monospace] text-xs font-medium text-white transition-colors ${
+      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[rgba(210,215,220,0.24)] bg-[rgba(48,51,55,0.62)] px-3 py-1.5 font-['IBM_Plex_Mono',monospace] text-[11.5px] font-medium text-[#F1F2F3] transition-colors ${
         accent
-          ? "hover:border-[#DCEDFF]/70 hover:bg-[#DCEDFF]/10 hover:text-[#DCEDFF] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
-          : "hover:border-white hover:bg-white/10 focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
+          ? "hover:border-[#DCEDFF]/70 hover:bg-[rgba(65,68,72,0.78)] hover:text-[#DCEDFF] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#DCEDFF]"
+          : "hover:border-[rgba(210,215,220,0.5)] hover:bg-[rgba(65,68,72,0.70)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-white"
       } disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
     >
       {children}
@@ -476,18 +461,18 @@ export function DataTable({
   className?: string;
 }) {
   return (
-    <div className={`overflow-x-auto rounded-[20px] border border-white/12 bg-[#0a0a0ce6] ${className}`}>
+    <div className={`overflow-x-auto rounded-lg border border-[rgba(210,215,220,0.20)] bg-[rgba(37,40,43,0.76)] backdrop-blur-sm ${className}`}>
       <table className="w-full border-collapse text-left font-['IBM_Plex_Sans',system-ui,sans-serif] text-xs">
         <thead>
-          <tr className="border-b border-white/12 font-['IBM_Plex_Mono',monospace] text-[11px] font-medium text-zinc-400">
+          <tr className="border-b border-[rgba(210,215,220,0.20)] bg-[rgba(48,51,55,0.62)] font-['IBM_Plex_Mono',monospace] text-[10.5px] font-medium tracking-[0.04em] text-[#B2B5BA]">
             {headers.map((h) => (
-              <th key={h} className="px-4 py-3">
+              <th key={h} className="px-3.5 py-2">
                 {h}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-white/10 text-zinc-200 tabular-nums">
+        <tbody className="divide-y divide-[rgba(210,215,220,0.12)] text-[#F1F2F3] tabular-nums">
           {children}
         </tbody>
       </table>
