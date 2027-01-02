@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+@theme {
+  --color-void: #03060C;
+  --color-surface: #0A1220;
+  --color-starlight: #EAF2FF;
+  --color-accent: #9FD0FF;
+  --color-identity: #FF5F7A;
+  --color-core-api: #FFB347;
+  --color-query: #43E8B0;
+  --color-worker: #4AA8FF;
+  --color-heavy-compute: #C58BFF;
+  --color-warning: #FFE66D;
+  --color-danger: #FF2938;
+  --color-node-accent: #DCEDFF;
+  --color-node-glow: #8CC0FF;
+}
+
+html {
+  background-color: #000000;
+  color: #f2f2f2;
+  font-family: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  background-color: #000000;
+  color: #f2f2f2;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+.service-constellation-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(1100px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid rgba(255, 255, 255, .15);
+  border-radius: 20px;
+  background: #071318;
+  color: white;
+}
+
+.service-constellation-dialog::backdrop { background: rgba(0, 0, 0, .72); }
+
+/* Keep the complete service dashboard visible on desktop. Smaller screens retain
+   the existing flowing layout so content remains accessible. */
+@media (min-width: 1024px) and (min-height: 760px) {
+  .service-page-shell { min-height: 0; }
+  .service-page {
+    height: calc(100dvh - 64px);
+    padding-top: 4px;
+    padding-bottom: 12px;
+  }
+
+  .service-page > section,
+  .service-dashboard-motion,
+  .service-dashboard {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .service-page > section { height: 100%; }
+  .service-page > section > header { padding-bottom: 12px; }
+  .service-toolbar { margin-top: 12px; }
+  .service-dashboard-motion,
+  .service-dashboard { flex: 1; }
+  .service-dashboard { margin-top: 12px; }
+
+  .service-dashboard > div {
+    flex: 1;
+    min-height: 0;
+    gap: 10px;
+    grid-template-rows: minmax(180px, 1.15fr) minmax(82px, .55fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .service-dashboard .service-hero,
+  .service-dashboard .service-queue,
+  .service-dashboard .service-metadata,
+  .service-dashboard .service-metric,
+  .service-dashboard .service-chart { padding: 12px 16px; min-height: 0; }
+
+  .service-hero h2 { margin-top: 6px; font-size: 24px; line-height: 1.15; }
+  .service-hero > p { font-size: 12px; line-height: 1.35; }
+  .service-hero > div:last-of-type { margin-top: 8px; padding-top: 8px; }
+  .service-hero > div:last-of-type p { font-size: 18px; line-height: 1.2; }
+  .service-queue > div { width: 64px; height: 64px; margin: 2px 0; }
+  .service-metadata dl { margin-top: 4px; }
+  .service-metadata dl > div + div { margin-top: 4px; }
+  .service-metric .service-metric-value { margin-top: 4px; font-size: 28px; line-height: 1.1; }
+  .service-chart > div:nth-last-child(1) { position: relative; }
+  .service-chart > div:nth-last-child(1) > svg { position: absolute; inset: 0; }
+}

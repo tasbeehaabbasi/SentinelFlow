@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
-from typing import Any, Dict, List, Optional
+import json
+from typing import Any, Dict, Iterable, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Query, Request
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.monitoring.models import (
+    CANONICAL_SERVICE_KEYS,
     TERMINAL_EXPERIMENT_STATUSES,
     VALID_EXPERIMENT_STATUSES,
     VALID_POLICY_MODES,
@@ -22,6 +24,7 @@ from app.monitoring.models import (
     ExperimentCreateInput,
     ExperimentRecord,
     MetricSampleRecord,
+    PersistedService,
     PersistenceStatus,
     service_id_for_key,
 )
@@ -39,6 +42,7 @@ from app.monitoring.repositories import (
     MAX_EXPERIMENTS_LIMIT,
     MAX_LIST_LIMIT,
     VALID_METRIC_SOURCES,
+    VALID_TELEMETRY_SCOPES,
 )
 from app.gateway.policy import PolicyProposal, validate_policy_proposal
 
@@ -161,6 +165,30 @@ def _serialize_prediction(prediction: Any) -> Dict[str, Any]:
     return prediction.to_api_dict()
 
 
+def _serialize_service_view(
+    service: PersistedService, samples: List[MetricSampleRecord], request: Request
+) -> Dict[str, Any]:
+    """Combine persisted configuration and observations with any live gateway limit."""
+    matching = [sample for sample in samples if sample.service_id == service.id]
+    latest = max(matching, key=lambda sample: sample.observed_at, default=None)
+    age = (datetime.now(timezone.utc) - latest.observed_at).total_seconds() if latest else None
+    manager = getattr(request.app.state, "traffic_manager", None)
+    registry = getattr(request.app.state, "registry", None)
+    active_limit = None
+    if manager is not None and registry is not None and registry.get(service.key) is not None:
+        active_limit = manager.snapshot(service.key).refill_rate
+    return {
+        "id": str(service.id), "key": service.key, "name": service.name,
+        "baseUrl": service.base_url, "healthEndpoint": service.health_endpoint,
+        "metricsEndpoint": service.metrics_endpoint, "priority": service.priority,
+        "enabled": service.enabled, "configuredRpsLimit": service.configured_rps_limit,
+        "activeRpsLimit": active_limit,
+        # A metric sample does not establish current service readiness.
+        "healthStatus": "unknown", "lastObservedAt": _format_utc_z(latest.observed_at) if latest else None,
+        "metricsStale": latest is None or latest.is_stale or age is None or not 0 <= age <= 3,
+    }
+
+
 def _serialize_experiment(exp: ExperimentRecord) -> Dict[str, Any]:
     return {
         "id": str(exp.id),
@@ -177,6 +205,52 @@ def _serialize_experiment(exp: ExperimentRecord) -> Dict[str, Any]:
         "summary": exp.summary,
         "failureReason": exp.failure_reason,
     }
+
+
+def _build_service_profiles_snapshot(services: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
+    """Build and validate the canonical five-service profile snapshot for an experiment."""
+    snapshot: Dict[str, Dict[str, Any]] = {}
+    valid_priorities = ("critical", "normal", "background")
+    for svc in services:
+        key = getattr(svc, "key", None)
+        if not isinstance(key, str) or key not in CANONICAL_SERVICE_KEYS:
+            continue
+        if key in snapshot:
+            raise MonitoringApiError(
+                503,
+                "SERVICE_PROFILES_INVALID",
+                f"Duplicate service profile for '{key}'.",
+            )
+        priority = getattr(svc, "priority", None)
+        enabled = getattr(svc, "enabled", None)
+        rps_limit = getattr(svc, "configured_rps_limit", None)
+        if (
+            priority not in valid_priorities
+            or not isinstance(enabled, bool)
+            or isinstance(rps_limit, bool)
+            or not isinstance(rps_limit, (int, float))
+            or not math.isfinite(float(rps_limit))
+            or float(rps_limit) <= 0
+        ):
+            raise MonitoringApiError(
+                503,
+                "SERVICE_PROFILES_INVALID",
+                f"Invalid service profile configuration for '{key}'.",
+            )
+        snapshot[key] = {
+            "priority": str(priority),
+            "enabled": enabled,
+            "configuredRpsLimit": float(rps_limit),
+        }
+
+    missing = [key for key in CANONICAL_SERVICE_KEYS if key not in snapshot]
+    if missing:
+        raise MonitoringApiError(
+            503,
+            "SERVICE_PROFILES_UNAVAILABLE",
+            f"Incomplete service profiles; missing: {', '.join(missing)}.",
+        )
+    return {key: snapshot[key] for key in CANONICAL_SERVICE_KEYS}
 
 
 def _require_repo(request: Request, attr_name: str, label: str) -> Any:
@@ -313,6 +387,50 @@ def create_monitoring_router() -> APIRouter:
     """Create the `/api/v1` router for monitoring metrics and experiments."""
     router = APIRouter(prefix="/api/v1", tags=["monitoring"])
 
+    async def service_views(request: Request, samples: Optional[List[MetricSampleRecord]] = None) -> List[Dict[str, Any]]:
+        services = await _require_repo(request, "service_repository", "Service repository").list_all()
+        if samples is None:
+            samples = await _require_repo(request, "metric_repository", "Metric repository").list_latest(
+                limit=MAX_LIST_LIMIT
+            )
+        return [_serialize_service_view(service, samples, request) for service in services]
+
+    @router.get("/services")
+    async def list_services(request: Request) -> JSONResponse:
+        services = await service_views(request)
+        return JSONResponse({"count": len(services), "services": services})
+
+    @router.get("/services/{serviceId}")
+    async def get_service(request: Request, serviceId: str) -> JSONResponse:
+        service_id = _parse_uuid(serviceId, "serviceId")
+        service = await _require_repo(request, "service_repository", "Service repository").get_by_id(service_id)
+        if service is None:
+            raise MonitoringApiError(404, "SERVICE_NOT_FOUND", "Service not found.",
+                                     details={"serviceId": str(service_id)})
+        samples = await _require_repo(request, "metric_repository", "Metric repository").list_latest(
+            limit=MAX_LIST_LIMIT
+        )
+        return JSONResponse(_serialize_service_view(service, samples, request))
+
+    @router.get("/overview")
+    async def get_overview(request: Request) -> JSONResponse:
+        samples = await _require_repo(request, "metric_repository", "Metric repository").list_latest(
+            limit=MAX_LIST_LIMIT
+        )
+        services = await service_views(request, samples)
+        experiments = _require_repo(request, "experiment_repository", "Experiment repository")
+        events = _require_repo(request, "control_event_repository", "Control-event repository")
+        active = await experiments.get_active()
+        recent = await events.list_latest(limit=10)
+        policies = None
+        if getattr(request.app.state, "traffic_manager", None) is not None:
+            policies = json.loads((await get_active_policies(request)).body)["policies"]
+        return JSONResponse({
+            "services": services, "latestMetrics": [_serialize_sample(s) for s in samples],
+            "activePolicies": policies, "currentExperiment": _serialize_experiment(active) if active else None,
+            "recentEvents": recent,
+        })
+
     @router.get("/experiments")
     async def list_experiments(
         request: Request,
@@ -380,7 +498,28 @@ def create_monitoring_router() -> APIRouter:
                 details={"errors": len(exc.errors())},
             ) from exc
 
-        created = await repo.create(validated)
+        service_repo = getattr(request.app.state, "service_repository", None)
+        registry = getattr(request.app.state, "registry", None)
+        if service_repo is not None:
+            services = await service_repo.list_all()
+        elif registry is not None:
+            services = registry.list()
+        else:
+            raise MonitoringApiError(
+                503,
+                "SERVICE_PROFILES_UNAVAILABLE",
+                "Service profiles are unavailable to snapshot experiment configuration.",
+            )
+
+        service_profiles = _build_service_profiles_snapshot(services)
+        merged_configuration = {
+            **validated.configuration,
+            "serviceProfiles": service_profiles,
+        }
+        snapshot_payload = validated.model_copy(
+            update={"configuration": merged_configuration}
+        )
+        created = await repo.create(snapshot_payload)
         return JSONResponse(status_code=201, content=_serialize_experiment(created))
 
     @router.get("/experiments/{experimentId}")
@@ -556,12 +695,52 @@ def create_monitoring_router() -> APIRouter:
         if restoration_status == "failed":
             warnings.append("Service degradation restoration failed and requires retry.")
 
+        request_outcomes: Dict[str, Any] = {
+            "totalRequests": None,
+            "processedRequests": None,
+            "rejectedRequests": None,
+            "throttledRequests": None,
+            "unavailableServiceRequests": None,
+            "downstreamFailures": None,
+            "complete": False,
+        }
+        outcome_tracker = getattr(request.app.state, "outcome_tracker", None)
+        live_outcomes = (
+            outcome_tracker.snapshot(exp_id)
+            if outcome_tracker is not None and callable(getattr(outcome_tracker, "snapshot", None))
+            else None
+        )
+        if live_outcomes is not None:
+            request_outcomes = live_outcomes.to_dict(
+                complete=(exp.status == "completed" and evidence_complete)
+            )
+        elif isinstance(summary_dict.get("requestOutcomes"), dict):
+            raw_outcomes = summary_dict["requestOutcomes"]
+            required_keys = (
+                "totalRequests",
+                "processedRequests",
+                "rejectedRequests",
+                "throttledRequests",
+                "unavailableServiceRequests",
+                "downstreamFailures",
+            )
+            if all(
+                isinstance(raw_outcomes.get(k), int) and not isinstance(raw_outcomes.get(k), bool)
+                for k in required_keys
+            ):
+                request_outcomes = {
+                    **{k: int(raw_outcomes[k]) for k in required_keys},
+                    "complete": bool(raw_outcomes.get("complete", False))
+                    and not bool(summary_dict.get("evidenceIncomplete")),
+                }
+
         return JSONResponse(
             status_code=200,
             content={
                 "experiment": _serialize_experiment(exp),
                 "summary": exp.summary,
                 "restorationStatus": restoration_status,
+                "requestOutcomes": request_outcomes,
                 "metricSummary": {
                     "totalSamples": total_samples,
                     "staleSampleCount": stale_samples,
@@ -979,6 +1158,7 @@ def create_monitoring_router() -> APIRouter:
         request: Request,
         experimentId: Optional[str] = Query(default=None),
         source: Optional[str] = Query(default=None),
+        scope: Optional[str] = Query(default=None),
         limit: Optional[int] = Query(default=None),
     ) -> JSONResponse:
         metric_repo = _require_repo(request, "metric_repository", "Metric repository")
@@ -988,10 +1168,19 @@ def create_monitoring_router() -> APIRouter:
             raise MonitoringApiError(
                 400, "VALIDATION_ERROR", "Invalid metric source.", details={"field": "source"}
             )
+        if scope is not None and scope not in VALID_TELEMETRY_SCOPES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid telemetry scope.", details={"field": "scope"}
+            )
 
-        samples = await metric_repo.list_latest(
-            experiment_id=exp_id, source=source, limit=checked_limit
-        )
+        latest_kwargs: Dict[str, Any] = {
+            "experiment_id": exp_id,
+            "source": source,
+            "limit": checked_limit,
+        }
+        if scope is not None:
+            latest_kwargs["scope"] = scope
+        samples = await metric_repo.list_latest(**latest_kwargs)
         sink = getattr(request.app.state, "persistence_sink", None)
         completeness = _build_samples_completeness(
             samples,
@@ -1017,6 +1206,7 @@ def create_monitoring_router() -> APIRouter:
         from_: Optional[str] = Query(default=None, alias="from"),
         to: Optional[str] = Query(default=None),
         source: Optional[str] = Query(default=None),
+        scope: Optional[str] = Query(default=None),
         limit: Optional[int] = Query(default=None),
     ) -> JSONResponse:
         service_repo = _require_repo(request, "service_repository", "Service repository")
@@ -1028,6 +1218,10 @@ def create_monitoring_router() -> APIRouter:
             raise MonitoringApiError(
                 400, "VALIDATION_ERROR", "Invalid metric source.", details={"field": "source"}
             )
+        if scope is not None and scope not in VALID_TELEMETRY_SCOPES:
+            raise MonitoringApiError(
+                400, "VALIDATION_ERROR", "Invalid telemetry scope.", details={"field": "scope"}
+            )
 
         service = await service_repo.get_by_id(svc_id)
         if service is None:
@@ -1035,13 +1229,15 @@ def create_monitoring_router() -> APIRouter:
                 404, "SERVICE_NOT_FOUND", "Service not found.", details={"serviceId": str(svc_id)}
             )
 
-        samples = await metric_repo.list_by_service(
-            svc_id,
-            from_=from_dt,
-            to=to_dt,
-            limit=checked_limit,
-            source=source,
-        )
+        service_kwargs: Dict[str, Any] = {
+            "from_": from_dt,
+            "to": to_dt,
+            "limit": checked_limit,
+            "source": source,
+        }
+        if scope is not None:
+            service_kwargs["scope"] = scope
+        samples = await metric_repo.list_by_service(svc_id, **service_kwargs)
         sink = getattr(request.app.state, "persistence_sink", None)
         completeness = _build_samples_completeness(
             samples,

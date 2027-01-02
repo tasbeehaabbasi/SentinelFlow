@@ -52,6 +52,15 @@ class PolicyVersionTracker:
     def last_version(self, service_key: str) -> int:
         return self._versions.get(service_key, 0)
 
+    def seed_version(self, service_key: str, version: int) -> None:
+        """Initialize or advance a service's version without ever lowering it."""
+        if (
+            isinstance(version, int)
+            and not isinstance(version, bool)
+            and version > self._versions.get(service_key, 0)
+        ):
+            self._versions[service_key] = version
+
     def record_applied(self, service_key: str, version: int) -> None:
         self._versions[service_key] = version
 

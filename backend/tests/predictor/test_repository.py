@@ -115,6 +115,7 @@ def test_latest_and_history_queries_are_scoped_and_bound_parameters():
     history_sql, history_args = connection.calls[1]
     assert "experiment_id = $1" in history_sql
     assert "service_id = $2" in history_sql
+    assert "ORDER BY observation_window_end ASC, service_id ASC, created_at ASC, id ASC" in history_sql
     assert history_args == (experiment_id, service_id, start, end, 9, 3)
 
 

@@ -251,6 +251,52 @@ class ControlEventRepository:
             rows = await conn.fetch(sql, *args)
         return [_row_to_api_dict(row) for row in rows]
 
+    async def insert_baseline_restoration_event(
+        self,
+        *,
+        experiment_id: Optional[UUID],
+        service_id: UUID,
+        previous_rate_rps: float,
+        previous_version: int,
+        restored_rate_rps: float,
+        restored_version: int,
+        reason: str = "Experiment finalized: baseline policy restored.",
+    ) -> bool:
+        """Persist an applied baseline-restoration control event."""
+        exp_id = experiment_id
+        if exp_id is not None and str(exp_id) == "00000000-0000-0000-0000-000000000000":
+            exp_id = None
+        prev_json = json.dumps({"rateLimitRps": previous_rate_rps, "version": previous_version})
+        restored_json = json.dumps({"rateLimitRps": restored_rate_rps, "version": restored_version})
+        details_json = json.dumps({"restoration": True, "decisionState": "baseline_restored"})
+        sql = """
+        INSERT INTO public.control_events (
+            id, experiment_id, service_id, prediction_id, created_at,
+            event_type, severity, status, reason,
+            previous_policy, proposed_policy, applied_policy,
+            correlation_id, details
+        ) VALUES (
+            $1, $2, $3, NULL, $4,
+            'policy_applied', 'info', 'applied', $5,
+            $6::jsonb, $7::jsonb, $7::jsonb,
+            NULL, $8::jsonb
+        )
+        RETURNING id
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                sql,
+                uuid4(),
+                exp_id,
+                service_id,
+                _format_utc(datetime.now(timezone.utc)),
+                reason,
+                prev_json,
+                restored_json,
+                details_json,
+            )
+        return row is not None
+
 
 class PolicyStateRepository:
     """Persist baseline and runtime policy snapshots without claiming application."""
@@ -355,6 +401,77 @@ class PolicyStateRepository:
                     priority,
                 )
         return row is not None
+
+    async def restore_baseline_policy(
+        self,
+        *,
+        service_id: UUID,
+        experiment_id: Optional[UUID],
+        version: int,
+        rate_limit_rps: float,
+        priority: str,
+        queue_capacity: int = 200,
+    ) -> bool:
+        """Deactivate any active runtime override and persist the active baseline snapshot."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """
+                    UPDATE public.policy_states
+                    SET is_active = false
+                    WHERE service_id = $1 AND is_active = true
+                    """,
+                    service_id,
+                )
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO public.policy_states (
+                        id, service_id, experiment_id, policy_type, version,
+                        rate_limit_rps, queue_capacity, priority, configuration,
+                        created_at, created_by, is_active
+                    ) VALUES (
+                        $1, $2, $3, 'baseline', $4,
+                        $5, $6, $7, '{}'::jsonb,
+                        now(), 'controller', true
+                    )
+                    ON CONFLICT (
+                        service_id,
+                        COALESCE(experiment_id, '00000000-0000-0000-0000-000000000000'::uuid),
+                        version
+                    ) DO UPDATE SET
+                        policy_type = 'baseline',
+                        rate_limit_rps = EXCLUDED.rate_limit_rps,
+                        queue_capacity = EXCLUDED.queue_capacity,
+                        priority = EXCLUDED.priority,
+                        is_active = true,
+                        created_at = now()
+                    RETURNING id
+                    """,
+                    uuid4(),
+                    service_id,
+                    experiment_id,
+                    version,
+                    rate_limit_rps,
+                    queue_capacity,
+                    priority,
+                )
+        return row is not None
+
+    async def list_max_versions(self) -> Dict[str, int]:
+        """Return the highest persisted policy version per service key."""
+        sql = """
+        SELECT s.key, MAX(ps.version) AS max_version
+        FROM public.policy_states ps
+        JOIN public.services s ON s.id = ps.service_id
+        GROUP BY s.key
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(sql)
+        return {
+            str(row["key"]): int(row["max_version"])
+            for row in rows
+            if row["max_version"] is not None
+        }
 
     async def list_active(self) -> List[Dict[str, Any]]:
         sql = """

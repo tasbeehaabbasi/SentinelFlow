@@ -1106,3 +1106,116 @@ def test_stopping_queued_experiment_preserves_later_start_and_controller_evaluat
         assert decision.proposed_rate_limit_rps == 64.0
 
         client.post(f"/api/v1/experiments/{exp_id}/stop")
+
+
+def test_create_experiment_snapshots_five_service_profiles_and_preserves_operator_notes():
+    svc_repo = _FakeServiceRepo()
+    exp_repo = _FakeExperimentRepo()
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=_FakeMetricRepo(),
+        persistence_sink=_ConfigurableSink(),
+    )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "Snapshot test",
+                "scenarioKey": "burst",
+                "policyMode": "fixed",
+                "trafficConfig": {"users": 40, "spawnRate": 10, "durationSeconds": 30},
+                "configuration": {
+                    "notes": "operator note",
+                },
+            },
+        )
+        assert resp.status_code == 201
+        created = resp.json()
+        assert created["configuration"]["notes"] == "operator note"
+        profiles = created["configuration"]["serviceProfiles"]
+        assert set(profiles.keys()) == {"identity", "core_api", "query", "worker", "heavy_compute"}
+        assert profiles["identity"] == {
+            "priority": "critical",
+            "enabled": True,
+            "configuredRpsLimit": 80.0,
+        }
+        assert profiles["heavy_compute"] == {
+            "priority": "background",
+            "enabled": True,
+            "configuredRpsLimit": 20.0,
+        }
+
+        # Mutating service repository after creation must not alter stored snapshot
+        hc_id = service_id_for_key("heavy_compute")
+        svc_repo.services[hc_id] = svc_repo.services[hc_id].model_copy(
+            update={"configured_rps_limit": 5.0, "enabled": False}
+        )
+
+        got = client.get(f"/api/v1/experiments/{created['id']}")
+        assert got.status_code == 200
+        assert got.json()["configuration"]["serviceProfiles"]["heavy_compute"] == {
+            "priority": "background",
+            "enabled": True,
+            "configuredRpsLimit": 20.0,
+        }
+
+
+def test_create_experiment_rejects_missing_or_invalid_service_profiles():
+    svc_repo = _FakeServiceRepo()
+    del svc_repo.services[service_id_for_key("worker")]
+    exp_repo = _FakeExperimentRepo()
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=_FakeMetricRepo(),
+        persistence_sink=_ConfigurableSink(),
+    )
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/experiments",
+            json={
+                "name": "Missing profile",
+                "scenarioKey": "normal",
+                "policyMode": "fixed",
+                "trafficConfig": {"users": 10, "spawnRate": 2, "durationSeconds": 20},
+            },
+        )
+        assert resp.status_code == 503
+        assert resp.json()["error"]["code"] == "SERVICE_PROFILES_UNAVAILABLE"
+        assert len(exp_repo.experiments) == 0
+
+
+def test_historical_experiment_without_service_profiles_remains_readable():
+    svc_repo = _FakeServiceRepo()
+    exp_repo = _FakeExperimentRepo()
+    legacy_id = uuid4()
+    exp_repo.experiments[legacy_id] = ExperimentRecord(
+        id=legacy_id,
+        name="Legacy run",
+        scenario_key="normal",
+        policy_mode="fixed",
+        status="completed",
+        configuration={},
+        traffic_config={"users": 12, "spawnRate": 4, "durationSeconds": 30},
+        created_at=_utc(0),
+    )
+    app = create_app(
+        config=GatewayConfig.from_env({}),
+        service_repository=svc_repo,
+        experiment_repository=exp_repo,
+        metric_repository=_FakeMetricRepo(),
+        persistence_sink=_ConfigurableSink(),
+    )
+
+    with TestClient(app) as client:
+        got = client.get(f"/api/v1/experiments/{legacy_id}")
+        assert got.status_code == 200
+        assert got.json()["configuration"] == {}
+        listed = client.get("/api/v1/experiments")
+        assert listed.status_code == 200
+        assert listed.json()["experiments"][0]["configuration"] == {}

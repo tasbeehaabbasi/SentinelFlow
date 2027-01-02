@@ -43,6 +43,7 @@ from .monitoring.degradation import (
 )
 from .monitoring.lifecycle import ExperimentLifecycle
 from .monitoring.models import MetricPersistenceSink
+from .monitoring.outcomes import ExperimentRequestOutcomeTracker
 from .monitoring.persistence import (
     BufferedMetricPersistenceSink,
     MetricSampleWriter,
@@ -66,6 +67,7 @@ from .predictor.coordinator import (
     PredictionCoordinator,
 )
 from .predictor.repositories import PredictionRepository
+from .read_only_gateway import create_read_only_app, gateway_mode
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +143,17 @@ def create_app(
     when `config.data_plane_enabled` is True, alongside control-plane `/api/v1/health`
     and monitoring/persistence lifecycle components.
     """
+    if gateway_mode() == "read_only":
+        if any(value is not None for value in (
+            config, registry, registry_loader, recorder, traffic_manager, http_transport,
+            metric_writer, persistence_sink, metrics_http_transport, db_config,
+            service_repository, experiment_repository, metric_repository,
+            prediction_repository, predictor_service, control_event_repository,
+            policy_state_repository, locust_runner, degradation_control_client,
+        )):
+            raise ValueError("Operational dependencies cannot be injected into read-only mode.")
+        return create_read_only_app()
+
     cfg = config or GatewayConfig.from_env()
     if registry is not None:
         reg = registry
@@ -151,9 +164,11 @@ def create_app(
     rec = recorder or InMemoryLifecycleRecorder()
     policy_tracker = PolicyVersionTracker()
     rolling_window = GatewayRollingWindow()
+    outcome_tracker = ExperimentRequestOutcomeTracker()
     add_consumer = getattr(rec, "add_consumer", None)
     if callable(add_consumer):
         add_consumer(rolling_window.on_record)
+        add_consumer(outcome_tracker.on_record)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -367,6 +382,7 @@ def create_app(
                 degradation_orchestrator=degradation_orchestrator,
                 gateway_base_url=gateway_base_url,
                 controller_integration=controller_integration,
+                outcome_tracker=outcome_tracker,
             )
             if exp_repo is not None
             else None
@@ -390,6 +406,49 @@ def create_app(
             except Exception:
                 reconciliation_report = {"status": "reconciliation_error"}
 
+        # Seed PolicyVersionTracker from persisted policy_states and reconcile any
+        # orphaned active runtime policy_states left by a prior crash.
+        if policy_state_repo is not None:
+            try:
+                if callable(getattr(policy_state_repo, "list_max_versions", None)):
+                    max_versions = await policy_state_repo.list_max_versions()
+                    if isinstance(max_versions, dict):
+                        for svc_key, max_ver in max_versions.items():
+                            if isinstance(svc_key, str) and reg.get(svc_key) is not None:
+                                policy_tracker.seed_version(svc_key, max_ver)
+
+                if callable(getattr(policy_state_repo, "list_active", None)):
+                    active_rows = await policy_state_repo.list_active()
+                    for row in active_rows:
+                        svc_key = row.get("serviceKey")
+                        svc_rec = reg.get(svc_key) if isinstance(svc_key, str) else None
+                        if svc_rec is None:
+                            continue
+                        raw_ver = row.get("version")
+                        if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+                            policy_tracker.seed_version(svc_rec.key, raw_ver)
+                        if row.get("policyType") != "runtime":
+                            continue
+                        if not callable(getattr(policy_state_repo, "restore_baseline_policy", None)):
+                            continue
+                        from app.monitoring.models import service_id_for_key
+                        next_ver = max(
+                            policy_tracker.last_version(svc_rec.key),
+                            raw_ver if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 0,
+                        ) + 1
+                        restored = await policy_state_repo.restore_baseline_policy(
+                            service_id=service_id_for_key(svc_rec.key),
+                            experiment_id=None,
+                            version=next_ver,
+                            rate_limit_rps=float(svc_rec.configured_rps_limit),
+                            priority=str(svc_rec.priority),
+                            queue_capacity=cfg.queue_global_capacity,
+                        )
+                        if restored is not False:
+                            policy_tracker.seed_version(svc_rec.key, next_ver)
+            except Exception as exc:
+                logger.warning("Startup policy_states reconciliation failed: %s", type(exc).__name__)
+
         app.state.config = cfg
         app.state.registry = reg
         app.state.recorder = rec
@@ -404,6 +463,7 @@ def create_app(
         app.state.prediction_coordinator = prediction_coordinator
         app.state.persistence_sink = sink
         app.state.rolling_window = rolling_window
+        app.state.outcome_tracker = outcome_tracker
         app.state.metrics_http_client = metrics_client
         app.state.service_metrics_source = service_source
         app.state.gateway_metrics_source = gateway_source

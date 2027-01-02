@@ -99,20 +99,21 @@ class MonitoringCollector:
         self,
         *,
         service_source: ServiceMetricsReader,
-        gateway_source: GatewayMetricsReader,
+        gateway_source: Optional[GatewayMetricsReader],
         sink: MetricPersistenceSink,
         targets_provider: Callable[[], Iterable[ServiceTarget]],
         interval_seconds: float = 1.0,
         clock: Optional[Callable[[], datetime]] = None,
         service_id_resolver: Callable[[str], UUID] = service_id_for_key,
         cycle_observer: Optional[Any] = None,
+        service_only: bool = False,
     ) -> None:
         if service_source is None or not callable(
             getattr(service_source, "fetch_all", None)
         ):
             raise ValueError("service_source must provide a callable fetch_all method")
-        if gateway_source is None or not callable(
-            getattr(gateway_source, "read", None)
+        if (gateway_source is None and not service_only) or (
+            gateway_source is not None and not callable(getattr(gateway_source, "read", None))
         ):
             raise ValueError("gateway_source must provide a callable read method")
         if sink is None or not callable(getattr(sink, "submit", None)):
@@ -133,6 +134,7 @@ class MonitoringCollector:
 
         self._service_source = service_source
         self._gateway_source = gateway_source
+        self._service_only = service_only
         self._sink = sink
         self._targets_provider = targets_provider
         self._interval_seconds = float(interval_seconds)
@@ -348,23 +350,33 @@ class MonitoringCollector:
                 self._mark_incomplete(active_experiment_id, reason=self._last_error)
                 continue
 
-            service_row = self._collect_service_row(
-                service_id=service_id,
-                experiment_id=active_experiment_id,
-                now_utc=now_utc,
-                collected_at=validation_now_utc,
-                fetch_result=results_by_key.get(key),
-            )
+            result = results_by_key.get(key)
+            if (self._service_only and result is not None and result.ok
+                    and (result.payload or {}).get("serviceKey") != key):
+                self._validation_rejections += 1
+                service_row = build_unavailable_service_record(
+                    service_id=service_id, experiment_id=active_experiment_id,
+                    observed_at=now_utc, reason="service_identity_mismatch",
+                )
+            else:
+                service_row = self._collect_service_row(
+                    service_id=service_id,
+                    experiment_id=active_experiment_id,
+                    now_utc=now_utc,
+                    collected_at=validation_now_utc,
+                    fetch_result=result,
+                )
             rows.append(_with_cycle_at(service_row, cycle_at_iso))
 
-            gateway_row = self._collect_gateway_row(
-                key=key,
-                service_id=service_id,
-                experiment_id=active_experiment_id,
-                now_utc=now_utc,
-            )
-            if gateway_row is not None:
-                rows.append(_with_cycle_at(gateway_row, cycle_at_iso))
+            if self._gateway_source is not None:
+                gateway_row = self._collect_gateway_row(
+                    key=key,
+                    service_id=service_id,
+                    experiment_id=active_experiment_id,
+                    now_utc=now_utc,
+                )
+                if gateway_row is not None:
+                    rows.append(_with_cycle_at(gateway_row, cycle_at_iso))
 
         try:
             self._sink.submit(rows)

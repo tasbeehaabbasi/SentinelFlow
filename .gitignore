@@ -17,3 +17,9 @@ backend/.venv/
 # Generated raw dataset exports
 exports/
 M6_Handover_*/
+
+# Local dev launcher state and logs
+scripts/.dev/
+
+# Generated Python packaging metadata
+*.egg-info/
